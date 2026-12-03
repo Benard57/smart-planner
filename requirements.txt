@@ -1,0 +1,25 @@
+# Interface graphique (CustomTkinter — Midnight Slate)
+customtkinter>=5.2.2
+Pillow>=10.4.0
+
+# Synchronisation Google Calendar (OAuth 2.0 Desktop App)
+google-api-python-client>=2.150.0
+google-auth>=2.35.0
+google-auth-oauthlib>=1.2.1
+google-auth-httplib2>=0.2.0
+
+# Import Emploi du Temps (.ics + récurrences)
+icalendar>=6.0.0
+recurring-ical-events>=3.3.0
+requests>=2.32.0
+python-dateutil>=2.9.0
+
+# Intelligence & Placement structuré (Gemini SDK officiel)
+google-genai>=1.0.0
+pydantic>=2.9.0
+
+# Base IANA indispensable pour zoneinfo sous Windows / PyInstaller
+tzdata>=2024.1
+
+# Packaging exécutable Windows (.exe)
+pyinstaller>=6.10.0
