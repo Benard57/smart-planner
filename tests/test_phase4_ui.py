@@ -24,6 +24,7 @@ from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
 from src.ui import theme
 from src.ui.app import SmartPlannerApp
+from src.ui.views.tasks_view import QUICK_EXAMPLES
 
 PARIS = ZoneInfo("Europe/Paris")
 
@@ -74,22 +75,29 @@ def test_app_headless_smoke_navigation_views_and_settings(tmp_path: Path) -> Non
             app.navigate(view_key)
             app.update_idletasks()
 
-        # 2. Vue Tâches & IA : ajout, édition, prévisualisation IA + tâches non placées
-        app.tasks_view._add_task("Ficher la chimie 2h avant jeudi")
-        app.tasks_view._add_task("Aller au sport 1h demain")
+        # 2. Vue Tâches & IA : nouveaux exemples neutres, bouton sobre -> indigo, prévisualisation
+        assert QUICK_EXAMPLES == (
+            "Finir le compte-rendu de TP 1h30 avant jeudi",
+            "Faire les courses 1h demain en fin d'aprèm",
+            "Préparer ma présentation 2h avant vendredi",
+        )
+        assert app.tasks_view._push_btn.cget("fg_color") == theme.BG_BUTTON_DISABLED
+
+        app.tasks_view._add_task("Finir le compte-rendu de TP 1h30 avant jeudi")
+        app.tasks_view._add_task("Faire les courses 1h demain en fin d'aprèm")
         assert len(app.tasks_view._tasks) == 2
 
         first_id = app.tasks_view._tasks[0].id
-        app.tasks_view._commit_edit_task(first_id, "Ficher la chimie organique 2h avant jeudi")
-        assert app.tasks_view._tasks[0].raw_text == "Ficher la chimie organique 2h avant jeudi"
+        app.tasks_view._commit_edit_task(first_id, "Finir le compte-rendu de TP réseaux 1h30 avant jeudi")
+        assert app.tasks_view._tasks[0].raw_text == "Finir le compte-rendu de TP réseaux 1h30 avant jeudi"
 
         now = datetime(2026, 12, 4, 10, 0, tzinfo=PARIS)
         prop = ValidatedProposedEvent(
-            title="Ficher la chimie organique",
+            title="Compte-rendu de TP réseaux",
             start=datetime(2026, 12, 4, 14, 0, tzinfo=PARIS),
-            end=datetime(2026, 12, 4, 16, 0, tzinfo=PARIS),
+            end=datetime(2026, 12, 4, 15, 30, tzinfo=PARIS),
             slot_id="S1",
-            original_task="Ficher la chimie organique 2h avant jeudi",
+            original_task="Finir le compte-rendu de TP réseaux 1h30 avant jeudi",
             rationale="Créneau calme vendredi après-midi.",
             selected=True,
         )
@@ -98,15 +106,16 @@ def test_app_headless_smoke_navigation_views_and_settings(tmp_path: Path) -> Non
             window_end=now + timedelta(days=7),
             proposed_events=[prop],
             unscheduled_tasks=[
-                UnscheduledTask(task="Aller au sport 1h demain", reason="Journée complète.")
+                UnscheduledTask(task="Faire les courses 1h demain en fin d'aprèm", reason="Journée complète.")
             ],
-            assistant_summary="J'ai placé tes révisions de chimie vendredi après-midi.",
+            assistant_summary="J'ai placé ton compte-rendu de TP vendredi après-midi.",
             party_context_notes=["Lendemain de soirée protégé jusqu'à 11:00."],
         )
         app.tasks_view.display_scheduling_result(result)
         app.tasks_view.set_context_info(free_slot_count=8, google_connected=True)
         app.update_idletasks()
         assert len(app.tasks_view.get_current_proposals()) == 1
+        assert app.tasks_view._push_btn.cget("fg_color") == theme.ACCENT
 
         # 3. Vue Planning 7 jours (fonctionne même Google déconnecté avec cours .ics + soirée)
         sample_events = [
@@ -146,7 +155,10 @@ def test_app_headless_smoke_navigation_views_and_settings(tmp_path: Path) -> Non
             now=now,
             google_connected=False,
         )
+        app.planning_view.on_container_resize(1100)
+        app.tasks_view.on_container_resize(1100)
         app.update_idletasks()
+        assert len(app.planning_view._grid_scroll.winfo_children()) == 7
 
         # 4. Vue Réglages : sous-calendriers, trajets par campus, sauvegarde dans config.json
         app.settings_view.set_google_status(

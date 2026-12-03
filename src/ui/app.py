@@ -97,9 +97,19 @@ class SmartPlannerApp(ctk.CTk):
         self._google_email: str | None = None
         self._google_calendars: list[GoogleCalendarInfo] = []
         self._toast_after_id: str | None = None
+        self._resize_after_id: str | None = None
+        self._last_size: tuple[int, int] = (0, 0)
+        self._current_view_key: str | None = None
         self._closing: bool = False
 
+        # Fond Tk natif uniforme pour supprimer tout flash blanc/gris au changement d'onglet
+        try:
+            self.tk.call(self._w, "configure", "-bg", theme.BG_APP)
+        except Exception:
+            pass
+
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Configure>", self._on_window_configure)
 
         self._build_layout()
         self._update_ics_cache_label()
@@ -184,14 +194,40 @@ class SmartPlannerApp(ctk.CTk):
         self._toast_label.pack()
 
     def navigate(self, key: str) -> None:
-        """Affiche la vue demandée (`tasks`, `planning` ou `settings`)."""
-        if key not in self._views:
+        """Affiche instantanément la vue pré-instanciée (`tasks`, `planning` ou `settings`)."""
+        if key not in self._views or key == self._current_view_key:
             return
+        self._current_view_key = key
         self.sidebar.set_active(key)
         self._views[key].tkraise()
         # Garder le toast au premier plan s'il est visible
         if self._toast_frame.winfo_ismapped():
             self._toast_frame.lift()
+
+    def _on_window_configure(self, event: Any) -> None:
+        """Debounce de 80 ms sur le redimensionnement pour éviter le lag de redessin."""
+        if self._closing or event.widget is not self:
+            return
+        new_size = (int(event.width), int(event.height))
+        if new_size == self._last_size:
+            return
+        self._last_size = new_size
+        if self._resize_after_id is not None:
+            try:
+                self.after_cancel(self._resize_after_id)
+            except Exception:
+                pass
+        self._resize_after_id = self.after(80, lambda sz=new_size: self._apply_debounced_resize(*sz))
+
+    def _apply_debounced_resize(self, width: int, height: int) -> None:
+        self._resize_after_id = None
+        if self._closing:
+            return
+        content_width = max(480, width - theme.SIDEBAR_WIDTH - 2)
+        if hasattr(self.planning_view, "on_container_resize"):
+            self.planning_view.on_container_resize(content_width)
+        if hasattr(self.tasks_view, "on_container_resize"):
+            self.tasks_view.on_container_resize(content_width)
 
     # ------------------------------------------------------------------
     # Utilitaires Threading & Toast thread-safe

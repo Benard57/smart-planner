@@ -19,9 +19,9 @@ from src.models import TaskInput, UnscheduledTask, ValidatedProposedEvent
 from src.ui import theme
 
 QUICK_EXAMPLES: tuple[str, ...] = (
-    "Ficher la chimie 2h avant jeudi",
-    "Aller au sport 1h demain",
-    "Réviser le traitement du signal 2h avant mercredi",
+    "Finir le compte-rendu de TP 1h30 avant jeudi",
+    "Faire les courses 1h demain en fin d'aprèm",
+    "Préparer ma présentation 2h avant vendredi",
 )
 
 
@@ -107,7 +107,7 @@ class TasksView(ctk.CTkFrame):
             border_color=theme.BORDER_STRONG,
             border_width=1,
             text_color=theme.TEXT_PRIMARY,
-            placeholder_text="Ex : Réviser le traitement du signal 2h avant mercredi et aller au sport 1h demain",
+            placeholder_text="Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain",
             placeholder_text_color=theme.TEXT_MUTED,
             font=theme.font_body(),
         )
@@ -310,9 +310,12 @@ class TasksView(ctk.CTkFrame):
             height=42,
             corner_radius=theme.RADIUS_CONTROL,
             font=theme.font_body_bold(),
-            fg_color=theme.COLOR_AI,
-            hover_color="#059669",
-            text_color="#06221A",
+            fg_color=theme.BG_BUTTON_DISABLED,
+            hover_color=theme.BG_BUTTON_DISABLED,
+            border_width=1,
+            border_color=theme.BORDER,
+            text_color=theme.TEXT_DISABLED,
+            text_color_disabled=theme.TEXT_DISABLED,
             state="disabled",
             command=self._handle_push_click,
         )
@@ -386,8 +389,7 @@ class TasksView(ctk.CTkFrame):
                 item_card = ctk.CTkFrame(
                     self._tasks_scroll,
                     fg_color=theme.BG_CARD_ELEVATED,
-                    border_color=theme.BORDER,
-                    border_width=1,
+                    border_width=0,
                     corner_radius=theme.RADIUS_CONTROL,
                 )
                 item_card.grid(row=row_idx, column=0, sticky="ew", padx=6, pady=4)
@@ -689,14 +691,16 @@ class TasksView(ctk.CTkFrame):
                 text="Tout décocher" if selected_count == len(self._proposals) else "Tout cocher"
             )
 
-        if self._is_busy:
-            self._push_btn.configure(state="disabled")
-            return
-
-        if selected_count == 0:
+        if self._is_busy or selected_count == 0:
             self._push_btn.configure(
                 state="disabled",
                 text="Valider et ajouter à mon Google Agenda",
+                fg_color=theme.BG_BUTTON_DISABLED,
+                hover_color=theme.BG_BUTTON_DISABLED,
+                border_width=1,
+                border_color=theme.BORDER,
+                text_color=theme.TEXT_DISABLED,
+                text_color_disabled=theme.TEXT_DISABLED,
             )
             return
 
@@ -704,8 +708,10 @@ class TasksView(ctk.CTkFrame):
             self._push_btn.configure(
                 state="normal",
                 text=f"Connecter Google pour ajouter ({selected_count})",
-                fg_color=theme.COLOR_COMMUTE,
-                hover_color="#D97706",
+                fg_color=theme.ACCENT,
+                hover_color=theme.ACCENT_HOVER,
+                border_width=0,
+                text_color="#FFFFFF",
             )
             self._footer_hint.configure(
                 text="Connecte ton compte Google Calendar dans Réglages pour enregistrer ces créneaux."
@@ -714,12 +720,22 @@ class TasksView(ctk.CTkFrame):
             self._push_btn.configure(
                 state="normal",
                 text=f"Valider et ajouter à mon Google Agenda ({selected_count})",
-                fg_color=theme.COLOR_AI,
-                hover_color="#059669",
+                fg_color=theme.ACCENT,
+                hover_color=theme.ACCENT_HOVER,
+                border_width=0,
+                text_color="#FFFFFF",
             )
             self._footer_hint.configure(
                 text=f"{selected_count} créneau(x) prêt(s) à être ajouté(s) dans ton Google Agenda."
             )
+
+    def on_container_resize(self, content_width: int) -> None:
+        """Ajuste en douceur la largeur du bandeau résumé IA (appelé après debounce 80 ms)."""
+        right_col_width = max(280, int(content_width * 0.54) - 60)
+        try:
+            self._summary_banner.configure(wraplength=right_col_width)
+        except Exception:
+            pass
 
     def _handle_generate_click(self) -> None:
         # Si l'utilisatrice a tapé une tâche sans cliquer sur Ajouter, on l'ajoute automatiquement !
