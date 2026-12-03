@@ -31,10 +31,18 @@ DEFAULT_PARTY_KEYWORDS: list[str] = [
 ]
 
 DEFAULT_UPHF_CAMPUSES: list[str] = [
-    "Mont Houy",
+    "Claudin Le Jeune 1",
+    "Claudin Le Jeune 2",
+    "Claudin Le Jeune 3",
+    "Abel de Pujol 1",
+    "Abel de Pujol 2",
+    "Abel de Pujol 3",
+    "Mabuse",
+    "Louise d'Épinay",
+    "Valenciennes",
     "Tertiales",
     "Carpeaux",
-    "Abel de Pujol",
+    "Mont Houy",
     "Arenberg",
     "Maubeuge",
     "Cambrai",
@@ -76,6 +84,7 @@ class CourseType(str, Enum):
     CM = "CM"
     TD = "TD"
     TP = "TP"
+    AUTO = "AUTO"
     EXAM = "EXAM"
     OTHER = "OTHER"
 
@@ -114,6 +123,7 @@ class CalendarEvent(BaseModel):
     course_type: CourseType | None = None
     description: str | None = None
     is_all_day: bool = False
+    is_holiday: bool = False
     is_smartplanner_created: bool = False
     constraint_kind: ConstraintKind | None = None
 
@@ -145,7 +155,13 @@ class CalendarEvent(BaseModel):
 
     @property
     def is_course(self) -> bool:
-        """Indique si l'événement correspond à un cours universitaire (`.ics` ou sous-calendrier EDT)."""
+        """Indique si l'événement correspond à un cours en présentiel nécessitant un trajet.
+
+        Les pauses pédagogiques / vacances (`is_holiday=True`) sont explicitement
+        exclues afin de ne pas bloquer la journée ni ajouter de trajet campus.
+        """
+        if self.is_holiday:
+            return False
         return self.source in (EventSource.ICS_TIMETABLE, EventSource.GOOGLE_TIMETABLE)
 
     @property
