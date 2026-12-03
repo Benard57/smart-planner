@@ -67,6 +67,10 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "input-course-grace" in parser.ids
     assert "card-transit" in parser.ids
     assert "card-dynamic-rules" in parser.ids
+    assert "view-groceries" in parser.ids
+    assert "card-appearance" in parser.ids
+    assert "theme-presets-grid" in parser.ids
+    assert "category-colors-grid" in parser.ids
 
     # Vérifier les 3 exemples neutres demandés et l'absence de chimie/sport
     assert "Finir le compte-rendu de TP 1h30 avant jeudi" in html_text
@@ -93,6 +97,8 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "save_settings",
         "restore_default_gemini_key",
         "sync_dynamic_rules",
+        "optimize_groceries",
+        "confirm_grocery_slot",
     ):
         assert method in js_text
 
@@ -356,3 +362,110 @@ def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None
     assert len(pushed_events) == len(agenda["dynamic_occurrences"])
     # Jour +1 a un cours jusqu'à 10h30 (07:30Z -> 09:30Z = 08:30 -> 10:30 local) => dynamique placé à 11:00
     assert any(ev.start.hour == 11 and ev.start.minute == 0 for ev in pushed_events)
+
+
+def test_bridge_groceries_optimization_and_appearance_presets(tmp_path: Path) -> None:
+    from src.services.gemini_service import compute_optimal_store_loop
+    from src.models import default_valenciennes_stores
+
+    # Vérifier que depuis Mont Houy (50.327, 3.513), Otera (50.324, 3.516) est visité avant Auchan Petite-Forêt
+    stores = [s for s in default_valenciennes_stores() if s.name in ("Auchan", "Otera", "Picard")]
+    ordered, travel_min, shop_min = compute_optimal_store_loop(
+        stores,
+        departure_coords=(50.327, 3.513),
+        home_coords=(50.357, 3.516),
+    )
+    assert ordered[0].name == "Otera"
+    assert travel_min > 0 and shop_min == 45
+
+    bridge, fake_google, fake_gemini_client, cfg_manager = _build_test_bridge(tmp_path)
+    init_resp = bridge.get_initial_state()
+    assert init_resp["ok"] is True
+    assert set(init_resp["data"]["theme_presets"].keys()) == {
+        "midnight_indigo",
+        "rose_quartz",
+        "matcha_sage",
+        "sunset_coral",
+    }
+
+    # Sauvegarde preset + couleur personnalisée
+    save_resp = bridge.save_settings(
+        {
+            "theme_preset": "rose_quartz",
+            "category_colors": {"courses": "#ff55aa"},
+        }
+    )
+    assert save_resp["ok"] is True
+    reloaded = cfg_manager.load(force_reload=True)
+    assert reloaded.theme_preset == "rose_quartz"
+    assert reloaded.category_colors["courses"] == "#FF55AA"
+
+    # Optimisation des courses via Gemini mocké
+    now = datetime.now(PARIS).replace(hour=9, minute=0, second=0, microsecond=0)
+    slot_start = (now + timedelta(days=2)).replace(hour=15, minute=0)
+    slot_end = (now + timedelta(days=2)).replace(hour=16, minute=0)
+    fake_gemini_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(
+            {
+                "departure_label": "14 rue Jean Bernier, Valenciennes",
+                "return_label": "14 rue Jean Bernier, Valenciennes",
+                "route_summary": "14 rue Jean Bernier → Picard → Otera → 14 rue Jean Bernier",
+                "total_travel_minutes": 20,
+                "total_shop_minutes": 25,
+                "total_duration_minutes": 45,
+                "stops": [
+                    {
+                        "store": "Picard",
+                        "order_index": 1,
+                        "address_hint": "Av. Clemenceau",
+                        "estimated_travel_minutes": 6,
+                        "estimated_shop_minutes": 10,
+                        "aisles": [{"aisle": "Surgelés", "items": ["Steaks hachés (x4)"]}],
+                    },
+                    {
+                        "store": "Otera",
+                        "order_index": 2,
+                        "address_hint": "Zone Mont Houy",
+                        "estimated_travel_minutes": 14,
+                        "estimated_shop_minutes": 15,
+                        "aisles": [{"aisle": "Boucherie/Frais", "items": ["Poulet (500g)"]}],
+                    },
+                ],
+                "recommended_slots": [
+                    {
+                        "slot_id": "S2",
+                        "day_label": "Après-demain",
+                        "start_iso": slot_start.isoformat(),
+                        "end_iso": slot_end.isoformat(),
+                        "rationale": "Créneau calme en fin d'après-midi.",
+                    }
+                ],
+                "assistant_summary": "Tournée optimisée en 45 min.",
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    opt_resp = bridge.optimize_groceries(
+        [
+            {"name": "Poulet", "store": "Otera", "quantity": "500g"},
+            {"name": "Steaks hachés", "store": "Picard", "quantity": "x4"},
+        ],
+        departure_mode="home",
+    )
+    assert opt_resp["ok"] is True
+    assert opt_resp["data"]["total_duration_minutes"] == 45
+    assert len(opt_resp["data"]["stops"]) == 2
+    assert len(cfg_manager.load(force_reload=True).grocery_items) == 2
+
+    conf_resp = bridge.confirm_grocery_slot(
+        {
+            "title": "Courses : Picard → Otera",
+            "start_iso": slot_start.isoformat(),
+            "end_iso": slot_end.isoformat(),
+            "slot_id": "S2",
+            "rationale": "Créneau calme",
+        }
+    )
+    assert conf_resp["ok"] is True
+    fake_google.create_event.assert_called_once()

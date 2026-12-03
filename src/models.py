@@ -19,6 +19,77 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 _HHMM_REGEX = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def normalize_hex_color(value: str) -> str:
+    """Valide et normalise une couleur hexadécimale `#RRGGBB`."""
+    cleaned = str(value or "").strip()
+    if not _HEX_COLOR_RE.match(cleaned):
+        raise ValueError(f"Couleur hexadécimale invalide '{value}' : format attendu #RRGGBB.")
+    return cleaned.upper()
+
+
+DEFAULT_CATEGORY_COLORS: dict[str, str] = {
+    "cours": "#3B82F6",
+    "cours_particulier": "#14B8A6",
+    "perso": "#A855F7",
+    "trajet": "#F59E0B",
+    "courses": "#06B6D4",
+    "ia_proposal": "#10B981",
+    "soiree": "#EC4899",
+}
+
+THEME_PRESETS: dict[str, dict[str, object]] = {
+    "midnight_indigo": {
+        "label": "Midnight Indigo",
+        "accent": "#7C6AF2",
+        "accent_hover": "#6855E0",
+        "category_colors": dict(DEFAULT_CATEGORY_COLORS),
+    },
+    "rose_quartz": {
+        "label": "Rose Quartz",
+        "accent": "#E879A9",
+        "accent_hover": "#D45D91",
+        "category_colors": {
+            "cours": "#818CF8",
+            "cours_particulier": "#C084FC",
+            "perso": "#F472B6",
+            "trajet": "#FBBF24",
+            "courses": "#F9A8D4",
+            "ia_proposal": "#34D399",
+            "soiree": "#FB7185",
+        },
+    },
+    "matcha_sage": {
+        "label": "Matcha Sage",
+        "accent": "#52B788",
+        "accent_hover": "#40916C",
+        "category_colors": {
+            "cours": "#38BDF8",
+            "cours_particulier": "#52B788",
+            "perso": "#A78BFA",
+            "trajet": "#EAB308",
+            "courses": "#2DD4BF",
+            "ia_proposal": "#74C69D",
+            "soiree": "#F472B6",
+        },
+    },
+    "sunset_coral": {
+        "label": "Sunset Coral",
+        "accent": "#F9735B",
+        "accent_hover": "#E05A43",
+        "category_colors": {
+            "cours": "#60A5FA",
+            "cours_particulier": "#F59E0B",
+            "perso": "#FB7185",
+            "trajet": "#FBBF24",
+            "courses": "#34D399",
+            "ia_proposal": "#22D3EE",
+            "soiree": "#F43F5E",
+        },
+    },
+}
 
 DEFAULT_PARTY_KEYWORDS: list[str] = [
     "soirée",
@@ -534,6 +605,125 @@ class DynamicRecurringRule(BaseModel):
         return normalize_hhmm(value)
 
 
+class GroceryStore(BaseModel):
+    """Magasin favori autour de Valenciennes pour les courses multi-magasins."""
+
+    name: str = Field(..., min_length=1)
+    area: str = ""
+    lat: float | None = None
+    lon: float | None = None
+    avg_shop_minutes: Annotated[int, Field(ge=5, le=120)] = 15
+
+    @field_validator("name", "area")
+    @classmethod
+    def _strip_store_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("name")
+    @classmethod
+    def _require_store_name(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Le nom du magasin ne peut pas être vide.")
+        return value
+
+
+def default_valenciennes_stores() -> list[GroceryStore]:
+    """Magasins favoris par défaut autour de Valenciennes / 14 rue Jean Bernier."""
+    return [
+        GroceryStore(
+            name="Otera",
+            area="Aulnoy-lez-Valenciennes (Zone Mont Houy)",
+            lat=50.324,
+            lon=3.516,
+            avg_shop_minutes=15,
+        ),
+        GroceryStore(
+            name="Auchan",
+            area="Petite-Forêt (C.C. Aushopping)",
+            lat=50.371,
+            lon=3.479,
+            avg_shop_minutes=20,
+        ),
+        GroceryStore(
+            name="Picard",
+            area="Valenciennes Centre (Av. Clemenceau)",
+            lat=50.354,
+            lon=3.524,
+            avg_shop_minutes=10,
+        ),
+        GroceryStore(
+            name="Carrefour City",
+            area="Valenciennes Centre (Place d'Armes)",
+            lat=50.357,
+            lon=3.523,
+            avg_shop_minutes=12,
+        ),
+        GroceryStore(
+            name="Lidl",
+            area="Valenciennes / Saint-Waast (Rue Ernest Macarez)",
+            lat=50.359,
+            lon=3.503,
+            avg_shop_minutes=15,
+        ),
+    ]
+
+
+class GroceryItemInput(BaseModel):
+    """Article de liste de courses associé à un magasin."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    name: str = Field(..., min_length=1)
+    store: str = Field(..., min_length=1)
+    quantity: str = ""
+
+    @field_validator("name", "store", "quantity")
+    @classmethod
+    def _strip_item_fields(cls, value: str) -> str:
+        return value.strip()
+
+
+class GroceryAisleGroup(BaseModel):
+    """Groupe d'articles triés par rayon à l'intérieur d'un magasin."""
+
+    aisle: str = Field(..., description="Nom du rayon (ex: Fruits & Légumes, Boucherie/Frais, Épicerie, Surgelés, Hygiène).")
+    items: list[str] = Field(default_factory=list, description="Articles à prendre dans ce rayon.")
+
+
+class GroceryStoreStop(BaseModel):
+    """Étape ordonnée d'un magasin dans la tournée optimale."""
+
+    store: str
+    order_index: int = Field(..., ge=1)
+    address_hint: str = ""
+    estimated_travel_minutes: int = Field(default=8, ge=0)
+    estimated_shop_minutes: int = Field(default=15, ge=5)
+    aisles: list[GroceryAisleGroup] = Field(default_factory=list)
+
+
+class GrocerySlotRecommendation(BaseModel):
+    """Créneau libre de la semaine recommandé pour effectuer la tournée de courses."""
+
+    slot_id: str
+    day_label: str
+    start_iso: str
+    end_iso: str
+    rationale: str
+
+
+class GroceryOptimizationProposal(BaseModel):
+    """Sortie structurée de l'IA pour l'optimisation des courses par rayons et itinéraire."""
+
+    departure_label: str = "14 rue Jean Bernier, Valenciennes"
+    return_label: str = "14 rue Jean Bernier, Valenciennes"
+    route_summary: str = ""
+    total_travel_minutes: int = Field(default=0, ge=0)
+    total_shop_minutes: int = Field(default=0, ge=0)
+    total_duration_minutes: int = Field(default=0, ge=0)
+    stops: list[GroceryStoreStop] = Field(default_factory=list)
+    recommended_slots: list[GrocerySlotRecommendation] = Field(default_factory=list)
+    assistant_summary: str = ""
+
+
 class AppConfig(BaseModel):
     """Configuration complète de SmartPlanner enregistrée dans `config.json`."""
 
@@ -553,6 +743,26 @@ class AppConfig(BaseModel):
     transport: TransportConfig = Field(default_factory=TransportConfig)
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
     dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
+    theme_preset: str = "midnight_indigo"
+    category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))
+    favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)
+    grocery_items: list[GroceryItemInput] = Field(default_factory=list)
+
+    @field_validator("theme_preset")
+    @classmethod
+    def _validate_theme_preset(cls, value: str) -> str:
+        cleaned = value.strip() or "midnight_indigo"
+        return cleaned if cleaned in THEME_PRESETS else "midnight_indigo"
+
+    @field_validator("category_colors")
+    @classmethod
+    def _validate_category_colors(cls, values: dict[str, str]) -> dict[str, str]:
+        merged = dict(DEFAULT_CATEGORY_COLORS)
+        for key, raw_color in values.items():
+            k = key.strip()
+            if k in merged and raw_color:
+                merged[k] = normalize_hex_color(raw_color)
+        return merged
 
     @field_validator("timezone")
     @classmethod

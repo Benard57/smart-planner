@@ -7,7 +7,9 @@ Pydantic `ScheduleProposal`.
 
 from __future__ import annotations
 
+import itertools
 import logging
+import math
 import re
 from datetime import datetime
 from typing import Any, Sequence
@@ -15,7 +17,16 @@ from typing import Any, Sequence
 from google import genai
 from pydantic import ValidationError
 
-from src.models import CalendarEvent, EventSource, FreeSlot, ScheduleProposal, TaskInput
+from src.models import (
+    CalendarEvent,
+    EventSource,
+    FreeSlot,
+    GroceryItemInput,
+    GroceryOptimizationProposal,
+    GroceryStore,
+    ScheduleProposal,
+    TaskInput,
+)
 
 logger = logging.getLogger("smartplanner.gemini")
 
@@ -267,3 +278,171 @@ class GeminiSchedulerService:
             len(proposal.unscheduled_tasks),
         )
         return proposal
+
+    def optimize_groceries(
+        self,
+        *,
+        now: datetime,
+        items: Sequence[GroceryItemInput],
+        stores: Sequence[GroceryStore],
+        free_slots: Sequence[FreeSlot],
+        departure_label: str = "14 rue Jean Bernier, Valenciennes",
+        departure_coords: tuple[float, float] = (50.357, 3.516),
+        home_address: str = "14 rue Jean Bernier, Valenciennes",
+        home_coords: tuple[float, float] = (50.357, 3.516),
+        temperature: float = 0.1,
+    ) -> GroceryOptimizationProposal:
+        """Trie les courses par rayon et calcule la tournée multi-magasins optimale + créneaux libres."""
+        if not items:
+            raise GeminiResponseError("Ajoute au moins un article avant d'optimiser tes courses.")
+
+        grouped: dict[str, list[GroceryItemInput]] = {}
+        for item in items:
+            grouped.setdefault(item.store, []).append(item)
+
+        store_lookup = {s.name.lower(): s for s in stores}
+        selected_stores = [
+            store_lookup.get(name.lower(), GroceryStore(name=name, area="Valenciennes"))
+            for name in grouped.keys()
+        ]
+        ordered_route, est_travel_min, est_shop_min = compute_optimal_store_loop(
+            selected_stores,
+            departure_coords=departure_coords,
+            home_coords=home_coords,
+        )
+        est_total_min = est_travel_min + est_shop_min
+
+        lines: list[str] = [
+            f"Date et heure actuelles : {_format_french_day(now)} à {now.strftime('%H:%M')} (ISO: {now.isoformat()})",
+            f"Point de départ : {departure_label}",
+            f"Point de retour (domicile) : {home_address}",
+            "",
+            "=== ORDRE GÉOGRAPHIQUE OPTIMAL ESTIMÉ (boucle sans détour) ===",
+            f"Itinéraire suggéré : {departure_label} -> "
+            + " -> ".join(f"{s.name} ({s.area or 'Valenciennes'})" for s in ordered_route)
+            + f" -> {home_address}",
+            f"Estimation indicative : ~{est_travel_min} min de trajet + ~{est_shop_min} min en magasin = ~{est_total_min} min au total.",
+            "",
+            "=== ARTICLES PAR MAGASIN À TRIER PAR RAYON ===",
+            "Rayons attendus : Fruits & Légumes, Boucherie/Frais, Épicerie, Surgelés, Hygiène.",
+        ]
+        for store_obj in ordered_route:
+            store_items = grouped.get(store_obj.name) or next(
+                (v for k, v in grouped.items() if k.lower() == store_obj.name.lower()),
+                [],
+            )
+            item_labels = [
+                f"{it.name} ({it.quantity})" if it.quantity else it.name
+                for it in store_items
+            ]
+            lines.append(f"- {store_obj.name} ({store_obj.area or 'Valenciennes'}) : {', '.join(item_labels)}")
+
+        lines.extend(["", "=== CRÉNEAUX LIBRES DE LA SEMAINE ==="])
+        suitable_slots = [s for s in free_slots if s.duration_minutes >= max(30, est_total_min)]
+        candidate_slots = suitable_slots[:10] if suitable_slots else list(free_slots[:8])
+        if not candidate_slots:
+            lines.append("(Aucun créneau libre détecté cette semaine.)")
+        else:
+            for slot in candidate_slots:
+                day_str = slot.day_label or _format_french_day(slot.start)
+                lines.append(
+                    f"- {slot.slot_id} | {day_str} | {slot.start.strftime('%H:%M')} -> {slot.end.strftime('%H:%M')} "
+                    f"({slot.duration_minutes} min) | start_iso={slot.start.isoformat()} | end_iso={slot.end.isoformat()}"
+                )
+
+        lines.extend(
+            [
+                "",
+                "Retourne strictement un objet JSON conforme au schéma GroceryOptimizationProposal : "
+                "trie chaque article dans le bon rayon, ordonne les magasins selon l'itinéraire optimal, "
+                "et recommande jusqu'à 3 meilleurs créneaux libres de la semaine (avec start_iso/end_iso ajustés à total_duration_minutes dans le slot choisi).",
+            ]
+        )
+
+        client = self._get_client()
+        try:
+            interaction = client.interactions.create(
+                model=self._model,
+                system_instruction=(
+                    "Tu es SmartPlanner, assistant d'organisation pour une étudiante à Valenciennes. "
+                    "Réponds en français clair et chaleureux, strictement au format JSON demandé."
+                ),
+                input="\n".join(lines),
+                store=False,
+                generation_config={"temperature": temperature},
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": GroceryOptimizationProposal.model_json_schema(),
+                },
+            )
+        except Exception as exc:
+            raise GeminiResponseError(f"Erreur lors de l'appel à l'API Gemini : {exc}") from exc
+
+        output_text = getattr(interaction, "output_text", None)
+        if not output_text or not str(output_text).strip():
+            raise GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
+
+        cleaned_json = _strip_markdown_fences(str(output_text))
+        try:
+            return GroceryOptimizationProposal.model_validate_json(cleaned_json)
+        except ValidationError as exc:
+            logger.error("Réponse JSON courses Gemini invalide : %s", cleaned_json)
+            raise GeminiResponseError(
+                f"La réponse d'optimisation des courses n'a pas pu être interprétée : {exc}"
+            ) from exc
+
+
+def _haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lon1 = map(math.radians, a)
+    lat2, lon2 = map(math.radians, b)
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 6371.0 * 2.0 * math.asin(math.sqrt(max(0.0, min(1.0, h))))
+
+
+def compute_optimal_store_loop(
+    stores: Sequence[GroceryStore],
+    *,
+    departure_coords: tuple[float, float] = (50.357, 3.516),
+    home_coords: tuple[float, float] = (50.357, 3.516),
+) -> tuple[list[GroceryStore], int, int]:
+    """Calcule l'ordre de passage optimal en boucle `départ -> magasins -> domicile`."""
+    if not stores:
+        return [], 0, 0
+
+    def _coords(st: GroceryStore) -> tuple[float, float]:
+        if st.lat is not None and st.lon is not None:
+            return (st.lat, st.lon)
+        return home_coords
+
+    if len(stores) <= 6:
+        best_order: tuple[GroceryStore, ...] = tuple(stores)
+        best_dist = float("inf")
+        for perm in itertools.permutations(stores):
+            dist = _haversine_km(departure_coords, _coords(perm[0]))
+            for idx in range(len(perm) - 1):
+                dist += _haversine_km(_coords(perm[idx]), _coords(perm[idx + 1]))
+            dist += _haversine_km(_coords(perm[-1]), home_coords)
+            if dist < best_dist:
+                best_dist = dist
+                best_order = perm
+        ordered = list(best_order)
+    else:
+        remaining = list(stores)
+        ordered = []
+        cursor = departure_coords
+        best_dist = 0.0
+        while remaining:
+            nxt = min(remaining, key=lambda s: _haversine_km(cursor, _coords(s)))
+            best_dist += _haversine_km(cursor, _coords(nxt))
+            cursor = _coords(nxt)
+            ordered.append(nxt)
+            remaining.remove(nxt)
+        best_dist += _haversine_km(cursor, home_coords)
+
+    # Estimation réaliste en ville : ~2.5 min/km + 4 min de transition/stationnement par arrêt
+    travel_minutes = max(5, int(round(best_dist * 2.5)) + 4 * len(ordered))
+    shop_minutes = sum(s.avg_shop_minutes for s in ordered)
+    return ordered, travel_minutes, shop_minutes

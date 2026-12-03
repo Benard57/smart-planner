@@ -413,3 +413,51 @@ def test_app_config_grace_transport_and_dynamic_rules_persistence(
     assert len(reloaded.dynamic_rules) == 1
     assert reloaded.dynamic_rules[0].days_of_week == [0, 2, 4]
     assert reloaded.dynamic_rules[0].fallback_start_time == "17:30"
+
+
+def test_app_config_theme_presets_category_colors_and_groceries_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEFAULT_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    from src.models import GroceryItemInput, THEME_PRESETS
+
+    cfg = AppConfig()
+    assert cfg.theme_preset == "midnight_indigo"
+    assert set(THEME_PRESETS.keys()) == {
+        "midnight_indigo",
+        "rose_quartz",
+        "matcha_sage",
+        "sunset_coral",
+    }
+    assert set(cfg.category_colors.keys()) == {
+        "cours",
+        "cours_particulier",
+        "perso",
+        "trajet",
+        "courses",
+        "ia_proposal",
+        "soiree",
+    }
+    store_names = {s.name for s in cfg.favorite_stores}
+    assert {"Otera", "Auchan", "Picard", "Carrefour City", "Lidl"}.issubset(store_names)
+
+    with pytest.raises(ValidationError):
+        AppConfig(category_colors={"cours": "not-a-hex"})
+
+    manager = ConfigManager(data_dir=tmp_path / "appdata", env_path=tmp_path / "missing.env")
+    loaded = manager.load()
+    loaded.theme_preset = "matcha_sage"
+    loaded.category_colors["courses"] = "#2dd4bf"
+    loaded.grocery_items = [
+        GroceryItemInput(name="Poulet", store="Otera", quantity="500g"),
+        GroceryItemInput(name="Beurre", store="Auchan"),
+    ]
+    manager.save(loaded)
+
+    reloaded = manager.load(force_reload=True)
+    assert reloaded.theme_preset == "matcha_sage"
+    assert reloaded.category_colors["courses"] == "#2DD4BF"
+    assert len(reloaded.grocery_items) == 2
+    assert reloaded.grocery_items[0].store == "Otera"

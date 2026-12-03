@@ -50,13 +50,21 @@
     partyNotes: [],
     assistantSummary: "",
     dynamicRules: [],
+    themePresets: {},
+    themePreset: "midnight_indigo",
+    categoryColors: {},
+    favoriteStores: [],
+    groceryItems: [],
+    groceryPlan: null,
     isGenerating: false,
     isConfirming: false,
     isSyncing: false,
     isSyncingDynamic: false,
+    isOptimizingGroceries: false,
   };
 
   let _taskSeq = 1;
+  let _grocerySeq = 1;
 
   // =========================================================================
   // Helpers DOM & Sécurité XSS
@@ -687,8 +695,294 @@
     $("input-gemini-key").value = cfg.gemini_api_key || "";
     $("settings-model-badge").textContent = cfg.gemini_model || "gemini-4-hydrogen";
 
+    state.themePreset = cfg.theme_preset || "midnight_indigo";
+    state.categoryColors = { ...(cfg.category_colors || {}) };
+    state.favoriteStores = Array.isArray(cfg.favorite_stores) ? cfg.favorite_stores : [];
+    state.groceryItems = Array.isArray(cfg.grocery_items) ? cfg.grocery_items.map((g) => ({ ...g })) : [];
+
+    applyThemeAndColors(state.themePreset, state.categoryColors);
+    populateStoreSelect();
+    renderGroceryList();
     renderSettingsGoogleStatus();
     renderIcsCacheStatus();
+  }
+
+  // =========================================================================
+  // Thèmes, Presets & Couleurs des catégories
+  // =========================================================================
+
+  function hexToRgb(hex) {
+    const clean = String(hex || "").replace("#", "");
+    if (clean.length !== 6) return [124, 106, 242];
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+
+  function tintHex(hex, factor = 0.55) {
+    const [r, g, b] = hexToRgb(hex);
+    const lr = Math.round(r + (255 - r) * factor);
+    const lg = Math.round(g + (255 - g) * factor);
+    const lb = Math.round(b + (255 - b) * factor);
+    return `rgb(${lr}, ${lg}, ${lb})`;
+  }
+
+  const CATEGORY_TO_CSS_PREFIX = {
+    cours: "course",
+    cours_particulier: "dynamic",
+    perso: "personal",
+    trajet: "commute",
+    courses: "courses",
+    ia_proposal: "ai",
+    soiree: "party",
+  };
+
+  function applyThemeAndColors(presetKey, categoryColors) {
+    const root = document.documentElement;
+    const preset = (state.themePresets && state.themePresets[presetKey]) || null;
+
+    if (preset) {
+      const [ar, ag, ab] = hexToRgb(preset.accent);
+      root.style.setProperty("--accent", preset.accent);
+      root.style.setProperty("--accent-hover", preset.accent_hover || preset.accent);
+      root.style.setProperty("--accent-soft", `rgba(${ar}, ${ag}, ${ab}, 0.16)`);
+      root.style.setProperty("--accent-text", tintHex(preset.accent, 0.52));
+      const badge = $("settings-preset-badge");
+      if (badge) badge.textContent = preset.label || presetKey;
+    }
+
+    document.querySelectorAll("#theme-presets-grid .preset-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.preset === presetKey);
+    });
+
+    const colors = categoryColors || {};
+    Object.entries(CATEGORY_TO_CSS_PREFIX).forEach(([catKey, cssPrefix]) => {
+      const hex = colors[catKey];
+      if (!hex) return;
+      const [r, g, b] = hexToRgb(hex);
+      root.style.setProperty(`--${cssPrefix}`, hex);
+      root.style.setProperty(`--${cssPrefix}-bg`, `rgba(${r}, ${g}, ${b}, 0.15)`);
+      root.style.setProperty(`--${cssPrefix}-border`, `rgba(${r}, ${g}, ${b}, 0.35)`);
+      root.style.setProperty(`--${cssPrefix}-text`, tintHex(hex, 0.55));
+
+      const picker = document.querySelector(`.color-picker-input[data-cat-key="${catKey}"]`);
+      if (picker && picker.value.toLowerCase() !== hex.toLowerCase()) {
+        picker.value = hex;
+      }
+    });
+  }
+
+  // =========================================================================
+  // Vue : Courses & Trajet multi-magasins
+  // =========================================================================
+
+  function populateStoreSelect() {
+    const sel = $("grocery-store-select");
+    if (!sel) return;
+    const stores = state.favoriteStores && state.favoriteStores.length > 0
+      ? state.favoriteStores
+      : [
+          { name: "Otera", area: "Aulnoy-lez-Valenciennes" },
+          { name: "Auchan", area: "Petite-Forêt" },
+          { name: "Picard", area: "Valenciennes Centre" },
+          { name: "Carrefour City", area: "Valenciennes Centre" },
+          { name: "Lidl", area: "Saint-Waast" },
+        ];
+    sel.innerHTML = stores
+      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}${s.area ? ` (${escapeHtml(s.area)})` : ""}</option>`)
+      .join("");
+  }
+
+  function addGroceryItem(name, store, quantity = "") {
+    const cleanName = String(name || "").trim();
+    const cleanStore = String(store || "").trim() || "Otera";
+    const cleanQty = String(quantity || "").trim();
+    if (!cleanName) return;
+
+    state.groceryItems.push({
+      id: `g-${_grocerySeq++}`,
+      name: cleanName,
+      store: cleanStore,
+      quantity: cleanQty,
+    });
+    renderGroceryList();
+  }
+
+  function removeGroceryItem(itemId) {
+    state.groceryItems = state.groceryItems.filter((g) => g.id !== itemId);
+    renderGroceryList();
+  }
+
+  function renderGroceryList() {
+    const titleEl = $("groceries-list-title");
+    const container = $("groceries-list-container");
+    if (!titleEl || !container) return;
+
+    titleEl.textContent = `Liste d'articles (${state.groceryItems.length})`;
+    if (state.groceryItems.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          Aucun article ajouté pour le moment.<br />
+          Ajoute tes produits avec leur magasin ci-dessus ou clique sur un exemple rapide.
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = state.groceryItems
+      .map(
+        (item, idx) => `
+          <div class="task-item">
+            <span class="task-index">${idx + 1}</span>
+            <div class="task-text selectable">
+              <strong>${escapeHtml(item.name)}</strong>${item.quantity ? ` <span class="hint-text">(${escapeHtml(item.quantity)})</span>` : ""}
+              <span class="pill pill-courses" style="margin-left:8px;">${escapeHtml(item.store)}</span>
+            </div>
+            <div class="task-actions">
+              <button class="icon-btn danger" data-grocery-del="${escapeHtml(item.id)}" type="button" title="Supprimer">✕</button>
+            </div>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  function renderGroceryPlan() {
+    const banner = $("grocery-route-banner");
+    const badge = $("grocery-duration-badge");
+    const container = $("groceries-plan-container");
+    if (!container) return;
+
+    const plan = state.groceryPlan;
+    if (!plan) {
+      if (banner) banner.classList.add("hidden");
+      if (badge) badge.classList.add("hidden");
+      container.innerHTML = `
+        <div class="empty-state">
+          Clique sur « Optimiser mes courses avec l'IA » pour obtenir :<br /><br />
+          • le tri par rayon dans chaque magasin,<br />
+          • la boucle multi-magasins sans détour,<br />
+          • les meilleurs créneaux libres de la semaine.
+        </div>
+      `;
+      return;
+    }
+
+    if (badge) {
+      badge.classList.remove("hidden");
+      badge.textContent = `~${plan.total_duration_minutes} min total`;
+    }
+    if (banner) {
+      banner.classList.remove("hidden");
+      banner.innerHTML = `
+        <div class="grocery-route-title">${escapeHtml(plan.route_summary || `${plan.departure_label} → ${plan.return_label}`)}</div>
+        <div class="grocery-route-meta">Trajets ~${escapeHtml(plan.total_travel_minutes)} min + Magasins ~${escapeHtml(plan.total_shop_minutes)} min · ${escapeHtml(plan.assistant_summary || "")}</div>
+      `;
+    }
+
+    const stopsHtml = (plan.stops || [])
+      .map((stop) => {
+        const aislesHtml = (stop.aisles || [])
+          .map(
+            (a) => `
+              <div class="aisle-block">
+                <div class="aisle-name">${escapeHtml(a.aisle)}</div>
+                <div class="aisle-items">${(a.items || []).map(escapeHtml).join(" · ")}</div>
+              </div>
+            `
+          )
+          .join("");
+        return `
+          <div class="grocery-stop-card">
+            <div class="grocery-stop-header">
+              <span class="grocery-stop-name">${escapeHtml(stop.order_index)}. ${escapeHtml(stop.store)}</span>
+              <span class="pill pill-courses">${escapeHtml(stop.estimated_travel_minutes)}m trajet · ${escapeHtml(stop.estimated_shop_minutes)}m</span>
+            </div>
+            ${stop.address_hint ? `<div class="hint-text">${escapeHtml(stop.address_hint)}</div>` : ""}
+            ${aislesHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    const slotsHtml = (plan.recommended_slots || [])
+      .map(
+        (slot, idx) => `
+          <div class="grocery-slot-card">
+            <div>
+              <div class="proposal-title">${escapeHtml(slot.day_label)} (${escapeHtml(slot.slot_id)})</div>
+              <div class="proposal-time">${escapeHtml(slot.start_iso.slice(11, 16))} – ${escapeHtml(slot.end_iso.slice(11, 16))}</div>
+              <div class="proposal-rationale">${escapeHtml(slot.rationale)}</div>
+            </div>
+            <button class="btn btn-primary btn-sm btn-confirm-grocery-slot" data-slot-idx="${idx}" type="button">
+              Ajouter à Google
+            </button>
+          </div>
+        `
+      )
+      .join("");
+
+    container.innerHTML = `${stopsHtml}${slotsHtml ? `<div class="field-label" style="margin-top:8px;">Meilleurs créneaux libres</div>${slotsHtml}` : ""}`;
+  }
+
+  async function handleOptimizeGroceries() {
+    if (state.groceryItems.length === 0) {
+      showToast("Ajoute au moins un article à ta liste de courses.", "warn");
+      $("grocery-item-input").focus();
+      return;
+    }
+    if (state.isOptimizingGroceries) return;
+    state.isOptimizingGroceries = true;
+    $("btn-optimize-groceries").disabled = true;
+    $("grocery-spinner").classList.remove("hidden");
+    $("grocery-btn-label").textContent = "Optimisation en cours…";
+
+    try {
+      const departureMode = $("sel-grocery-departure").value || "auto";
+      const plan = await callApi("optimize_groceries", state.groceryItems, departureMode);
+      state.groceryPlan = plan;
+      renderGroceryPlan();
+      showToast("Tournée de courses optimisée par l'IA !", "success");
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isOptimizingGroceries = false;
+      $("btn-optimize-groceries").disabled = false;
+      $("grocery-spinner").classList.add("hidden");
+      $("grocery-btn-label").textContent = "Optimiser mes courses avec l'IA";
+    }
+  }
+
+  async function handleConfirmGrocerySlot(slotIdx) {
+    if (!state.googleConnected) {
+      navigate("settings");
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    const plan = state.groceryPlan;
+    const slot = plan && plan.recommended_slots && plan.recommended_slots[slotIdx];
+    if (!slot) return;
+
+    const storeNames = (plan.stops || []).map((s) => s.store).join(" → ");
+    const title = storeNames ? `Courses : ${storeNames}` : "Courses";
+    const description = plan.route_summary || "Tournée courses SmartPlanner";
+
+    try {
+      const data = await callApi("confirm_grocery_slot", {
+        title,
+        description,
+        start_iso: slot.start_iso,
+        end_iso: slot.end_iso,
+        slot_id: slot.slot_id,
+        rationale: slot.rationale,
+      });
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      showToast(`Créneau « ${title} » ajouté à Google Agenda !`, "success");
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    }
   }
 
   function renderSettingsGoogleStatus() {
@@ -813,6 +1107,9 @@
           tram_travel_by_campus: tramCampuses,
         },
         dynamic_rules: state.dynamicRules,
+        theme_preset: state.themePreset,
+        category_colors: state.categoryColors,
+        grocery_items: state.groceryItems,
       };
 
       const data = await callApi("save_settings", payload);
@@ -1121,6 +1418,65 @@
       inp.type = hidden ? "text" : "password";
       $("btn-toggle-key").textContent = hidden ? "Masquer" : "Afficher";
     });
+
+    // Vue Courses & Trajet
+    $("btn-add-grocery").addEventListener("click", () => {
+      const inp = $("grocery-item-input");
+      const qty = $("grocery-qty-input");
+      const store = $("grocery-store-select").value;
+      addGroceryItem(inp.value, store, qty.value);
+      inp.value = "";
+      qty.value = "";
+      inp.focus();
+    });
+    $("grocery-item-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        addGroceryItem(ev.target.value, $("grocery-store-select").value, $("grocery-qty-input").value);
+        ev.target.value = "";
+        $("grocery-qty-input").value = "";
+      }
+    });
+    document.querySelectorAll(".grocery-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        addGroceryItem(chip.dataset.item, chip.dataset.store, chip.dataset.qty || "");
+      });
+    });
+    $("btn-clear-groceries").addEventListener("click", () => {
+      state.groceryItems = [];
+      state.groceryPlan = null;
+      renderGroceryList();
+      renderGroceryPlan();
+    });
+    $("groceries-list-container").addEventListener("click", (ev) => {
+      const del = ev.target.closest("button[data-grocery-del]");
+      if (del) removeGroceryItem(del.dataset.groceryDel);
+    });
+    $("btn-optimize-groceries").addEventListener("click", handleOptimizeGroceries);
+    $("groceries-plan-container").addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".btn-confirm-grocery-slot");
+      if (btn) handleConfirmGrocerySlot(parseInt(btn.dataset.slotIdx, 10));
+    });
+
+    // Apparence & Couleurs (live preview)
+    $("theme-presets-grid").addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".preset-btn");
+      if (!btn) return;
+      const presetKey = btn.dataset.preset;
+      const preset = state.themePresets && state.themePresets[presetKey];
+      if (!preset) return;
+      state.themePreset = presetKey;
+      state.categoryColors = { ...(preset.category_colors || {}) };
+      applyThemeAndColors(state.themePreset, state.categoryColors);
+      showToast(`Thème « ${preset.label} » appliqué (pense à enregistrer).`, "info", 2400);
+    });
+    $("category-colors-grid").addEventListener("input", (ev) => {
+      const picker = ev.target.closest(".color-picker-input");
+      if (!picker) return;
+      const key = picker.dataset.catKey;
+      state.categoryColors = { ...state.categoryColors, [key]: picker.value.toUpperCase() };
+      applyThemeAndColors(state.themePreset, state.categoryColors);
+    });
   }
 
   async function bootstrap() {
@@ -1131,10 +1487,13 @@
     bindEvents();
     renderTasksList();
     renderProposalsList();
+    renderGroceryList();
+    renderGroceryPlan();
 
     try {
       const initData = await callApi("get_initial_state");
       state.config = initData.config;
+      state.themePresets = initData.theme_presets || {};
       state.googleConnected = Boolean(initData.google_connected);
       state.googleEmail = initData.google_email || null;
       state.calendars = initData.calendars || [];

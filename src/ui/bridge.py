@@ -38,6 +38,8 @@ from src.models import (
     ConstraintKind,
     EventSource,
     GoogleCalendarInfo,
+    GroceryItemInput,
+    THEME_PRESETS,
     TaskInput,
     ValidatedProposedEvent,
 )
@@ -87,6 +89,10 @@ def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
         ctype = ev.course_type.value if ev.course_type else "Cours"
         return "course", ctype, False
     if ev.source == EventSource.GOOGLE_PERSONAL:
+        desc_low = (ev.description or "").lower()
+        title_low = ev.title.lower()
+        if title_low.startswith("courses") or "tournée courses smartplanner" in desc_low:
+            return "courses", "Courses", False
         return "personal", "", False
     if ev.source == EventSource.CONSTRAINT:
         if ev.constraint_kind == ConstraintKind.COMMUTE:
@@ -386,6 +392,7 @@ class SmartPlannerBridge:
                     {
                         "version": __version__,
                         "config": self._config.model_dump(mode="json"),
+                        "theme_presets": THEME_PRESETS,
                         "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
                         "google_connected": self._google_connected,
                         "google_email": self._google_email,
@@ -549,6 +556,164 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de sync_dynamic_rules")
             return _err(f"Erreur lors de la synchronisation des tâches dynamiques : {exc}")
 
+    @staticmethod
+    def _campus_coords(campus_or_loc: str | None) -> tuple[float, float]:
+        text = (campus_or_loc or "").lower()
+        if any(k in text for k in ("mont houy", "claudin", "abel", "mabuse", "louise")):
+            return (50.327, 3.513)
+        if any(k in text for k in ("tertiales", "carpeaux")):
+            return (50.357, 3.524)
+        if "arenberg" in text:
+            return (50.382, 3.428)
+        return (50.357, 3.516)
+
+    def optimize_groceries(
+        self,
+        items_list: list[Any],
+        departure_mode: str = "auto",
+    ) -> dict[str, Any]:
+        """Trie la liste de courses par rayon et calcule la tournée multi-magasins optimale via IA."""
+        try:
+            if not isinstance(items_list, list):
+                return _err("Liste d'articles invalide.")
+
+            cleaned_items: list[GroceryItemInput] = []
+            for raw in items_list:
+                if not isinstance(raw, dict):
+                    continue
+                name = str(raw.get("name", "")).strip()
+                store = str(raw.get("store", "")).strip()
+                qty = str(raw.get("quantity", "")).strip()
+                if name and store:
+                    item_id = str(raw.get("id", "")).strip()
+                    cleaned_items.append(
+                        GroceryItemInput(
+                            id=item_id or GroceryItemInput(name=name, store=store).id,
+                            name=name,
+                            store=store,
+                            quantity=qty,
+                        )
+                    )
+
+            if not cleaned_items:
+                return _err("Ajoute au moins un article avec son magasin avant d'optimiser.")
+
+            with self._lock:
+                # Persister la liste de courses actuelle dans config.json
+                updated_cfg = self._config.model_copy(update={"grocery_items": cleaned_items})
+                self._config = self._config_manager.save(updated_cfg)
+
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                tz = self._config.get_zoneinfo()
+                now_local = datetime.now(tz)
+                day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+                horizon_end = day_start + timedelta(days=self._config.scheduling.horizon_days)
+
+                dynamic_events = build_dynamic_rule_events(
+                    events=self._events,
+                    window_start=day_start,
+                    window_end=horizon_end,
+                    config=self._config,
+                )
+                effective_events = list(self._events) + dynamic_events
+                constraints = build_constraint_blocks(
+                    events=effective_events,
+                    window_start=day_start,
+                    window_end=horizon_end,
+                    config=self._config,
+                )
+                free_slots = compute_free_slots(
+                    events=effective_events,
+                    constraint_blocks=constraints,
+                    window_start=now_local,
+                    window_end=now_local + timedelta(days=self._config.scheduling.horizon_days),
+                    tz=tz,
+                    min_slot_minutes=self._config.scheduling.min_free_slot_minutes,
+                    round_start=True,
+                )
+
+                home_addr = self._config.transport.home_address or "14 rue Jean Bernier, Valenciennes"
+                home_coords = (50.357, 3.516)
+                dep_label = home_addr
+                dep_coords = home_coords
+
+                if departure_mode in ("auto", "campus"):
+                    today_courses = [
+                        ev
+                        for ev in self._events
+                        if ev.is_course and not ev.is_holiday and ev.start.astimezone(tz).date() == now_local.date()
+                    ]
+                    if today_courses:
+                        last_course = max(today_courses, key=lambda c: (c.end, c.start))
+                        campus_name = last_course.campus or last_course.location
+                        if campus_name:
+                            dep_label = f"Fin de cours ({campus_name})"
+                            dep_coords = self._campus_coords(campus_name)
+
+                gemini = self._build_gemini_service()
+                proposal = gemini.optimize_groceries(
+                    now=now_local,
+                    items=cleaned_items,
+                    stores=self._config.favorite_stores,
+                    free_slots=free_slots,
+                    departure_label=dep_label,
+                    departure_coords=dep_coords,
+                    home_address=home_addr,
+                    home_coords=home_coords,
+                )
+                return _ok(proposal.model_dump(mode="json"))
+        except Exception as exc:
+            logger.exception("Erreur lors de optimize_groceries")
+            return _err(str(exc))
+
+    def confirm_grocery_slot(self, slot_data: dict[str, Any]) -> dict[str, Any]:
+        """Ajoute le créneau de tournée de courses choisi à Google Calendar."""
+        try:
+            if not isinstance(slot_data, dict):
+                return _err("Données du créneau de courses invalides.")
+
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+
+                tz = self._config.get_zoneinfo()
+                start_raw = str(slot_data.get("start_iso", "")).strip()
+                end_raw = str(slot_data.get("end_iso", "")).strip()
+                start_dt = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
+                end_dt = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=tz)
+                if end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=tz)
+
+                title = str(slot_data.get("title") or "Courses").strip()
+                description = str(slot_data.get("description") or "Tournée courses SmartPlanner").strip()
+                if "tournée courses smartplanner" not in description.lower():
+                    description = f"{description}\n\nTournée courses SmartPlanner".strip()
+
+                ev = ValidatedProposedEvent(
+                    title=title,
+                    description=description,
+                    start=start_dt,
+                    end=end_dt,
+                    slot_id=str(slot_data.get("slot_id") or "GROCERIES"),
+                    original_task=title,
+                    rationale=str(slot_data.get("rationale") or "Tournée de courses optimisée").strip(),
+                    category="courses",
+                    selected=True,
+                )
+                self._google_service.create_event(
+                    ev,
+                    calendar_id=self._config.google_target_calendar_id,
+                )
+                agenda = self._sync_events_internal()
+                return _ok({"agenda": agenda})
+        except Exception as exc:
+            logger.exception("Erreur lors de confirm_grocery_slot")
+            return _err(f"Impossible d'ajouter la tournée de courses : {exc}")
+
     def connect_google(self) -> dict[str, Any]:
         """Lance le flux OAuth 2.0 Desktop App et retourne l'état + planning actualisés."""
         try:
@@ -669,6 +834,10 @@ class SmartPlannerBridge:
                         s_data = dict(merged_data.get("scheduling", {}))
                         s_data.update(val)
                         merged_data["scheduling"] = s_data
+                    elif key == "category_colors" and isinstance(val, dict):
+                        cc_data = dict(merged_data.get("category_colors", {}))
+                        cc_data.update(val)
+                        merged_data["category_colors"] = cc_data
                     else:
                         merged_data[key] = val
 

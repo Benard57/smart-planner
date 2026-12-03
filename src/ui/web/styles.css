@@ -57,6 +57,11 @@
   --dynamic-text: #5EEAD4;
   --dynamic-border: rgba(20, 184, 166, 0.34);
 
+  --courses: #06B6D4;
+  --courses-bg: rgba(6, 182, 212, 0.14);
+  --courses-text: #67E8F9;
+  --courses-border: rgba(6, 182, 212, 0.34);
+
   --danger: #EF4444;
   --danger-bg: rgba(239, 68, 68, 0.14);
   --danger-text: #FCA5A5;
@@ -544,6 +549,7 @@ select.input {
 .pill-party    { background: var(--party-bg);      color: var(--party-text); }
 .pill-holiday  { background: var(--holiday-bg);    color: var(--holiday-text); }
 .pill-dynamic  { background: var(--dynamic-bg);    color: var(--dynamic-text); }
+.pill-courses  { background: var(--courses-bg);    color: var(--courses-text); }
 
 /* Spinners */
 .btn-spinner {
@@ -1014,6 +1020,7 @@ select.input {
 .event-pill.cat-party    { background: var(--party-bg);      border-left-color: var(--party); }
 .event-pill.cat-holiday  { background: var(--holiday-bg);    border-left-color: var(--holiday); }
 .event-pill.cat-dynamic  { background: var(--dynamic-bg);    border-left-color: var(--dynamic); }
+.event-pill.cat-courses  { background: var(--courses-bg);    border-left-color: var(--courses); }
 .event-pill.cat-sleep,
 .event-pill.cat-meal     { background: var(--constraint-bg); border-left-color: var(--constraint); }
 
@@ -1036,6 +1043,7 @@ select.input {
 .cat-commute .event-time  { color: var(--commute-text); }
 .cat-ai .event-time       { color: var(--ai-text); }
 .cat-dynamic .event-time  { color: var(--dynamic-text); }
+.cat-courses .event-time  { color: var(--courses-text); }
 .cat-sleep .event-time,
 .cat-meal .event-time     { color: var(--constraint-text); }
 
@@ -1343,6 +1351,167 @@ select.input {
 
 .btn-dynamic-soft:hover:not(:disabled) {
   background: rgba(20, 184, 166, 0.24);
+}
+
+/* ==================== VIEW : COURSES & TRAJET ==================== */
+
+.grocery-add-row {
+  display: grid;
+  grid-template-columns: 2fr 1.2fr 0.9fr auto;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.grocery-route-banner {
+  padding: 11px 14px;
+  margin-bottom: 10px;
+  background: var(--courses-bg);
+  border: 1px solid var(--courses-border);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.grocery-route-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--courses-text);
+}
+
+.grocery-route-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.grocery-stop-card {
+  padding: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--courses);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grocery-stop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.grocery-stop-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.aisle-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.aisle-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--courses-text);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.aisle-items {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.grocery-slot-card {
+  padding: 10px 12px;
+  background: var(--ai-bg);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--radius-control);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ==================== APPARENCE & COULEURS ==================== */
+
+.presets-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.preset-btn {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: border-color var(--ease), background var(--ease), transform 90ms ease;
+}
+
+.preset-btn:hover {
+  background: var(--bg-hover);
+}
+
+.preset-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.preset-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.colors-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.color-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.color-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.color-picker-input {
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
 }
 
 .settings-footer {
