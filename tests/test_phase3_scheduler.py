@@ -14,6 +14,7 @@ import pytest
 from src.core.scheduler import (
     SmartScheduler,
     build_constraint_blocks,
+    build_dynamic_rule_events,
     compute_free_slots,
     extract_party_context_notes,
     generate_schedule_proposal,
@@ -28,11 +29,14 @@ from src.models import (
     ConstraintKind,
     ConstraintsConfig,
     CourseType,
+    DynamicAnchorMode,
+    DynamicRecurringRule,
     EventSource,
     FreeSlot,
     PartyBufferConfig,
     ProposedEvent,
     ScheduleProposal,
+    TransportConfig,
     UnscheduledTask,
 )
 from src.services.gemini_service import GeminiSchedulerService
@@ -114,13 +118,14 @@ def test_merge_events_deduplicates_ics_and_google_timetable_and_preserves_holida
 
 def test_commute_only_before_first_and_after_last_course_with_campus_durations() -> None:
     cfg = AppConfig(
+        course_start_grace_minutes=0,
         constraints=ConstraintsConfig(
             commute_minutes=30,
             campus_commute_minutes={
                 "Claudin Le Jeune 1": 35,
                 "Tertiales": 15,
             },
-        )
+        ),
     )
     courses = [
         CalendarEvent(
@@ -595,3 +600,193 @@ def test_smart_scheduler_facade_collects_and_merges(tmp_path: Path) -> None:
     assert len(merged) == 2
     assert merged[0].id == "ics-1"
     assert merged[1].id == "gcal-perso"
+
+
+# ---------------------------------------------------------------------------
+# 7. Nouvelles règles métier : marge 5 min, Ligne T1 Transvilles, règles dynamiques
+# ---------------------------------------------------------------------------
+
+
+def test_course_start_grace_minutes_default_5min_shifts_aller_to_08h05() -> None:
+    # Cours à 08:00 avec trajet 35 min : avec marge 5 min (défaut), le trajet aller
+    # se termine à 08:05 et démarre à 07:30 (sans empiéter sur le sommeil 23:30-07:30)
+    cfg = AppConfig(
+        constraints=ConstraintsConfig(commute_minutes=35),
+        transport=TransportConfig(enabled=False),
+    )
+    assert cfg.course_start_grace_minutes == 5
+
+    course = CalendarEvent(
+        title="MATHS MATIN",
+        start=_dt(2026, 12, 4, 8, 0),
+        end=_dt(2026, 12, 4, 10, 0),
+        source=EventSource.ICS_TIMETABLE,
+        course_type=CourseType.CM,
+    )
+    blocks = build_constraint_blocks(
+        events=[course],
+        window_start=_dt(2026, 12, 4, 0, 0),
+        window_end=_dt(2026, 12, 5, 0, 0),
+        config=cfg,
+    )
+    commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
+    assert len(commutes) == 2
+
+    aller = commutes[0]
+    assert aller.start == _dt(2026, 12, 4, 7, 30)
+    assert aller.end == _dt(2026, 12, 4, 8, 5)
+    assert "08:00" not in aller.description  # format description propre
+
+
+def test_tram_t1_multimodal_commute_calculation_peak_and_offpeak() -> None:
+    cfg = AppConfig()  # Ligne T1 active par défaut, marche=5, fréquence=10 (attente 5m), marge=5m
+
+    c_mont_houy = CalendarEvent(
+        title="ALGO",
+        start=_dt(2026, 12, 4, 8, 0),
+        end=_dt(2026, 12, 4, 10, 0),
+        source=EventSource.ICS_TIMETABLE,
+        campus="Mont Houy",
+        location="MONT HOUY - AMPHI",
+        course_type=CourseType.CM,
+    )
+    c_tertiales = CalendarEvent(
+        title="DROIT",
+        start=_dt(2026, 12, 4, 14, 0),
+        end=_dt(2026, 12, 4, 16, 0),
+        source=EventSource.ICS_TIMETABLE,
+        campus="Tertiales",
+        location="LES TERTIALES - S201",
+        course_type=CourseType.TD,
+    )
+    c_arenberg_late = CalendarEvent(
+        title="AUDIOVISUEL",
+        start=_dt(2026, 12, 4, 20, 30),
+        end=_dt(2026, 12, 4, 22, 0),
+        source=EventSource.ICS_TIMETABLE,
+        campus="Arenberg",
+        location="ARENBERG CREATIVE MINE",
+        course_type=CourseType.TP,
+    )
+
+    # Heure normale : marche 5 + attente 5 (10/2) + rame
+    assert resolve_commute_minutes(c_mont_houy, cfg.constraints, transport=cfg.transport, reference_dt=c_mont_houy.start) == 28
+    assert resolve_commute_minutes(c_tertiales, cfg.constraints, transport=cfg.transport, reference_dt=c_tertiales.start) == 18
+    # Heure creuse (>= 20h00) : marche 5 + attente 10 + rame 25 = 40 min
+    assert resolve_commute_minutes(c_arenberg_late, cfg.constraints, transport=cfg.transport, reference_dt=c_arenberg_late.start) == 40
+
+    # Vérifier les blocs générés sur une journée Mont Houy (08:00 -> 16:00)
+    c_end = CalendarEvent(
+        title="TP RESEAUX",
+        start=_dt(2026, 12, 4, 14, 0),
+        end=_dt(2026, 12, 4, 16, 0),
+        source=EventSource.ICS_TIMETABLE,
+        campus="Claudin Le Jeune 1",
+        course_type=CourseType.TP,
+    )
+    blocks = build_constraint_blocks(
+        events=[c_mont_houy, c_end],
+        window_start=_dt(2026, 12, 4, 0, 0),
+        window_end=_dt(2026, 12, 5, 0, 0),
+        config=cfg,
+    )
+    commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
+    assert len(commutes) == 2
+    # Aller : 28 min arrivant à 08:05 => 07:37 -> 08:05
+    assert commutes[0].start == _dt(2026, 12, 4, 7, 37)
+    assert commutes[0].end == _dt(2026, 12, 4, 8, 5)
+    assert "T1" in (commutes[0].description or "")
+    # Retour : 28 min partant à 16:00 => 16:00 -> 16:28
+    assert commutes[1].start == _dt(2026, 12, 4, 16, 0)
+    assert commutes[1].end == _dt(2026, 12, 4, 16, 28)
+
+
+def test_dynamic_recurring_rules_follow_last_course_and_block_free_slots() -> None:
+    cfg = AppConfig(
+        course_start_grace_minutes=0,
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+        dynamic_rules=[
+            DynamicRecurringRule(
+                id="tutoring",
+                title="Cours particulier",
+                days_of_week=[0, 1, 2, 3, 4],  # Lun-Ven uniquement
+                duration_minutes=60,
+                anchor_mode=DynamicAnchorMode.AFTER_LAST_COURSE,
+                offset_minutes=30,
+                fallback_start_time="17:30",
+            )
+        ],
+    )
+
+    events = [
+        # Vendredi 4 déc 2026 : dernier cours finit à 17:00 -> Cours particulier à 17:30-18:30
+        CalendarEvent(
+            id="fri-course",
+            title="TD ALGO",
+            start=_dt(2026, 12, 4, 15, 0),
+            end=_dt(2026, 12, 4, 17, 0),
+            source=EventSource.ICS_TIMETABLE,
+            course_type=CourseType.TD,
+        ),
+        # Lundi 7 déc 2026 : dernier cours finit à 18:30 -> Cours particulier à 19:00-20:00
+        CalendarEvent(
+            id="mon-course",
+            title="TP RESEAUX",
+            start=_dt(2026, 12, 7, 16, 30),
+            end=_dt(2026, 12, 7, 18, 30),
+            source=EventSource.ICS_TIMETABLE,
+            course_type=CourseType.TP,
+        ),
+        # Mardi 8 déc 2026 : aucun cours -> repli à 17:30-18:30
+    ]
+
+    w_start = _dt(2026, 12, 4, 8, 0)
+    w_end = _dt(2026, 12, 9, 0, 0)
+    dyn_events = build_dynamic_rule_events(events, w_start, w_end, cfg)
+
+    # Ven 4, Lun 7, Mar 8 (Sam 5 et Dim 6 exclus car days_of_week = Lun-Ven)
+    assert len(dyn_events) == 3
+    assert dyn_events[0].start == _dt(2026, 12, 4, 17, 30)
+    assert dyn_events[0].end == _dt(2026, 12, 4, 18, 30)
+    assert dyn_events[1].start == _dt(2026, 12, 7, 19, 0)
+    assert dyn_events[1].end == _dt(2026, 12, 7, 20, 0)
+    assert dyn_events[2].start == _dt(2026, 12, 8, 17, 30)
+    assert dyn_events[2].end == _dt(2026, 12, 8, 18, 30)
+
+    # Vérifier que Gemini ne peut pas placer une tâche sur 17:30-18:30 le vendredi
+    fake_payload = {
+        "proposed_events": [
+            {
+                "title": "Révisions maths",
+                "start_iso": "2026-12-04T17:30:00+01:00",
+                "end_iso": "2026-12-04T18:30:00+01:00",
+                "slot_id": "S1",
+                "original_task": "Réviser maths 1h",
+                "rationale": "En fin d'après-midi.",
+                "category": "revisions",
+            }
+        ],
+        "unscheduled_tasks": [],
+        "assistant_summary": "Révisions planifiées.",
+    }
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(fake_payload, ensure_ascii=False)
+    )
+    gemini_service = GeminiSchedulerService(api_key="AIza-test", client=fake_client)
+
+    result = generate_schedule_proposal(
+        tasks=["Réviser maths 1h"],
+        events=events,
+        config=cfg,
+        gemini_service=gemini_service,
+        now=_dt(2026, 12, 4, 17, 0),
+        horizon_days=1,
+    )
+    # Le créneau 17:30-18:30 est déjà occupé par Cours particulier : guardrail décale en soirée
+    assert len(result.dynamic_events) == 1
+    assert result.proposed_events[0].start >= _dt(2026, 12, 4, 18, 30)
+    sent_prompt = fake_client.interactions.create.call_args.kwargs["input"]
+    assert "Cours particulier" in sent_prompt
+    assert "[Récurrent]" in sent_prompt

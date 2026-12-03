@@ -48,6 +48,18 @@ DEFAULT_UPHF_CAMPUSES: list[str] = [
     "Cambrai",
 ]
 
+DEFAULT_TRAM_TRAVEL_BY_CAMPUS: dict[str, int] = {
+    "Mont Houy": 18,
+    "Les Tertiales": 8,
+    "Tertiales": 8,
+    "Arenberg": 25,
+    "Claudin Le Jeune": 18,
+    "Abel de Pujol": 18,
+    "Mabuse": 18,
+    "Louise d'Épinay": 18,
+    "Carpeaux": 8,
+}
+
 
 def normalize_hhmm(value: str) -> str:
     """Valide et normalise une heure au format canonique `HH:MM` (ex: `9:05` -> `09:05`)."""
@@ -75,6 +87,7 @@ class EventSource(str, Enum):
     ICS_TIMETABLE = "ics_timetable"
     GOOGLE_TIMETABLE = "google_timetable"
     CONSTRAINT = "constraint"
+    DYNAMIC_RULE = "dynamic_rule"
     AI_PROPOSAL = "ai_proposal"
 
 
@@ -430,6 +443,97 @@ class SchedulingConfig(BaseModel):
     default_break_between_tasks_minutes: Annotated[int, Field(ge=0, le=60)] = 15
 
 
+class TransportConfig(BaseModel):
+    """Configuration transport domicile et ligne de tram T1 Transvilles."""
+
+    enabled: bool = True
+    home_address: str = "14 rue Jean Bernier, Valenciennes"
+    tram_line: str = "T1"
+    nearest_tram_stop: str = "Saint-Waast / Pont Jacob (Ligne T1)"
+    walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 5
+    tram_headway_minutes: Annotated[int, Field(ge=1, le=60)] = 10
+    offpeak_wait_minutes: Annotated[int, Field(ge=0, le=60)] = 10
+    tram_travel_by_campus: dict[str, int] = Field(
+        default_factory=lambda: dict(DEFAULT_TRAM_TRAVEL_BY_CAMPUS)
+    )
+
+    @field_validator("home_address", "tram_line", "nearest_tram_stop")
+    @classmethod
+    def _clean_transport_strings(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("tram_travel_by_campus")
+    @classmethod
+    def _validate_tram_campus_times(cls, values: dict[str, int]) -> dict[str, int]:
+        cleaned: dict[str, int] = {}
+        for campus, minutes in values.items():
+            key = campus.strip()
+            if not key:
+                continue
+            val = int(minutes)
+            if not (0 <= val <= 180):
+                raise ValueError(
+                    f"Temps de trajet tram invalide pour '{key}' : attendu entre 0 et 180 minutes."
+                )
+            cleaned[key] = val
+        return cleaned
+
+
+class DynamicAnchorMode(str, Enum):
+    """Mode d'ancrage d'une tâche récurrente dynamique."""
+
+    AFTER_LAST_COURSE = "after_last_course"
+    FIXED_TIME = "fixed_time"
+
+
+class DynamicRecurringRule(BaseModel):
+    """Tâche récurrente dynamique qui suit la fin des cours (ex: cours particulier)."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    title: str = Field(..., min_length=1)
+    enabled: bool = True
+    days_of_week: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
+    duration_minutes: Annotated[int, Field(ge=15, le=480)] = 60
+    anchor_mode: DynamicAnchorMode = DynamicAnchorMode.AFTER_LAST_COURSE
+    offset_minutes: Annotated[int, Field(ge=0, le=240)] = 30
+    fallback_start_time: str = "17:30"
+    location: str = ""
+    description: str = ""
+
+    @field_validator("title", "location", "description")
+    @classmethod
+    def _strip_rule_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("title")
+    @classmethod
+    def _require_non_empty_title(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Le titre d'une règle dynamique ne peut pas être vide.")
+        return value
+
+    @field_validator("days_of_week")
+    @classmethod
+    def _validate_days_of_week(cls, values: list[int]) -> list[int]:
+        cleaned: list[int] = []
+        seen: set[int] = set()
+        for raw_day in values:
+            day = int(raw_day)
+            if not (0 <= day <= 6):
+                raise ValueError(f"Jour de semaine invalide ({day}) : attendu entre 0 (lundi) et 6 (dimanche).")
+            if day not in seen:
+                seen.add(day)
+                cleaned.append(day)
+        if not cleaned:
+            raise ValueError("Sélectionne au moins un jour de la semaine pour la règle dynamique.")
+        return sorted(cleaned)
+
+    @field_validator("fallback_start_time")
+    @classmethod
+    def _validate_fallback_time(cls, value: str) -> str:
+        return normalize_hhmm(value)
+
+
 class AppConfig(BaseModel):
     """Configuration complète de SmartPlanner enregistrée dans `config.json`."""
 
@@ -444,8 +548,11 @@ class AppConfig(BaseModel):
     gemini_api_key: str = ""
     gemini_api_key_overridden: bool = False
     gemini_model: str = "gemini-4-hydrogen"
+    course_start_grace_minutes: Annotated[int, Field(ge=0, le=30)] = 5
     constraints: ConstraintsConfig = Field(default_factory=ConstraintsConfig)
+    transport: TransportConfig = Field(default_factory=TransportConfig)
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
+    dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
 
     @field_validator("timezone")
     @classmethod

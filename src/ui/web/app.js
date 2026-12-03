@@ -15,6 +15,17 @@
     "Carpeaux",
   ];
 
+  const TRAM_CAMPUS_FIELDS = [
+    "Mont Houy",
+    "Les Tertiales",
+    "Arenberg",
+    "Claudin Le Jeune",
+    "Abel de Pujol",
+    "Carpeaux",
+  ];
+
+  const WEEKDAY_NAMES = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+
   const TIME_OPTIONS = {
     sleepStart: ["21:30", "22:00", "22:30", "23:00", "23:30", "00:00", "00:30", "01:00"],
     sleepEnd: ["06:00", "06:30", "07:00", "07:30", "08:00", "08:30", "09:00", "09:30"],
@@ -38,9 +49,11 @@
     unscheduledTasks: [],
     partyNotes: [],
     assistantSummary: "",
+    dynamicRules: [],
     isGenerating: false,
     isConfirming: false,
     isSyncing: false,
+    isSyncingDynamic: false,
   };
 
   let _taskSeq = 1;
@@ -158,6 +171,7 @@
     renderWeekGrid();
     renderSettingsGoogleStatus();
     renderIcsCacheStatus();
+    renderDynamicOccurrencesSummary();
     updateConfirmButton();
   }
 
@@ -524,11 +538,107 @@
             data-campus="${escapeHtml(campus)}"
             min="0"
             max="180"
-            placeholder="Défaut"
+            placeholder="T1 / Défaut"
           />
         </div>
       `
     ).join("");
+  }
+
+  function buildTramCampusInputs() {
+    const grid = $("tram-campus-grid");
+    if (!grid) return;
+    grid.innerHTML = TRAM_CAMPUS_FIELDS.map(
+      (campus) => `
+        <div class="field">
+          <label for="tram-campus-${escapeHtml(campus)}">${escapeHtml(campus)} (min)</label>
+          <input
+            type="number"
+            class="input tram-campus-input"
+            id="tram-campus-${escapeHtml(campus)}"
+            data-campus="${escapeHtml(campus)}"
+            min="0"
+            max="180"
+            placeholder="0"
+          />
+        </div>
+      `
+    ).join("");
+  }
+
+  function renderDynamicRulesList() {
+    const container = $("dynamic-rules-list");
+    if (!container) return;
+
+    if (!state.dynamicRules || state.dynamicRules.length === 0) {
+      container.innerHTML = `<span class="hint-text">Aucune tâche récurrente dynamique configurée (ex : cours particulier après les cours).</span>`;
+      return;
+    }
+
+    container.innerHTML = state.dynamicRules
+      .map((rule) => {
+        const daysLabel = (rule.days_of_week || [])
+          .map((d) => WEEKDAY_NAMES[d] || "")
+          .filter(Boolean)
+          .join(" · ");
+        const anchorText =
+          rule.anchor_mode === "fixed_time"
+            ? `Heure fixe à ${rule.fallback_start_time}`
+            : `+${rule.offset_minutes} min après dernier cours (repli ${rule.fallback_start_time})`;
+        const locText = rule.location ? ` · ${rule.location}` : "";
+        const disabledCls = rule.enabled === false ? "disabled" : "";
+        const checkedAttr = rule.enabled !== false ? "checked" : "";
+
+        return `
+          <div class="dynamic-rule-item ${disabledCls}" data-rule-id="${escapeHtml(rule.id)}">
+            <div class="dynamic-rule-meta">
+              <div class="dynamic-rule-title">${escapeHtml(rule.title)} (${escapeHtml(rule.duration_minutes)} min)</div>
+              <div class="dynamic-rule-sub">${escapeHtml(daysLabel)} · ${escapeHtml(anchorText)}${escapeHtml(locText)}</div>
+            </div>
+            <div class="dynamic-rule-actions">
+              <label class="toggle-control" title="Activer / désactiver">
+                <input type="checkbox" class="dyn-rule-toggle" data-rule-id="${escapeHtml(rule.id)}" ${checkedAttr} />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              </label>
+              <button class="icon-btn danger dyn-rule-delete" data-rule-id="${escapeHtml(rule.id)}" type="button" title="Supprimer">✕</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderDynamicOccurrencesSummary() {
+    const occurrences = (state.agenda && state.agenda.dynamic_occurrences) || [];
+    const summaryEl = $("dynamic-occurrences-summary");
+    const syncBtn = $("btn-sync-dynamic-rules");
+    const planningSyncBtn = $("btn-planning-sync-dynamic");
+
+    if (summaryEl) {
+      if (occurrences.length === 0) {
+        summaryEl.textContent = "Aucun créneau dynamique à venir (ou déjà synchronisés sur Google Agenda).";
+      } else {
+        const preview = occurrences
+          .slice(0, 3)
+          .map((o) => `${o.day_label} ${o.time_range}`)
+          .join(" · ");
+        summaryEl.textContent = `${occurrences.length} créneau(x) calculé(s) sur 7j : ${preview}${occurrences.length > 3 ? "…" : ""}`;
+      }
+    }
+
+    if (syncBtn) {
+      syncBtn.disabled = state.isSyncingDynamic || occurrences.length === 0;
+      syncBtn.textContent =
+        occurrences.length > 0
+          ? `Synchroniser sur Google Agenda (${occurrences.length})`
+          : "Synchroniser sur Google Agenda";
+    }
+
+    if (planningSyncBtn) {
+      planningSyncBtn.classList.toggle("hidden", occurrences.length === 0);
+      planningSyncBtn.disabled = state.isSyncingDynamic || occurrences.length === 0;
+      planningSyncBtn.textContent = `Synchroniser récurrents Google (${occurrences.length})`;
+    }
   }
 
   function populateSettingsForm(cfg) {
@@ -545,6 +655,7 @@
     fillSelect($("sel-party-wake"), TIME_OPTIONS.partyWake, c.party_buffer.next_day_start_time);
 
     $("input-commute-default").value = c.commute_minutes ?? 30;
+    $("input-course-grace").value = cfg.course_start_grace_minutes ?? 5;
     $("toggle-party-enabled").checked = Boolean(c.party_buffer.enabled);
     $("input-party-keywords").value = (c.party_buffer.keywords || []).join(", ");
 
@@ -553,6 +664,25 @@
       const name = inp.dataset.campus;
       inp.value = campusMap[name] !== undefined ? String(campusMap[name]) : "";
     });
+
+    const t = cfg.transport || {};
+    $("toggle-tram-enabled").checked = t.enabled !== false;
+    $("input-home-address").value = t.home_address || "14 rue Jean Bernier, Valenciennes";
+    $("input-tram-line").value = t.tram_line || "T1";
+    $("input-nearest-tram-stop").value = t.nearest_tram_stop || "Saint-Waast / Pont Jacob (Ligne T1)";
+    $("input-walk-to-tram").value = t.walk_to_tram_minutes ?? 5;
+    $("input-tram-headway").value = t.tram_headway_minutes ?? 10;
+    $("input-tram-offpeak-wait").value = t.offpeak_wait_minutes ?? 10;
+
+    const tramMap = t.tram_travel_by_campus || {};
+    document.querySelectorAll(".tram-campus-input").forEach((inp) => {
+      const name = inp.dataset.campus;
+      inp.value = tramMap[name] !== undefined ? String(tramMap[name]) : "";
+    });
+
+    state.dynamicRules = Array.isArray(cfg.dynamic_rules) ? cfg.dynamic_rules.map((r) => ({ ...r })) : [];
+    renderDynamicRulesList();
+    renderDynamicOccurrencesSummary();
 
     $("input-gemini-key").value = cfg.gemini_api_key || "";
     $("settings-model-badge").textContent = cfg.gemini_model || "gemini-4-hydrogen";
@@ -632,6 +762,15 @@
         }
       });
 
+      const tramCampuses = { ...((state.config && state.config.transport && state.config.transport.tram_travel_by_campus) || {}) };
+      document.querySelectorAll(".tram-campus-input").forEach((inp) => {
+        const name = inp.dataset.campus;
+        const val = inp.value.trim();
+        if (val !== "") {
+          tramCampuses[name] = parseInt(val, 10);
+        }
+      });
+
       const subcalBoxes = Array.from(document.querySelectorAll(".subcal-checkbox"));
       const timetableIds =
         subcalBoxes.length > 0
@@ -647,6 +786,7 @@
         ics_url: $("input-ics-url").value.trim(),
         google_timetable_calendar_ids: timetableIds,
         gemini_api_key: $("input-gemini-key").value.trim(),
+        course_start_grace_minutes: parseInt($("input-course-grace").value || "5", 10),
         constraints: {
           sleep_start: $("sel-sleep-start").value,
           sleep_end: $("sel-sleep-end").value,
@@ -662,6 +802,17 @@
             keywords: keywords.length > 0 ? keywords : undefined,
           },
         },
+        transport: {
+          enabled: $("toggle-tram-enabled").checked,
+          home_address: $("input-home-address").value.trim(),
+          tram_line: $("input-tram-line").value.trim() || "T1",
+          nearest_tram_stop: $("input-nearest-tram-stop").value.trim(),
+          walk_to_tram_minutes: parseInt($("input-walk-to-tram").value || "5", 10),
+          tram_headway_minutes: parseInt($("input-tram-headway").value || "10", 10),
+          offpeak_wait_minutes: parseInt($("input-tram-offpeak-wait").value || "10", 10),
+          tram_travel_by_campus: tramCampuses,
+        },
+        dynamic_rules: state.dynamicRules,
       };
 
       const data = await callApi("save_settings", payload);
@@ -674,6 +825,80 @@
     } finally {
       btn.disabled = false;
       spinner.classList.add("hidden");
+    }
+  }
+
+  async function persistDynamicRules() {
+    try {
+      const data = await callApi("save_settings", { dynamic_rules: state.dynamicRules });
+      state.config = data.config;
+      state.dynamicRules = Array.isArray(data.config.dynamic_rules)
+        ? data.config.dynamic_rules.map((r) => ({ ...r }))
+        : [];
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderDynamicRulesList();
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    }
+  }
+
+  async function handleAddDynamicRule() {
+    const title = $("input-dyn-title").value.trim();
+    if (!title) {
+      showToast("Indique un titre pour la tâche récurrente.", "warn");
+      $("input-dyn-title").focus();
+      return;
+    }
+    const days = Array.from(document.querySelectorAll("#dyn-weekdays-picker .weekday-chip.active"))
+      .map((btn) => parseInt(btn.dataset.day, 10))
+      .filter((n) => !Number.isNaN(n));
+    if (days.length === 0) {
+      showToast("Sélectionne au moins un jour de la semaine.", "warn");
+      return;
+    }
+
+    const newRule = {
+      id: `dyn-${Date.now().toString(36)}`,
+      title,
+      enabled: true,
+      days_of_week: days,
+      duration_minutes: parseInt($("input-dyn-duration").value || "60", 10),
+      anchor_mode: $("sel-dyn-anchor").value || "after_last_course",
+      offset_minutes: parseInt($("input-dyn-offset").value || "30", 10),
+      fallback_start_time: $("input-dyn-fallback").value.trim() || "17:30",
+      location: $("input-dyn-location").value.trim(),
+      description: "",
+    };
+
+    state.dynamicRules.push(newRule);
+    $("input-dyn-title").value = "";
+    renderDynamicRulesList();
+    await persistDynamicRules();
+    showToast(`Règle dynamique « ${title} » ajoutée au planning !`, "success");
+  }
+
+  async function handleSyncDynamicRules() {
+    if (!state.googleConnected) {
+      navigate("settings");
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    if (state.isSyncingDynamic) return;
+    state.isSyncingDynamic = true;
+    renderDynamicOccurrencesSummary();
+
+    try {
+      const data = await callApi("sync_dynamic_rules");
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      showToast(
+        `${data.pushed_count} créneau(x) récurrent(s) synchronisé(s) sur Google Agenda !`,
+        "success"
+      );
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isSyncingDynamic = false;
+      renderDynamicOccurrencesSummary();
     }
   }
 
@@ -852,6 +1077,7 @@
     $("toggle-extra-constraints").addEventListener("change", () => {
       renderWeekGrid();
     });
+    $("btn-planning-sync-dynamic").addEventListener("click", handleSyncDynamicRules);
 
     // Vue Réglages
     $("btn-connect-google").addEventListener("click", handleConnectGoogle);
@@ -862,6 +1088,33 @@
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
     $("btn-save-settings").addEventListener("click", handleSaveSettings);
 
+    // Règles récurrentes dynamiques
+    $("dyn-weekdays-picker").addEventListener("click", (ev) => {
+      const chip = ev.target.closest(".weekday-chip");
+      if (chip) chip.classList.toggle("active");
+    });
+    $("btn-add-dynamic-rule").addEventListener("click", handleAddDynamicRule);
+    $("btn-sync-dynamic-rules").addEventListener("click", handleSyncDynamicRules);
+    $("dynamic-rules-list").addEventListener("change", async (ev) => {
+      const toggle = ev.target.closest(".dyn-rule-toggle");
+      if (!toggle) return;
+      const rid = toggle.dataset.ruleId;
+      state.dynamicRules = state.dynamicRules.map((r) =>
+        r.id === rid ? { ...r, enabled: toggle.checked } : r
+      );
+      renderDynamicRulesList();
+      await persistDynamicRules();
+    });
+    $("dynamic-rules-list").addEventListener("click", async (ev) => {
+      const delBtn = ev.target.closest(".dyn-rule-delete");
+      if (!delBtn) return;
+      const rid = delBtn.dataset.ruleId;
+      state.dynamicRules = state.dynamicRules.filter((r) => r.id !== rid);
+      renderDynamicRulesList();
+      await persistDynamicRules();
+      showToast("Règle dynamique supprimée.", "info");
+    });
+
     $("btn-toggle-key").addEventListener("click", () => {
       const inp = $("input-gemini-key");
       const hidden = inp.type === "password";
@@ -871,7 +1124,10 @@
   }
 
   async function bootstrap() {
+    const transitTitle = $("transit-section-title");
+    if (transitTitle) transitTitle.textContent = "Transport & Ligne T1";
     buildCampusInputs();
+    buildTramCampusInputs();
     bindEvents();
     renderTasksList();
     renderProposalsList();

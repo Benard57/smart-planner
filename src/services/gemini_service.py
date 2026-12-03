@@ -15,7 +15,7 @@ from typing import Any, Sequence
 from google import genai
 from pydantic import ValidationError
 
-from src.models import CalendarEvent, FreeSlot, ScheduleProposal, TaskInput
+from src.models import CalendarEvent, EventSource, FreeSlot, ScheduleProposal, TaskInput
 
 logger = logging.getLogger("smartplanner.gemini")
 
@@ -161,6 +161,8 @@ class GeminiSchedulerService:
                     tag = "Vacances/Pause"
                 elif ev.is_course:
                     tag = f"Cours {ev.course_type.value}" if ev.course_type else "Cours"
+                elif ev.source == EventSource.DYNAMIC_RULE:
+                    tag = "Récurrent"
                 else:
                     tag = "Perso"
                 loc_part = f" @ {ev.campus or ev.location}" if (ev.campus or ev.location) else ""

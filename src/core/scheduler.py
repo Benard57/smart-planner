@@ -16,6 +16,7 @@ Ce module combine :
 from __future__ import annotations
 
 import logging
+import math
 import re
 import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
@@ -30,6 +31,7 @@ from src.models import (
     CalendarEvent,
     ConstraintKind,
     ConstraintsConfig,
+    DynamicAnchorMode,
     EventSource,
     FreeSlot,
     PartyBufferConfig,
@@ -37,6 +39,7 @@ from src.models import (
     ScheduleProposal,
     TaskInput,
     TimetableMode,
+    TransportConfig,
     UnscheduledTask,
     ValidatedProposedEvent,
     parse_hhmm,
@@ -86,6 +89,7 @@ class SchedulingResult(BaseModel):
     window_start: datetime
     window_end: datetime
     events: list[CalendarEvent] = Field(default_factory=list)
+    dynamic_events: list[CalendarEvent] = Field(default_factory=list)
     constraint_blocks: list[CalendarEvent] = Field(default_factory=list)
     free_slots: list[FreeSlot] = Field(default_factory=list)
     proposed_events: list[ValidatedProposedEvent] = Field(default_factory=list)
@@ -303,23 +307,24 @@ def merge_events(
 # ---------------------------------------------------------------------------
 
 
-def resolve_commute_minutes(course: CalendarEvent, constraints: ConstraintsConfig) -> int:
-    """Résout la durée de trajet (minutes) selon le campus détecté ou la durée par défaut."""
-    if not constraints.campus_commute_minutes:
-        return constraints.commute_minutes
+def _match_campus_minutes(
+    course: CalendarEvent,
+    minutes_by_campus: dict[str, int],
+) -> int | None:
+    """Recherche une durée configurée correspondant au campus ou au lieu du cours."""
+    if not minutes_by_campus:
+        return None
 
     campus_map = {
         _normalize_text(name): minutes
-        for name, minutes in constraints.campus_commute_minutes.items()
+        for name, minutes in minutes_by_campus.items()
     }
 
-    # 1. Match exact sur le campus détecté
     if course.campus:
         norm_campus = _normalize_text(course.campus)
         if norm_campus in campus_map:
             return campus_map[norm_campus]
 
-    # 2. Match par sous-chaîne la plus spécifique sur campus puis location
     search_targets = [
         _normalize_text(text)
         for text in (course.campus, course.location)
@@ -333,10 +338,69 @@ def resolve_commute_minutes(course: CalendarEvent, constraints: ConstraintsConfi
                 if len(key) > best_match_len:
                     best_match_len = len(key)
                     best_minutes = minutes
+    return best_minutes
 
-    if best_minutes is not None:
-        return best_minutes
-    return constraints.commute_minutes
+
+def _is_offpeak_tram_time(dt: datetime) -> bool:
+    """Indique si l'horaire correspond aux heures creuses de la ligne T1 (soir, tôt le matin, dimanche)."""
+    if dt.weekday() == 6:
+        return True
+    t = dt.time()
+    return t < time(7, 0) or t >= time(20, 0)
+
+
+def resolve_commute_details(
+    course: CalendarEvent,
+    constraints: ConstraintsConfig,
+    *,
+    transport: TransportConfig | None = None,
+    reference_dt: datetime | None = None,
+) -> tuple[int, str]:
+    """Résout `(durée_minutes, détail_lisible)` pour un trajet domicile <-> campus.
+
+    Priorité :
+    1. Surcharge manuelle par campus dans `constraints.campus_commute_minutes`.
+    2. Calcul multimodal Ligne T1 Transvilles (marche + attente + rame) si activé
+       et si le campus/lieu correspond à `transport.tram_travel_by_campus`.
+    3. Repli sur `constraints.commute_minutes`.
+    """
+    override = _match_campus_minutes(course, constraints.campus_commute_minutes)
+    if override is not None:
+        return override, f"{override} min"
+
+    if transport is not None and transport.enabled:
+        tram_ride = _match_campus_minutes(course, transport.tram_travel_by_campus)
+        if tram_ride is not None:
+            ref = reference_dt or course.start
+            wait_min = (
+                transport.offpeak_wait_minutes
+                if _is_offpeak_tram_time(ref)
+                else math.ceil(transport.tram_headway_minutes / 2)
+            )
+            walk_min = transport.walk_to_tram_minutes
+            total = walk_min + wait_min + tram_ride
+            line_label = transport.tram_line or "T1"
+            detail = f"{total} min ({walk_min}m marche + {wait_min}m attente {line_label} + {tram_ride}m rame)"
+            return total, detail
+
+    return constraints.commute_minutes, f"{constraints.commute_minutes} min"
+
+
+def resolve_commute_minutes(
+    course: CalendarEvent,
+    constraints: ConstraintsConfig,
+    *,
+    transport: TransportConfig | None = None,
+    reference_dt: datetime | None = None,
+) -> int:
+    """Résout la durée de trajet (minutes) selon les surcharges campus, la ligne T1 ou le défaut."""
+    minutes, _ = resolve_commute_details(
+        course,
+        constraints,
+        transport=transport,
+        reference_dt=reference_dt,
+    )
+    return minutes
 
 
 def _matches_party_keyword(event: CalendarEvent, keywords: Sequence[str]) -> str | None:
@@ -459,8 +523,11 @@ def _build_commute_blocks(
     window_end: datetime,
     constraints: ConstraintsConfig,
     tz: ZoneInfo,
+    *,
+    grace_minutes: int = 0,
+    transport: TransportConfig | None = None,
 ) -> list[CalendarEvent]:
-    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours du jour."""
+    """Ajoute Trajet aller avant le 1er cours (avec tolérance d'arrivée) et Trajet retour après le dernier cours."""
     courses_by_day: dict[date, list[CalendarEvent]] = {}
     for ev in events:
         if not ev.is_course or ev.is_all_day or ev.is_holiday:
@@ -468,18 +535,33 @@ def _build_commute_blocks(
         day = ev.start.astimezone(tz).date()
         courses_by_day.setdefault(day, []).append(ev)
 
+    grace_delta = timedelta(minutes=max(0, grace_minutes))
+    origin_label = (
+        transport.nearest_tram_stop
+        if (transport is not None and transport.enabled and transport.nearest_tram_stop)
+        else "Domicile"
+    )
+
     blocks: list[CalendarEvent] = []
     for day, day_courses in sorted(courses_by_day.items()):
         first_course = min(day_courses, key=lambda c: (c.start, c.end))
         last_course = max(day_courses, key=lambda c: (c.end, c.start))
 
-        aller_min = resolve_commute_minutes(first_course, constraints)
+        first_start = first_course.start.astimezone(tz)
+        first_end = first_course.end.astimezone(tz)
+        aller_min, aller_detail = resolve_commute_details(
+            first_course,
+            constraints,
+            transport=transport,
+            reference_dt=first_start,
+        )
         if aller_min > 0:
-            aller_start = first_course.start.astimezone(tz) - timedelta(minutes=aller_min)
-            aller_end = first_course.start.astimezone(tz)
+            aller_end = min(first_start + grace_delta, first_end)
+            aller_start = aller_end - timedelta(minutes=aller_min)
             clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
             if clipped is not None:
                 dest = first_course.campus or first_course.location or "campus"
+                grace_note = f" · marge +{grace_minutes} min" if grace_minutes > 0 else ""
                 blocks.append(
                     CalendarEvent(
                         id=f"constraint-commute-aller-{day.isoformat()}",
@@ -490,14 +572,20 @@ def _build_commute_blocks(
                         constraint_kind=ConstraintKind.COMMUTE,
                         campus=first_course.campus,
                         location=first_course.location,
-                        description=f"Domicile → {dest} ({aller_min} min)",
+                        description=f"{origin_label} → {dest} ({aller_detail}{grace_note})",
                     )
                 )
 
-        retour_min = resolve_commute_minutes(last_course, constraints)
+        last_end = last_course.end.astimezone(tz)
+        retour_min, retour_detail = resolve_commute_details(
+            last_course,
+            constraints,
+            transport=transport,
+            reference_dt=last_end,
+        )
         if retour_min > 0:
-            retour_start = last_course.end.astimezone(tz)
-            retour_end = last_course.end.astimezone(tz) + timedelta(minutes=retour_min)
+            retour_start = last_end
+            retour_end = last_end + timedelta(minutes=retour_min)
             clipped = _clip_interval(retour_start, retour_end, window_start, window_end)
             if clipped is not None:
                 origin = last_course.campus or last_course.location or "campus"
@@ -511,7 +599,7 @@ def _build_commute_blocks(
                         constraint_kind=ConstraintKind.COMMUTE,
                         campus=last_course.campus,
                         location=last_course.location,
-                        description=f"{origin} → Domicile ({retour_min} min)",
+                        description=f"{origin} → {origin_label} ({retour_detail})",
                     )
                 )
 
@@ -698,6 +786,110 @@ def extract_party_context_notes(
     return notes
 
 
+def _is_dynamic_rule_already_synced(
+    rule_title_norm: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    existing_events: Sequence[CalendarEvent],
+    tz: ZoneInfo,
+) -> bool:
+    """Évite de dupliquer une tâche dynamique déjà présente dans Google Calendar."""
+    for ev in existing_events:
+        if ev.is_all_day or ev.is_holiday or ev.source == EventSource.DYNAMIC_RULE:
+            continue
+        ev_start = ev.start.astimezone(tz)
+        ev_end = ev.end.astimezone(tz)
+        if ev_end <= start_dt or ev_start >= end_dt:
+            continue
+        if _titles_are_similar(rule_title_norm, _normalize_title_for_dedup(ev.title)):
+            return True
+    return False
+
+
+def build_dynamic_rule_events(
+    events: Sequence[CalendarEvent],
+    window_start: datetime,
+    window_end: datetime,
+    config: AppConfig,
+) -> list[CalendarEvent]:
+    """Génère les occurrences concrètes des règles récurrentes dynamiques sur `[window_start, window_end]`.
+
+    - `anchor_mode == "after_last_course"` : place la tâche `offset_minutes` après la fin
+      du dernier cours en présentiel de la journée, ou à `fallback_start_time` s'il n'y a
+      aucun cours ce jour-là.
+    - `anchor_mode == "fixed_time"` : place la tâche à `fallback_start_time`.
+    """
+    if not config.dynamic_rules:
+        return []
+
+    tz = config.get_zoneinfo()
+    w_start = window_start.astimezone(tz) if window_start.tzinfo else window_start.replace(tzinfo=tz)
+    w_end = window_end.astimezone(tz) if window_end.tzinfo else window_end.replace(tzinfo=tz)
+    if w_end <= w_start:
+        return []
+
+    courses_by_day: dict[date, list[CalendarEvent]] = {}
+    for ev in events:
+        if not ev.is_course or ev.is_all_day or ev.is_holiday:
+            continue
+        day = ev.start.astimezone(tz).date()
+        courses_by_day.setdefault(day, []).append(ev)
+
+    generated: list[CalendarEvent] = []
+    current_day = w_start.date()
+    while current_day <= w_end.date():
+        weekday = current_day.weekday()
+        day_courses = courses_by_day.get(current_day, [])
+
+        for rule in config.dynamic_rules:
+            if not rule.enabled or weekday not in rule.days_of_week:
+                continue
+
+            if rule.anchor_mode == DynamicAnchorMode.AFTER_LAST_COURSE and day_courses:
+                last_course = max(day_courses, key=lambda c: (c.end, c.start))
+                last_end_local = last_course.end.astimezone(tz)
+                start_dt = last_end_local + timedelta(minutes=rule.offset_minutes)
+                anchor_note = (
+                    f"Dynamique : +{rule.offset_minutes} min après le dernier cours "
+                    f"(fin {last_end_local.strftime('%H:%M')})"
+                )
+            else:
+                start_dt = datetime.combine(current_day, parse_hhmm(rule.fallback_start_time), tzinfo=tz)
+                anchor_note = (
+                    "Horaire de repli (aucun cours ce jour)"
+                    if rule.anchor_mode == DynamicAnchorMode.AFTER_LAST_COURSE
+                    else "Horaire fixe récurrent"
+                )
+
+            end_dt = start_dt + timedelta(minutes=rule.duration_minutes)
+            clipped = _clip_interval(start_dt, end_dt, w_start, w_end)
+            if clipped is None:
+                continue
+
+            rule_title_norm = _normalize_title_for_dedup(rule.title)
+            if _is_dynamic_rule_already_synced(rule_title_norm, clipped[0], clipped[1], events, tz):
+                continue
+
+            desc = f"{rule.description} — {anchor_note}" if rule.description else anchor_note
+            generated.append(
+                CalendarEvent(
+                    id=f"dynamic-{rule.id}-{current_day.isoformat()}",
+                    title=rule.title,
+                    start=clipped[0],
+                    end=clipped[1],
+                    source=EventSource.DYNAMIC_RULE,
+                    location=rule.location or None,
+                    description=desc,
+                    is_smartplanner_created=True,
+                )
+            )
+
+        current_day += timedelta(days=1)
+
+    generated.sort(key=lambda e: (e.start, e.end, e.title))
+    return generated
+
+
 def build_constraint_blocks(
     events: Sequence[CalendarEvent],
     window_start: datetime,
@@ -708,9 +900,9 @@ def build_constraint_blocks(
 
     Ordre de génération :
     1. Sommeil nocturne
-    2. Trajets aller/retour (1er et dernier cours en présentiel du jour uniquement)
+    2. Trajets aller/retour (1er et dernier cours en présentiel, ligne T1 + marge début cours)
     3. Tampon « lendemain de soirée »
-    4. Repas adaptatifs (déjeuner / dîner ajustés autour des cours et trajets)
+    4. Repas adaptatifs (déjeuner / dîner ajustés autour des cours, trajets et règles dynamiques)
     """
     tz = config.get_zoneinfo()
     w_start = window_start.astimezone(tz) if window_start.tzinfo else window_start.replace(tzinfo=tz)
@@ -721,7 +913,15 @@ def build_constraint_blocks(
     constraints = config.constraints
 
     sleep_blocks = _build_sleep_blocks(w_start, w_end, constraints, tz)
-    commute_blocks = _build_commute_blocks(events, w_start, w_end, constraints, tz)
+    commute_blocks = _build_commute_blocks(
+        events,
+        w_start,
+        w_end,
+        constraints,
+        tz,
+        grace_minutes=config.course_start_grace_minutes,
+        transport=config.transport,
+    )
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 
     # Intervalles déjà occupés utilisés pour adapter intelligemment les pauses repas
@@ -730,6 +930,9 @@ def build_constraint_blocks(
         if ev.is_holiday or ev.is_all_day:
             continue
         busy_for_meals.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
+    if config.dynamic_rules and not any(ev.source == EventSource.DYNAMIC_RULE for ev in events):
+        for dyn in build_dynamic_rule_events(events, w_start, w_end, config):
+            busy_for_meals.append((dyn.start.astimezone(tz), dyn.end.astimezone(tz)))
     for block in (*sleep_blocks, *commute_blocks, *party_blocks):
         busy_for_meals.append((block.start, block.end))
 
@@ -1101,20 +1304,28 @@ def generate_schedule_proposal(
     window_start = round_up_15_minutes(current_now, tz)
     window_end = window_start + timedelta(days=days)
 
-    constraint_blocks = build_constraint_blocks(
+    dynamic_events = build_dynamic_rule_events(
         events=events,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+    )
+    effective_events = list(events) + dynamic_events
+
+    constraint_blocks = build_constraint_blocks(
+        events=effective_events,
         window_start=window_start,
         window_end=window_end,
         config=config,
     )
     party_notes = extract_party_context_notes(
-        events=events,
+        events=effective_events,
         window_start=window_start,
         window_end=window_end,
         config=config,
     )
     free_slots = compute_free_slots(
-        events=events,
+        events=effective_events,
         constraint_blocks=constraint_blocks,
         window_start=window_start,
         window_end=window_end,
@@ -1127,7 +1338,7 @@ def generate_schedule_proposal(
         now=current_now,
         tasks=tasks,
         free_slots=free_slots,
-        existing_events=events,
+        existing_events=effective_events,
         break_minutes=config.scheduling.default_break_between_tasks_minutes,
         extra_context_notes=party_notes,
     )
@@ -1143,6 +1354,7 @@ def generate_schedule_proposal(
         window_start=window_start,
         window_end=window_end,
         events=list(events),
+        dynamic_events=dynamic_events,
         constraint_blocks=constraint_blocks,
         free_slots=free_slots,
         proposed_events=validated,

@@ -172,9 +172,13 @@
           <span class="pill pill-course">Cours UPHF</span>
           <span class="pill pill-personal">Perso Google</span>
           <span class="pill pill-commute">Trajets</span>
+          <span class="pill pill-dynamic">Récurrent dynamique</span>
           <span class="pill pill-ai">Propositions IA</span>
           <span class="pill pill-party">Lendemain de soirée</span>
           <span class="pill pill-holiday">Pause pédagogique</span>
+          <button class="btn btn-dynamic-soft btn-sm hidden" id="btn-planning-sync-dynamic" type="button">
+            Synchroniser récurrents Google
+          </button>
         </div>
 
         <div class="offline-banner hidden" id="planning-offline-banner">
@@ -275,10 +279,14 @@
                 <label for="sel-party-wake" class="label-party">Réveil lendemain de soirée</label>
                 <select id="sel-party-wake" class="input"></select>
               </div>
+              <div class="field">
+                <label for="input-course-grace">Tolérance début cours (min)</label>
+                <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
+              </div>
             </div>
 
             <div class="field-block">
-              <label class="field-label">Temps de trajet par campus UPHF (minutes — laisser vide pour la valeur par défaut)</label>
+              <label class="field-label">Temps de trajet par campus UPHF (minutes — laisser vide pour la valeur T1/défaut)</label>
               <div class="form-grid-3" id="campus-commutes-grid"></div>
             </div>
 
@@ -295,6 +303,114 @@
                 placeholder="soirée, bar, boîte, anniv, fête, gala, tonus"
               />
             </div>
+          </div>
+
+          <!-- Carte 3b : Domicile & Ligne T1 Transvilles -->
+          <div class="card settings-card" id="card-transit">
+            <div class="card-head-row">
+              <div>
+                <h2 id="transit-section-title">Trajets Domicile &amp; Ligne T1</h2>
+                <p class="card-desc">Calcul multimodal Transvilles : marche jusqu'à l'arrêt T1 + attente tram + temps de rame par campus.</p>
+              </div>
+              <label class="toggle-control">
+                <input type="checkbox" id="toggle-tram-enabled" checked />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">Ligne T1 active</span>
+              </label>
+            </div>
+
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="input-home-address">Adresse domicile</label>
+                <input type="text" id="input-home-address" class="input" placeholder="14 rue Jean Bernier, Valenciennes" />
+              </div>
+              <div class="field">
+                <label for="input-tram-line">Ligne de tram</label>
+                <input type="text" id="input-tram-line" class="input" placeholder="T1" />
+              </div>
+              <div class="field">
+                <label for="input-nearest-tram-stop">Arrêt le plus proche</label>
+                <input type="text" id="input-nearest-tram-stop" class="input" placeholder="Saint-Waast / Pont Jacob (Ligne T1)" />
+              </div>
+              <div class="field">
+                <label for="input-walk-to-tram">Marche jusqu'à l'arrêt (min)</label>
+                <input type="number" id="input-walk-to-tram" class="input" min="0" max="60" step="1" value="5" />
+              </div>
+              <div class="field">
+                <label for="input-tram-headway">Fréquence tram T1 (min)</label>
+                <input type="number" id="input-tram-headway" class="input" min="1" max="60" step="1" value="10" />
+              </div>
+              <div class="field">
+                <label for="input-tram-offpeak-wait">Attente heure creuse (min)</label>
+                <input type="number" id="input-tram-offpeak-wait" class="input" min="0" max="60" step="1" value="10" />
+              </div>
+            </div>
+
+            <div class="field-block">
+              <label class="field-label">Temps de rame T1 par campus UPHF (minutes)</label>
+              <div class="form-grid-3" id="tram-campus-grid"></div>
+            </div>
+          </div>
+
+          <!-- Carte 3c : Tâches récurrentes dynamiques -->
+          <div class="card settings-card" id="card-dynamic-rules">
+            <div class="card-head-row">
+              <div>
+                <h2>Tâches récurrentes dynamiques</h2>
+                <p class="card-desc">Créneaux permanents qui s'adaptent automatiquement à la fin du dernier cours de la journée.</p>
+              </div>
+              <button class="btn btn-dynamic-soft btn-sm" id="btn-sync-dynamic-rules" type="button">
+                Synchroniser sur Google Agenda
+              </button>
+            </div>
+
+            <div class="dynamic-rule-builder">
+              <div class="form-grid-3">
+                <div class="field">
+                  <label for="input-dyn-title">Titre de l'activité</label>
+                  <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours particulier" />
+                </div>
+                <div class="field">
+                  <label for="input-dyn-duration">Durée (min)</label>
+                  <input type="number" id="input-dyn-duration" class="input" min="15" max="480" step="15" value="60" />
+                </div>
+                <div class="field">
+                  <label for="sel-dyn-anchor">Ancrage horaire</label>
+                  <select id="sel-dyn-anchor" class="input">
+                    <option value="after_last_course">Après le dernier cours</option>
+                    <option value="fixed_time">Heure fixe</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="input-dyn-offset">Décalage après dernier cours (min)</label>
+                  <input type="number" id="input-dyn-offset" class="input" min="0" max="240" step="5" value="30" />
+                </div>
+                <div class="field">
+                  <label for="input-dyn-fallback">Repli si aucun cours (HH:MM)</label>
+                  <input type="text" id="input-dyn-fallback" class="input" value="17:30" placeholder="17:30" />
+                </div>
+                <div class="field">
+                  <label for="input-dyn-location">Lieu (optionnel)</label>
+                  <input type="text" id="input-dyn-location" class="input" placeholder="Ex : Domicile / Visio" />
+                </div>
+              </div>
+
+              <div class="composer-footer">
+                <div class="weekday-picker" id="dyn-weekdays-picker">
+                  <button class="weekday-chip active" type="button" data-day="0">Lun</button>
+                  <button class="weekday-chip active" type="button" data-day="1">Mar</button>
+                  <button class="weekday-chip active" type="button" data-day="2">Mer</button>
+                  <button class="weekday-chip active" type="button" data-day="3">Jeu</button>
+                  <button class="weekday-chip active" type="button" data-day="4">Ven</button>
+                  <button class="weekday-chip" type="button" data-day="5">Sam</button>
+                  <button class="weekday-chip" type="button" data-day="6">Dim</button>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
+              </div>
+            </div>
+
+            <div class="dynamic-rules-list" id="dynamic-rules-list"></div>
+            <p class="hint-text" id="dynamic-occurrences-summary"></p>
           </div>
 
           <!-- Carte 4 : Assistant IA Gemini -->

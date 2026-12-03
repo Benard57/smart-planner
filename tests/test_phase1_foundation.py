@@ -18,12 +18,15 @@ from src.models import (
     CalendarEvent,
     ConstraintsConfig,
     CourseType,
+    DynamicAnchorMode,
+    DynamicRecurringRule,
     EventSource,
     FreeSlot,
     PartyBufferConfig,
     ProposedEvent,
     ScheduleProposal,
     TimetableMode,
+    TransportConfig,
     ValidatedProposedEvent,
     normalize_hhmm,
     parse_hhmm,
@@ -359,3 +362,54 @@ def test_config_manager_recovers_from_corrupt_json(
     backups = list(data_dir.glob("config.json.corrupt.*.bak"))
     assert len(backups) == 1
     assert json.loads(corrupt_path.read_text(encoding="utf-8"))["gemini_api_key"] == "AIza-recovery-key"
+
+
+def test_app_config_grace_transport_and_dynamic_rules_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEFAULT_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    cfg = AppConfig()
+    assert cfg.course_start_grace_minutes == 5
+    assert cfg.transport.home_address == "14 rue Jean Bernier, Valenciennes"
+    assert cfg.transport.tram_line == "T1"
+    assert cfg.transport.nearest_tram_stop == "Saint-Waast / Pont Jacob (Ligne T1)"
+    assert cfg.transport.walk_to_tram_minutes == 5
+    assert cfg.transport.tram_headway_minutes == 10
+    assert cfg.transport.tram_travel_by_campus["Mont Houy"] == 18
+    assert cfg.transport.tram_travel_by_campus["Les Tertiales"] == 8
+    assert cfg.transport.tram_travel_by_campus["Arenberg"] == 25
+    assert cfg.dynamic_rules == []
+
+    with pytest.raises(ValidationError):
+        DynamicRecurringRule(title="   ", days_of_week=[0])
+    with pytest.raises(ValidationError):
+        DynamicRecurringRule(title="Cours particulier", days_of_week=[9])
+    with pytest.raises(ValidationError):
+        DynamicRecurringRule(title="Cours particulier", days_of_week=[0], fallback_start_time="25:99")
+
+    manager = ConfigManager(data_dir=tmp_path / "appdata", env_path=tmp_path / "missing.env")
+    loaded = manager.load()
+    loaded.course_start_grace_minutes = 7
+    loaded.transport = TransportConfig(walk_to_tram_minutes=6, tram_headway_minutes=12)
+    loaded.dynamic_rules = [
+        DynamicRecurringRule(
+            id="rule-1",
+            title="Cours particulier",
+            days_of_week=[4, 0, 2, 0],
+            duration_minutes=60,
+            anchor_mode=DynamicAnchorMode.AFTER_LAST_COURSE,
+            offset_minutes=30,
+            fallback_start_time="17h30",
+        )
+    ]
+    manager.save(loaded)
+
+    reloaded = manager.load(force_reload=True)
+    assert reloaded.course_start_grace_minutes == 7
+    assert reloaded.transport.walk_to_tram_minutes == 6
+    assert reloaded.transport.tram_headway_minutes == 12
+    assert len(reloaded.dynamic_rules) == 1
+    assert reloaded.dynamic_rules[0].days_of_week == [0, 2, 4]
+    assert reloaded.dynamic_rules[0].fallback_start_time == "17:30"

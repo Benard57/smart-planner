@@ -64,6 +64,9 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "view-settings" in parser.ids
     assert "week-grid" in parser.ids
     assert "btn-confirm-proposals" in parser.ids
+    assert "input-course-grace" in parser.ids
+    assert "card-transit" in parser.ids
+    assert "card-dynamic-rules" in parser.ids
 
     # Vérifier les 3 exemples neutres demandés et l'absence de chimie/sport
     assert "Finir le compte-rendu de TP 1h30 avant jeudi" in html_text
@@ -89,6 +92,7 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "open_uphf_portal",
         "save_settings",
         "restore_default_gemini_key",
+        "sync_dynamic_rules",
     ):
         assert method in js_text
 
@@ -292,3 +296,63 @@ def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert conn_resp["ok"] is True
     assert conn_resp["data"]["google_connected"] is True
     fake_google.authenticate.assert_called_once()
+
+
+def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None:
+    bridge, fake_google, _fake_gemini, cfg_manager = _build_test_bridge(tmp_path)
+
+    init_resp = bridge.get_initial_state()
+    assert init_resp["ok"] is True
+    assert init_resp["data"]["config"]["course_start_grace_minutes"] == 5
+    assert init_resp["data"]["config"]["transport"]["tram_line"] == "T1"
+
+    save_resp = bridge.save_settings(
+        {
+            "course_start_grace_minutes": 8,
+            "transport": {
+                "enabled": True,
+                "walk_to_tram_minutes": 6,
+                "tram_headway_minutes": 12,
+            },
+            "dynamic_rules": [
+                {
+                    "id": "cours-part-1",
+                    "title": "Cours particulier",
+                    "enabled": True,
+                    "days_of_week": [0, 1, 2, 3, 4, 5, 6],
+                    "duration_minutes": 60,
+                    "anchor_mode": "after_last_course",
+                    "offset_minutes": 30,
+                    "fallback_start_time": "17:30",
+                }
+            ],
+        }
+    )
+    assert save_resp["ok"] is True
+    json.dumps(save_resp)
+
+    reloaded = cfg_manager.load(force_reload=True)
+    assert reloaded.course_start_grace_minutes == 8
+    assert reloaded.transport.walk_to_tram_minutes == 6
+    assert reloaded.transport.tram_headway_minutes == 12
+    assert len(reloaded.dynamic_rules) == 1
+
+    agenda = save_resp["data"]["agenda"]
+    assert len(agenda["dynamic_occurrences"]) >= 6
+    assert any(
+        item["category"] == "dynamic" and item["title"] == "Cours particulier"
+        for day in agenda["days"]
+        for item in day["items"]
+    )
+
+    fake_google.create_events_batch.side_effect = (
+        lambda evs, **_kw: [{"id": f"gcal-dyn-{i}"} for i, _ in enumerate(evs)]
+    )
+    sync_resp = bridge.sync_dynamic_rules()
+    assert sync_resp["ok"] is True
+    assert sync_resp["data"]["pushed_count"] == len(agenda["dynamic_occurrences"])
+    fake_google.create_events_batch.assert_called_once()
+    pushed_events = fake_google.create_events_batch.call_args.args[0]
+    assert len(pushed_events) == len(agenda["dynamic_occurrences"])
+    # Jour +1 a un cours jusqu'à 10h30 (07:30Z -> 09:30Z = 08:30 -> 10:30 local) => dynamique placé à 11:00
+    assert any(ev.start.hour == 11 and ev.start.minute == 0 for ev in pushed_events)

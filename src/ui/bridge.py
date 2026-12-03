@@ -26,6 +26,7 @@ from src.core.scheduler import (
     SchedulingResult,
     SmartScheduler,
     build_constraint_blocks,
+    build_dynamic_rule_events,
     compute_free_slots,
     extract_party_context_notes,
     format_french_day_label,
@@ -78,6 +79,8 @@ def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
     """Retourne `(category, prefix, is_extra_constraint)`."""
     if ev.source == EventSource.AI_PROPOSAL:
         return "ai", "IA", False
+    if ev.source == EventSource.DYNAMIC_RULE:
+        return "dynamic", "Récurrent", False
     if ev.is_holiday:
         return "holiday", "Pause", False
     if ev.is_course:
@@ -147,6 +150,7 @@ class SmartPlannerBridge:
         self._custom_gemini_service = gemini_service
 
         self._events: list[CalendarEvent] = []
+        self._dynamic_events: list[CalendarEvent] = []
         self._constraints: list[CalendarEvent] = []
         self._proposals: list[ValidatedProposedEvent] = []
         self._google_connected: bool = False
@@ -208,8 +212,17 @@ class SmartPlannerBridge:
         day_start = current_now.replace(hour=0, minute=0, second=0, microsecond=0)
         horizon_end = day_start + timedelta(days=horizon_days)
 
-        constraints = build_constraint_blocks(
+        dynamic_events = build_dynamic_rule_events(
             events=self._events,
+            window_start=day_start,
+            window_end=horizon_end,
+            config=self._config,
+        )
+        self._dynamic_events = dynamic_events
+        effective_events = list(self._events) + dynamic_events
+
+        constraints = build_constraint_blocks(
+            events=effective_events,
             window_start=day_start,
             window_end=horizon_end,
             config=self._config,
@@ -217,7 +230,7 @@ class SmartPlannerBridge:
         self._constraints = constraints
 
         free_slots = compute_free_slots(
-            events=self._events,
+            events=effective_events,
             constraint_blocks=constraints,
             window_start=current_now,
             window_end=current_now + timedelta(days=horizon_days),
@@ -226,14 +239,14 @@ class SmartPlannerBridge:
             round_start=True,
         )
         party_notes = extract_party_context_notes(
-            events=self._events,
+            events=effective_events,
             window_start=day_start,
             window_end=horizon_end,
             config=self._config,
         )
 
-        # Rassembler événements + contraintes + aperçus IA
-        all_display: list[CalendarEvent] = list(self._events)
+        # Rassembler événements + règles dynamiques + contraintes + aperçus IA
+        all_display: list[CalendarEvent] = list(self._events) + dynamic_events
         for prop in self._proposals:
             all_display.append(prop.to_calendar_event())
         all_display.extend(constraints)
@@ -283,7 +296,7 @@ class SmartPlannerBridge:
                     subtitle = ev.campus
                 elif ev.source == EventSource.CONSTRAINT and ev.description:
                     subtitle = ev.description
-                elif ev.source == EventSource.AI_PROPOSAL and ev.description:
+                elif ev.source in (EventSource.AI_PROPOSAL, EventSource.DYNAMIC_RULE) and ev.description:
                     subtitle = ev.description
 
                 serialized_items.append(
@@ -333,6 +346,21 @@ class SmartPlannerBridge:
             "ics_cache_active": self._ics_service.cache_path.is_file(),
             "party_context_notes": party_notes,
             "warnings": list(warnings),
+            "dynamic_occurrences": [
+                {
+                    "id": ev.id,
+                    "title": ev.title,
+                    "start_iso": ev.start.astimezone(tz).isoformat(),
+                    "end_iso": ev.end.astimezone(tz).isoformat(),
+                    "day_label": format_french_day_label(ev.start.astimezone(tz)),
+                    "time_range": f"{ev.start.astimezone(tz).strftime('%H:%M')} – {ev.end.astimezone(tz).strftime('%H:%M')}",
+                    "duration_minutes": ev.duration_minutes,
+                    "location": ev.location or "",
+                    "description": ev.description or "",
+                }
+                for ev in dynamic_events
+                if ev.end > current_now
+            ],
             "days": days_payload,
         }
 
@@ -466,6 +494,61 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de confirm_proposals")
             return _err(f"Erreur lors de l'ajout à Google Calendar : {exc}")
 
+    def sync_dynamic_rules(self, occurrence_ids: list[str] | None = None) -> dict[str, Any]:
+        """Valide et synchronise les occurrences des tâches récurrentes dynamiques sur Google Calendar."""
+        try:
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                tz = self._config.get_zoneinfo()
+                now_local = datetime.now(tz)
+                id_filter = {str(oid) for oid in occurrence_ids} if occurrence_ids else None
+
+                candidates = [
+                    ev
+                    for ev in self._dynamic_events
+                    if ev.end > now_local and (id_filter is None or ev.id in id_filter)
+                ]
+                if not candidates:
+                    return _err("Aucun créneau dynamique à synchroniser sur Google Calendar.")
+
+                to_push = [
+                    ValidatedProposedEvent(
+                        id=ev.id,
+                        title=ev.title,
+                        description=ev.description or "",
+                        start=ev.start,
+                        end=ev.end,
+                        slot_id="DYNAMIC",
+                        original_task=ev.title,
+                        rationale=ev.description or "Tâche récurrente dynamique SmartPlanner",
+                        category="dynamic",
+                        selected=True,
+                    )
+                    for ev in candidates
+                ]
+
+                created = self._google_service.create_events_batch(
+                    to_push,
+                    calendar_id=self._config.google_target_calendar_id,
+                    only_selected=True,
+                )
+                agenda = self._sync_events_internal()
+
+                return _ok(
+                    {
+                        "pushed_count": len(created),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de sync_dynamic_rules")
+            return _err(f"Erreur lors de la synchronisation des tâches dynamiques : {exc}")
+
     def connect_google(self) -> dict[str, Any]:
         """Lance le flux OAuth 2.0 Desktop App et retourne l'état + planning actualisés."""
         try:
@@ -578,6 +661,10 @@ class SmartPlannerBridge:
                             else:
                                 c_data[ck] = cv
                         merged_data["constraints"] = c_data
+                    elif key == "transport" and isinstance(val, dict):
+                        t_data = dict(merged_data.get("transport", {}))
+                        t_data.update(val)
+                        merged_data["transport"] = t_data
                     elif key == "scheduling" and isinstance(val, dict):
                         s_data = dict(merged_data.get("scheduling", {}))
                         s_data.update(val)
