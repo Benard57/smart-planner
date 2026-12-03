@@ -1,0 +1,597 @@
+"""Tests unitaires de la Phase 3 : moteur hybride `src/core/scheduler.py`."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from src.core.scheduler import (
+    SmartScheduler,
+    build_constraint_blocks,
+    compute_free_slots,
+    extract_party_context_notes,
+    generate_schedule_proposal,
+    merge_events,
+    resolve_commute_minutes,
+    round_up_15_minutes,
+    validate_and_repair_proposal,
+)
+from src.models import (
+    AppConfig,
+    CalendarEvent,
+    ConstraintKind,
+    ConstraintsConfig,
+    CourseType,
+    EventSource,
+    FreeSlot,
+    PartyBufferConfig,
+    ProposedEvent,
+    ScheduleProposal,
+    UnscheduledTask,
+)
+from src.services.gemini_service import GeminiSchedulerService
+from src.services.ics_service import ICSFetchResult
+
+PARIS = ZoneInfo("Europe/Paris")
+
+
+def _dt(year: int, month: int, day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, second, tzinfo=PARIS)
+
+
+# ---------------------------------------------------------------------------
+# 1. Arrondi aux 15 minutes supérieures & Fusion / Déduplication
+# ---------------------------------------------------------------------------
+
+
+def test_round_up_15_minutes() -> None:
+    assert round_up_15_minutes(_dt(2026, 12, 4, 10, 0, 0)) == _dt(2026, 12, 4, 10, 0, 0)
+    assert round_up_15_minutes(_dt(2026, 12, 4, 10, 0, 1)) == _dt(2026, 12, 4, 10, 15, 0)
+    assert round_up_15_minutes(_dt(2026, 12, 4, 10, 7, 0)) == _dt(2026, 12, 4, 10, 15, 0)
+    assert round_up_15_minutes(_dt(2026, 12, 4, 10, 15, 0)) == _dt(2026, 12, 4, 10, 15, 0)
+    assert round_up_15_minutes(_dt(2026, 12, 4, 10, 46, 30)) == _dt(2026, 12, 4, 11, 0, 0)
+    assert round_up_15_minutes(_dt(2026, 12, 4, 23, 50, 0)) == _dt(2026, 12, 5, 0, 0, 0)
+
+
+def test_merge_events_deduplicates_ics_and_google_timetable_and_preserves_holidays() -> None:
+    ics_course = CalendarEvent(
+        id="ics-cm-1",
+        title="SYNTHESE LOGIQUE",
+        start=_dt(2026, 12, 4, 8, 30),
+        end=_dt(2026, 12, 4, 10, 30),
+        source=EventSource.ICS_TIMETABLE,
+        campus="Claudin Le Jeune 2",
+        location="CLAUDIN LE JEUNE 2 - AMPHI",
+        course_type=CourseType.CM,
+    )
+    google_dup_course = CalendarEvent(
+        id="gcal-edt-1",
+        title="CM : Synthèse Logique",
+        start=_dt(2026, 12, 4, 8, 30),
+        end=_dt(2026, 12, 4, 10, 30),
+        source=EventSource.GOOGLE_TIMETABLE,
+    )
+    holiday = CalendarEvent(
+        id="ics-hol-1",
+        title="Pause pédagogique",
+        start=_dt(2026, 12, 6, 8, 0),
+        end=_dt(2026, 12, 6, 19, 0),
+        source=EventSource.ICS_TIMETABLE,
+        is_holiday=True,
+    )
+    personal = CalendarEvent(
+        id="gcal-perso-1",
+        title="Rendez-vous dentiste",
+        start=_dt(2026, 12, 4, 17, 0),
+        end=_dt(2026, 12, 4, 18, 0),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+
+    merged = merge_events([ics_course, holiday], [google_dup_course, personal], tz=PARIS)
+
+    # Le doublon Google EDT du cours .ics a été éliminé en conservant l'entrée riche (.ics)
+    assert len(merged) == 3
+    course = next(e for e in merged if e.is_course)
+    assert course.id == "ics-cm-1"
+    assert course.campus == "Claudin Le Jeune 2"
+    assert course.course_type == CourseType.CM
+
+    # La pause pédagogique reste bien is_holiday=True et is_course=False
+    hol = next(e for e in merged if e.is_holiday)
+    assert hol.is_course is False
+
+
+# ---------------------------------------------------------------------------
+# 2. Trajets domicile <-> campus & Pause pédagogique sans trajet
+# ---------------------------------------------------------------------------
+
+
+def test_commute_only_before_first_and_after_last_course_with_campus_durations() -> None:
+    cfg = AppConfig(
+        constraints=ConstraintsConfig(
+            commute_minutes=30,
+            campus_commute_minutes={
+                "Claudin Le Jeune 1": 35,
+                "Tertiales": 15,
+            },
+        )
+    )
+    courses = [
+        CalendarEvent(
+            title="ALGORITHMIQUE",
+            start=_dt(2026, 12, 4, 8, 30),
+            end=_dt(2026, 12, 4, 10, 30),
+            source=EventSource.ICS_TIMETABLE,
+            campus="Claudin Le Jeune 1",
+            location="CLJ1-TP6",
+            course_type=CourseType.TP,
+        ),
+        CalendarEvent(
+            title="MATHS",
+            start=_dt(2026, 12, 4, 10, 45),
+            end=_dt(2026, 12, 4, 12, 0),
+            source=EventSource.ICS_TIMETABLE,
+            campus="Abel de Pujol 1",
+            course_type=CourseType.TD,
+        ),
+        CalendarEvent(
+            title="ANGLAIS",
+            start=_dt(2026, 12, 4, 14, 0),
+            end=_dt(2026, 12, 4, 16, 0),
+            source=EventSource.ICS_TIMETABLE,
+            campus="Tertiales",
+            location="TERTIALES - SALLE 201",
+            course_type=CourseType.TD,
+        ),
+    ]
+
+    assert resolve_commute_minutes(courses[0], cfg.constraints) == 35
+    assert resolve_commute_minutes(courses[1], cfg.constraints) == 30  # défaut
+    assert resolve_commute_minutes(courses[2], cfg.constraints) == 15
+
+    blocks = build_constraint_blocks(
+        events=courses,
+        window_start=_dt(2026, 12, 4, 0, 0),
+        window_end=_dt(2026, 12, 5, 0, 0),
+        config=cfg,
+    )
+    commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
+    assert len(commutes) == 2
+
+    aller, retour = commutes[0], commutes[1]
+    assert aller.title == "Trajet aller"
+    assert aller.start == _dt(2026, 12, 4, 7, 55)  # 08:30 - 35 min
+    assert aller.end == _dt(2026, 12, 4, 8, 30)
+
+    assert retour.title == "Trajet retour"
+    assert retour.start == _dt(2026, 12, 4, 16, 0)
+    assert retour.end == _dt(2026, 12, 4, 16, 15)  # 16:00 + 15 min
+
+
+def test_holiday_day_has_no_commute_and_remains_free_for_revisions() -> None:
+    cfg = AppConfig()
+    holiday = CalendarEvent(
+        title="Pause pédagogique",
+        start=_dt(2026, 12, 6, 8, 0),
+        end=_dt(2026, 12, 6, 19, 0),
+        source=EventSource.ICS_TIMETABLE,
+        is_holiday=True,
+    )
+
+    w_start = _dt(2026, 12, 6, 0, 0)
+    w_end = _dt(2026, 12, 7, 0, 0)
+    blocks = build_constraint_blocks([holiday], w_start, w_end, cfg)
+
+    commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
+    assert commutes == []
+
+    free_slots = compute_free_slots([holiday], blocks, w_start, w_end, tz=PARIS, round_start=False)
+    # Matin (07:30-12:00), après-midi (13:30-19:30), soirée (20:30-23:30) tous disponibles !
+    assert [(s.start.strftime("%H:%M"), s.end.strftime("%H:%M")) for s in free_slots] == [
+        ("07:30", "12:00"),
+        ("13:30", "19:30"),
+        ("20:30", "23:30"),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 3. Tampon « Lendemain de soirée » (horaire 00h30-06h00 & mots-clés)
+# ---------------------------------------------------------------------------
+
+
+def test_party_buffer_late_night_event_blocks_morning_until_11h() -> None:
+    cfg = AppConfig()
+    # Événement sans mot-clé festif mais finissant à 02h00 (entre 00h30 et 06h00)
+    late_event = CalendarEvent(
+        title="Concert au Phénix",
+        start=_dt(2026, 12, 4, 21, 0),
+        end=_dt(2026, 12, 5, 2, 0),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+
+    w_start = _dt(2026, 12, 5, 0, 0)
+    w_end = _dt(2026, 12, 6, 0, 0)
+    blocks = build_constraint_blocks([late_event], w_start, w_end, cfg)
+    notes = extract_party_context_notes([late_event], w_start, w_end, cfg)
+
+    party_blocks = [b for b in blocks if b.constraint_kind == ConstraintKind.PARTY_BUFFER]
+    assert len(party_blocks) == 1
+    assert party_blocks[0].start == _dt(2026, 12, 5, 7, 30)
+    assert party_blocks[0].end == _dt(2026, 12, 5, 11, 0)
+
+    # Aucun créneau libre avant 11h00 le 5 décembre
+    slots = compute_free_slots([late_event], blocks, w_start, w_end, tz=PARIS, round_start=False)
+    assert slots[0].start == _dt(2026, 12, 5, 11, 0)
+
+    # Indication présente pour Gemini afin d'éviter les tâches lourdes au réveil
+    assert len(notes) == 1
+    assert "11:00" in notes[0]
+    assert "tâches intellectuelles lourdes" in notes[0].lower()
+
+
+def test_party_buffer_keyword_match_and_no_false_positive_on_bareme() -> None:
+    cfg = AppConfig(
+        constraints=ConstraintsConfig(
+            party_buffer=PartyBufferConfig(next_day_start_time="11:30"),
+        )
+    )
+    events = [
+        # Ne doit PAS déclencher "bar" (faux positif "barème")
+        CalendarEvent(
+            title="Vérifier le barème du partiel",
+            start=_dt(2026, 12, 4, 18, 0),
+            end=_dt(2026, 12, 4, 19, 0),
+            source=EventSource.GOOGLE_PERSONAL,
+        ),
+        # Événement journée entière ne doit PAS déclencher le tampon
+        CalendarEvent(
+            title="Anniversaire Maman",
+            start=_dt(2026, 12, 4, 0, 0),
+            end=_dt(2026, 12, 5, 0, 0),
+            source=EventSource.GOOGLE_PERSONAL,
+            is_all_day=True,
+        ),
+        # Doit déclencher le lendemain (6 déc) grâce au mot-clé "gala" même en finissant à 23h45
+        CalendarEvent(
+            title="Gala UPHF",
+            start=_dt(2026, 12, 5, 20, 0),
+            end=_dt(2026, 12, 5, 23, 45),
+            source=EventSource.GOOGLE_PERSONAL,
+        ),
+    ]
+
+    w_start = _dt(2026, 12, 4, 0, 0)
+    w_end = _dt(2026, 12, 7, 0, 0)
+    blocks = build_constraint_blocks(events, w_start, w_end, cfg)
+    party_blocks = [b for b in blocks if b.constraint_kind == ConstraintKind.PARTY_BUFFER]
+
+    assert len(party_blocks) == 1
+    assert party_blocks[0].start.date().day == 6
+    assert party_blocks[0].end == _dt(2026, 12, 6, 11, 30)
+
+
+# ---------------------------------------------------------------------------
+# 4. Repas adaptatifs autour des cours
+# ---------------------------------------------------------------------------
+
+
+def test_adaptive_lunch_when_course_ends_at_12h30() -> None:
+    cfg = AppConfig(constraints=ConstraintsConfig(commute_minutes=0))
+    course = CalendarEvent(
+        title="CHIMIE ORGANIQUE",
+        start=_dt(2026, 12, 4, 10, 30),
+        end=_dt(2026, 12, 4, 12, 30),
+        source=EventSource.ICS_TIMETABLE,
+        course_type=CourseType.TD,
+    )
+
+    blocks = build_constraint_blocks(
+        events=[course],
+        window_start=_dt(2026, 12, 4, 0, 0),
+        window_end=_dt(2026, 12, 5, 0, 0),
+        config=cfg,
+    )
+    lunches = [b for b in blocks if b.constraint_kind == ConstraintKind.LUNCH]
+    assert len(lunches) == 1
+    # Le cours finit à 12h30 : le déjeuner s'adapte proprement sur 12h30-13h30 (60 min, sans chevauchement)
+    assert lunches[0].start == _dt(2026, 12, 4, 12, 30)
+    assert lunches[0].end == _dt(2026, 12, 4, 13, 30)
+
+
+def test_adaptive_lunch_shifts_after_course_ending_at_13h00() -> None:
+    cfg = AppConfig(constraints=ConstraintsConfig(commute_minutes=0, lunch_min_duration_min=45))
+    courses = [
+        CalendarEvent(
+            title="TP PHYSIQUE",
+            start=_dt(2026, 12, 4, 11, 0),
+            end=_dt(2026, 12, 4, 13, 0),
+            source=EventSource.ICS_TIMETABLE,
+            course_type=CourseType.TP,
+        ),
+        CalendarEvent(
+            title="TD MATHS",
+            start=_dt(2026, 12, 4, 14, 0),
+            end=_dt(2026, 12, 4, 16, 0),
+            source=EventSource.ICS_TIMETABLE,
+            course_type=CourseType.TD,
+        ),
+    ]
+
+    blocks = build_constraint_blocks(
+        events=courses,
+        window_start=_dt(2026, 12, 4, 0, 0),
+        window_end=_dt(2026, 12, 5, 0, 0),
+        config=cfg,
+    )
+    lunches = [b for b in blocks if b.constraint_kind == ConstraintKind.LUNCH]
+    assert len(lunches) == 1
+    # 13:00-13:30 ne faisait que 30 min (< 45 min) -> décalé en 13:00-13:45 pour garantir 45 min
+    assert lunches[0].start == _dt(2026, 12, 4, 13, 0)
+    assert lunches[0].end == _dt(2026, 12, 4, 13, 45)
+
+
+# ---------------------------------------------------------------------------
+# 5. Calcul mathématique des `FreeSlot` (arrondi 15 min + filtrage micro-trous)
+# ---------------------------------------------------------------------------
+
+
+def test_compute_free_slots_rounds_start_and_ignores_micro_gaps() -> None:
+    events = [
+        CalendarEvent(
+            title="Cours 1",
+            start=_dt(2026, 12, 4, 9, 15),
+            end=_dt(2026, 12, 4, 10, 30),
+            source=EventSource.ICS_TIMETABLE,
+        ),
+        # Micro-trou de 10 min (10:30 -> 10:40) à ignorer (< 15 min)
+        CalendarEvent(
+            title="Cours 2",
+            start=_dt(2026, 12, 4, 10, 40),
+            end=_dt(2026, 12, 4, 12, 0),
+            source=EventSource.ICS_TIMETABLE,
+        ),
+    ]
+    # Départ à 09:07 -> arrondi aux 15 min supérieures = 09:15 (donc pas de micro-trou avant Cours 1)
+    slots = compute_free_slots(
+        events=events,
+        constraint_blocks=[],
+        window_start=_dt(2026, 12, 4, 9, 7),
+        window_end=_dt(2026, 12, 4, 14, 0),
+        tz=PARIS,
+        min_slot_minutes=15,
+        round_start=True,
+    )
+    assert len(slots) == 1
+    assert slots[0].slot_id == "S1"
+    assert slots[0].start == _dt(2026, 12, 4, 12, 0)
+    assert slots[0].end == _dt(2026, 12, 4, 14, 0)
+    assert slots[0].duration_minutes == 120
+
+
+# ---------------------------------------------------------------------------
+# 6. Guardrails déterministes anti-chevauchement & Orchestration Gemini
+# ---------------------------------------------------------------------------
+
+
+def test_guardrail_auto_realigns_shifted_and_overlapping_ai_proposals() -> None:
+    free_slots = [
+        FreeSlot(
+            slot_id="S1",
+            start=_dt(2026, 12, 4, 14, 0),
+            end=_dt(2026, 12, 4, 18, 0),
+            day_label="Vendredi 4 décembre",
+        ),
+    ]
+    raw_proposal = ScheduleProposal(
+        proposed_events=[
+            # Légèrement décalé avant le début de S1 (13:45-15:45 alors que S1 commence à 14:00)
+            ProposedEvent(
+                title="Ficher la chimie",
+                start_iso="2026-12-04T13:45:00+01:00",
+                end_iso="2026-12-04T15:45:00+01:00",
+                slot_id="S1",
+                original_task="Ficher la chimie 2h",
+                rationale="Après-midi libre.",
+            ),
+            # Chevauche la 1re proposition (15:00-16:30 chevauche 14:00-16:00)
+            ProposedEvent(
+                title="Exercices d'algèbre",
+                start_iso="2026-12-04T15:00:00+01:00",
+                end_iso="2026-12-04T16:30:00+01:00",
+                slot_id="S1",
+                original_task="Exercices d'algèbre 1h30",
+                rationale="Enchaînement l'après-midi.",
+            ),
+            # Tâche trop longue (3h) pour le temps restant -> bascule en UnscheduledTask
+            ProposedEvent(
+                title="Grand projet 3h",
+                start_iso="2026-12-04T16:00:00+01:00",
+                end_iso="2026-12-04T19:00:00+01:00",
+                slot_id="S1",
+                original_task="Avancer le grand projet 3h",
+                rationale="Fin de journée.",
+            ),
+        ],
+        assistant_summary="Voici une proposition de planning.",
+    )
+
+    validated, unscheduled, notes = validate_and_repair_proposal(
+        raw_proposal,
+        free_slots,
+        tz=PARIS,
+        break_minutes=15,
+    )
+
+    # 1. Les 2 premières tâches sont recalées proprement dans S1 sans AUCUN chevauchement
+    assert len(validated) == 2
+    ev1, ev2 = validated[0], validated[1]
+    assert ev1.title == "Ficher la chimie"
+    assert ev1.start == _dt(2026, 12, 4, 14, 0)
+    assert ev1.end == _dt(2026, 12, 4, 16, 0)
+    assert ev1.warning is not None
+
+    assert ev2.title == "Exercices d'algèbre"
+    assert ev2.start == _dt(2026, 12, 4, 16, 15)  # recalé après ev1 + pause 15 min !
+    assert ev2.end == _dt(2026, 12, 4, 17, 45)
+    assert ev2.warning is not None
+    assert ev1.end <= ev2.start
+
+    # 2. La 3e tâche (impossible à caser dans S1) est basculée proprement en UnscheduledTask
+    assert len(unscheduled) == 1
+    assert unscheduled[0].task == "Avancer le grand projet 3h"
+    assert "conflit" in unscheduled[0].reason.lower()
+    assert len(notes) == 3
+
+
+def test_guardrail_rejects_invalid_iso_and_absurd_duration() -> None:
+    free_slots = [
+        FreeSlot(
+            slot_id="S1",
+            start=_dt(2026, 12, 4, 14, 0),
+            end=_dt(2026, 12, 4, 18, 0),
+        )
+    ]
+    raw_proposal = ScheduleProposal(
+        proposed_events=[
+            ProposedEvent(
+                title="ISO cassé",
+                start_iso="not-a-date",
+                end_iso="2026-12-04T15:00:00+01:00",
+                slot_id="S1",
+                original_task="Tâche 1",
+                rationale="Test",
+            ),
+            ProposedEvent(
+                title="Micro tâche 5 min",
+                start_iso="2026-12-04T14:00:00+01:00",
+                end_iso="2026-12-04T14:05:00+01:00",
+                slot_id="S1",
+                original_task="Tâche 2",
+                rationale="Test",
+            ),
+        ]
+    )
+
+    validated, unscheduled, _ = validate_and_repair_proposal(raw_proposal, free_slots, tz=PARIS)
+    assert validated == []
+    assert len(unscheduled) == 2
+
+
+def test_generate_schedule_proposal_end_to_end_passes_party_notes_to_gemini() -> None:
+    cfg = AppConfig()
+    events = [
+        CalendarEvent(
+            title="Soirée Tonus",
+            start=_dt(2026, 12, 4, 22, 0),
+            end=_dt(2026, 12, 5, 2, 0),
+            source=EventSource.GOOGLE_PERSONAL,
+        ),
+        CalendarEvent(
+            title="SYNTHESE LOGIQUE",
+            start=_dt(2026, 12, 4, 10, 0),
+            end=_dt(2026, 12, 4, 12, 0),
+            source=EventSource.ICS_TIMETABLE,
+            campus="Claudin Le Jeune 2",
+            course_type=CourseType.CM,
+        ),
+    ]
+
+    fake_payload = {
+        "proposed_events": [
+            {
+                "title": "Ficher la chimie",
+                "description": "Chapitres 1 et 2",
+                "start_iso": "2026-12-05T14:00:00+01:00",
+                "end_iso": "2026-12-05T16:00:00+01:00",
+                "slot_id": "S2",
+                "original_task": "Ficher la chimie 2h ce week-end",
+                "rationale": "Placé samedi après-midi pour te laisser récupérer de ta soirée.",
+                "category": "revisions",
+            }
+        ],
+        "unscheduled_tasks": [],
+        "assistant_summary": "Tes fiches de chimie sont placées samedi après-midi après ta matinée de repos.",
+    }
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(fake_payload, ensure_ascii=False)
+    )
+    gemini_service = GeminiSchedulerService(api_key="AIza-test", client=fake_client)
+
+    result = generate_schedule_proposal(
+        tasks=["Ficher la chimie 2h ce week-end"],
+        events=events,
+        config=cfg,
+        gemini_service=gemini_service,
+        now=_dt(2026, 12, 4, 13, 5),
+        horizon_days=2,
+    )
+
+    # Heure actuelle arrondie à 13:15
+    assert result.window_start == _dt(2026, 12, 4, 13, 15)
+    assert len(result.party_context_notes) == 1
+    assert len(result.proposed_events) == 1
+    assert result.proposed_events[0].start == _dt(2026, 12, 5, 14, 0)
+    assert result.proposed_events[0].warning is None
+
+    # Vérifier que la note lendemain de soirée a bien été transmise dans le prompt Gemini
+    sent_prompt = fake_client.interactions.create.call_args.kwargs["input"]
+    assert "Lendemain de soirée" in sent_prompt
+    assert "tâches intellectuelles lourdes" in sent_prompt.lower()
+
+
+def test_smart_scheduler_facade_collects_and_merges(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        ics_url="https://vtmob.uphf.fr/esup-vtclient-up4/test.ics",
+        google_timetable_calendar_ids=["edt@group.calendar.google.com"],
+    )
+
+    fake_ics = MagicMock()
+    fake_ics.cache_path = tmp_path / "timetable.ics"
+    fake_ics.fetch_events.return_value = ICSFetchResult(
+        events=[
+            CalendarEvent(
+                id="ics-1",
+                title="CHIMIE",
+                start=_dt(2026, 12, 4, 9, 0),
+                end=_dt(2026, 12, 4, 11, 0),
+                source=EventSource.ICS_TIMETABLE,
+                campus="Claudin Le Jeune 1",
+                course_type=CourseType.TD,
+            )
+        ]
+    )
+
+    fake_google = MagicMock()
+    fake_google.is_authenticated.return_value = True
+    fake_google.fetch_events.return_value = [
+        # Doublon du cours .ics présent dans le sous-calendrier Google EDT
+        CalendarEvent(
+            id="gcal-edt-dup",
+            title="TD : Chimie",
+            start=_dt(2026, 12, 4, 9, 0),
+            end=_dt(2026, 12, 4, 11, 0),
+            source=EventSource.GOOGLE_TIMETABLE,
+        ),
+        CalendarEvent(
+            id="gcal-perso",
+            title="Dîner famille",
+            start=_dt(2026, 12, 4, 19, 30),
+            end=_dt(2026, 12, 4, 21, 30),
+            source=EventSource.GOOGLE_PERSONAL,
+        ),
+    ]
+
+    scheduler = SmartScheduler(cfg, ics_service=fake_ics, google_service=fake_google)
+    merged, warnings = scheduler.collect_week_events(now=_dt(2026, 12, 4, 8, 0))
+
+    assert warnings == []
+    assert len(merged) == 2
+    assert merged[0].id == "ics-1"
+    assert merged[1].id == "gcal-perso"

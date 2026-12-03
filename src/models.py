@@ -383,7 +383,23 @@ class ConstraintsConfig(BaseModel):
     dinner_start: str = "19:30"
     dinner_end: str = "20:30"
     commute_minutes: Annotated[int, Field(ge=0, le=180)] = 30
+    campus_commute_minutes: dict[str, int] = Field(default_factory=dict)
     party_buffer: PartyBufferConfig = Field(default_factory=PartyBufferConfig)
+
+    @field_validator("campus_commute_minutes")
+    @classmethod
+    def _validate_campus_commutes(cls, values: dict[str, int]) -> dict[str, int]:
+        cleaned: dict[str, int] = {}
+        for campus, minutes in values.items():
+            key = campus.strip()
+            if not key:
+                continue
+            if not (0 <= int(minutes) <= 180):
+                raise ValueError(
+                    f"Durée de trajet invalide pour '{key}' : attendu entre 0 et 180 minutes."
+                )
+            cleaned[key] = int(minutes)
+        return cleaned
 
     @field_validator(
         "sleep_start",
@@ -410,7 +426,7 @@ class SchedulingConfig(BaseModel):
     """Paramètres généraux du moteur de planification."""
 
     horizon_days: Annotated[int, Field(ge=1, le=14)] = 7
-    min_free_slot_minutes: Annotated[int, Field(ge=15, le=180)] = 30
+    min_free_slot_minutes: Annotated[int, Field(ge=15, le=180)] = 15
     default_break_between_tasks_minutes: Annotated[int, Field(ge=0, le=60)] = 15
 
 

@@ -124,6 +124,7 @@ class GeminiSchedulerService:
         free_slots: Sequence[FreeSlot],
         existing_events: Sequence[CalendarEvent] = (),
         break_minutes: int = 15,
+        extra_context_notes: Sequence[str] = (),
     ) -> str:
         """Construit un prompt structuré clair contenant contexte, créneaux libres et tâches."""
         tz_label = str(now.tzinfo) if now.tzinfo else "Europe/Paris"
@@ -145,6 +146,13 @@ class GeminiSchedulerService:
                     f"({slot.duration_minutes} min) | "
                     f"start_iso={slot.start.isoformat()} | end_iso={slot.end.isoformat()}"
                 )
+
+        if extra_context_notes:
+            lines.extend(["", "=== INDICATIONS IMPORTANTES DE RYTHME & BIEN-ÊTRE ==="])
+            for note in extra_context_notes:
+                cleaned_note = note.strip()
+                if cleaned_note:
+                    lines.append(f"- {cleaned_note}")
 
         if existing_events:
             lines.extend(["", "=== CONTEXTE DU PLANNING EXISTANT (cours & événements déjà pris) ==="])
@@ -183,6 +191,7 @@ class GeminiSchedulerService:
         existing_events: Sequence[CalendarEvent] = (),
         break_minutes: int = 15,
         temperature: float = 0.1,
+        extra_context_notes: Sequence[str] = (),
     ) -> ScheduleProposal:
         """Interroge Gemini en sortie JSON structurée pour placer les tâches dans `free_slots`."""
         cleaned_tasks = [
@@ -217,6 +226,7 @@ class GeminiSchedulerService:
             free_slots=free_slots,
             existing_events=existing_events,
             break_minutes=break_minutes,
+            extra_context_notes=extra_context_notes,
         )
 
         try:
