@@ -169,20 +169,34 @@ def load_bundled_env(env_path: Path | None = None) -> dict[str, str]:
     return parse_env_file(target)
 
 
+def _load_embedded_gemini_api_key() -> str:
+    """Lit la clé API Gemini injectée au build dans `src/_embedded_secrets.py` (si présent)."""
+    try:
+        from src import _embedded_secrets  # type: ignore[import-not-found]
+    except ImportError:
+        return ""
+    raw = getattr(_embedded_secrets, "DEFAULT_GEMINI_API_KEY", "")
+    return str(raw).strip() if raw else ""
+
+
 def get_default_gemini_api_key(env_path: Path | None = None) -> str:
-    """Récupère la clé API Gemini par défaut (environnement ou `.env` embarqué).
+    """Récupère la clé API Gemini par défaut (environnement, `.env` ou secret embarqué au build).
 
     Ordre de priorité :
     1. Variable d'environnement `DEFAULT_GEMINI_API_KEY`
     2. `DEFAULT_GEMINI_API_KEY` dans le fichier `.env` (racine projet ou `sys._MEIPASS`)
-    3. Variable d'environnement `GEMINI_API_KEY`
-    4. `GEMINI_API_KEY` dans le fichier `.env`
+    3. `DEFAULT_GEMINI_API_KEY` dans `src/_embedded_secrets.py` (généré par `build.py`
+       pour les binaires PyInstaller ; ignoré si `env_path` explicite est fourni)
+    4. Variable d'environnement `GEMINI_API_KEY`
+    5. `GEMINI_API_KEY` dans le fichier `.env`
     """
     bundled_env = load_bundled_env(env_path=env_path)
+    embedded_key = "" if env_path is not None else _load_embedded_gemini_api_key()
 
     candidates = (
         os.environ.get(DEFAULT_GEMINI_ENV_VAR, ""),
         bundled_env.get(DEFAULT_GEMINI_ENV_VAR, ""),
+        embedded_key,
         os.environ.get(FALLBACK_GEMINI_ENV_VAR, ""),
         bundled_env.get(FALLBACK_GEMINI_ENV_VAR, ""),
     )

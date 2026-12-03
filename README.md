@@ -57,16 +57,12 @@ smart-planner/
 
 ## Compilation en exécutable Windows (`.exe`)
 
-Une fois l'application complète, avec `credentials.json` (et optionnellement un fichier `.env` contenant `DEFAULT_GEMINI_API_KEY=...`) présents à la racine :
+Avec `credentials.json` et `.env` (`DEFAULT_GEMINI_API_KEY=...`) présents à la racine du projet :
 
 ```powershell
-pyinstaller --onefile --windowed --name "SmartPlanner" `
-  --collect-all customtkinter `
-  --collect-data tzdata `
-  --add-data "assets;assets" `
-  --add-data "credentials.json;." `
-  --add-data ".env;." `
-  src/main.py
+.\venv\Scripts\python.exe build.py
 ```
+
+Le script injecte temporairement la clé API par défaut dans `src/_embedded_secrets.py` (ignoré par Git et supprimé en fin de compilation), embarque `assets/` et `credentials.json` via `SmartPlanner.spec`, et produit l'exécutable autonome `dist\SmartPlanner.exe` (`--onefile --windowed`).
 
 Les réglages et le jeton OAuth de l'utilisatrice sont conservés dans `%LOCALAPPDATA%\SmartPlanner\` (`config.json`, `token.json`).
