@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartPlanner — Assistant Planning UPHF</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ==================== SIDEBAR ==================== -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="spGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#7C6AF2"/>
+                <stop offset="1" stop-color="#5643CC"/>
+              </linearGradient>
+            </defs>
+            <rect width="36" height="36" rx="10" fill="url(#spGrad)"/>
+            <rect x="7" y="9" width="22" height="19" rx="4" fill="#0F1117" fill-opacity="0.88" stroke="#F0F3F8" stroke-width="1.6"/>
+            <path d="M7 13.5H29" stroke="#F0F3F8" stroke-width="1.5"/>
+            <rect x="10.5" y="16.5" width="9" height="2.4" rx="1.2" fill="#3B82F6"/>
+            <rect x="10.5" y="21" width="7" height="2.4" rx="1.2" fill="#A855F7"/>
+            <path d="M24.5 16L25.6 19L28.5 20.1L25.6 21.2L24.5 24.2L23.4 21.2L20.5 20.1L23.4 19L24.5 16Z" fill="#10B981"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">SmartPlanner</span>
+          <span class="brand-sub">Assistant planning UPHF</span>
+        </div>
+      </div>
+
+      <div class="nav-label">NAVIGATION</div>
+      <nav class="nav-list" aria-label="Navigation principale">
+        <button class="nav-item active" data-view="tasks" id="nav-tasks" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3z"/>
+            <path d="M19 3l.8 2.2L22 6l-2.2.8L19 9l-.8-2.2L16 6l2.2-.8L19 3z"/>
+          </svg>
+          <span>Tâches &amp; IA</span>
+        </button>
+
+        <button class="nav-item" data-view="planning" id="nav-planning" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="3"/>
+            <path d="M16 2v4M8 2v4M3 10h18"/>
+            <path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/>
+          </svg>
+          <span>Planning 7 jours</span>
+        </button>
+
+        <button class="nav-item" data-view="settings" id="nav-settings" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="6" x2="20" y2="6"/>
+            <circle cx="9" cy="6" r="2.2" fill="currentColor"/>
+            <line x1="4" y1="12" x2="20" y2="12"/>
+            <circle cx="15" cy="12" r="2.2" fill="currentColor"/>
+            <line x1="4" y1="18" x2="20" y2="18"/>
+            <circle cx="11" cy="18" r="2.2" fill="currentColor"/>
+          </svg>
+          <span>Réglages</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <button class="btn btn-secondary btn-full" id="btn-refresh-agenda" type="button">
+        <svg class="icon spin-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+          <polyline points="21 3 21 9 15 9"/>
+        </svg>
+        <span id="refresh-btn-label">Actualiser l'agenda</span>
+      </button>
+
+      <div class="status-card" id="sidebar-status-card" role="button" tabindex="0" title="Ouvrir les réglages">
+        <div class="status-row">
+          <span class="status-dot warn" id="sidebar-google-dot"></span>
+          <span class="status-title" id="sidebar-google-status">Google non connecté</span>
+        </div>
+        <div class="status-email" id="sidebar-google-email">Connecter dans Réglages</div>
+        <div class="status-divider"></div>
+        <div class="status-courses" id="sidebar-courses-count">Chargement de l'agenda…</div>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN CONTENT ==================== -->
+    <main class="main-content">
+      <!-- ========== VIEW 1 : TÂCHES & IA ========== -->
+      <section class="view active" id="view-tasks">
+        <header class="page-header">
+          <div>
+            <h1>Tâches &amp; Planification IA</h1>
+            <p class="page-subtitle">Décris ce que tu dois faire en français naturel — SmartPlanner trouve tes meilleurs créneaux libres.</p>
+          </div>
+          <span class="pill pill-accent" id="tasks-free-slots-badge">Analyse en cours…</span>
+        </header>
+
+        <div class="card composer-card">
+          <div class="composer-row">
+            <input
+              type="text"
+              id="task-input"
+              class="input input-lg"
+              placeholder="Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain"
+              autocomplete="off"
+            />
+            <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
+          </div>
+
+          <div class="composer-footer">
+            <div class="examples-bar">
+              <span class="examples-label">Exemples :</span>
+              <button class="chip" type="button" data-example="Finir le compte-rendu de TP 1h30 avant jeudi">+ Finir le compte-rendu de TP 1h30 avant jeudi</button>
+              <button class="chip" type="button" data-example="Faire les courses 1h demain en fin d'aprèm">+ Faire les courses 1h demain en fin d'aprèm</button>
+              <button class="chip" type="button" data-example="Préparer ma présentation 2h avant vendredi">+ Préparer ma présentation 2h avant vendredi</button>
+            </div>
+            <button class="btn btn-primary" id="btn-generate-ai" type="button">
+              <span class="btn-spinner hidden" id="generate-spinner"></span>
+              <span id="generate-btn-label">Générer mon planning avec l'IA</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <!-- Colonne gauche : Tâches + Alertes -->
+          <div class="card split-panel">
+            <div class="panel-header">
+              <h2 id="tasks-list-title">Tâches à planifier (0)</h2>
+              <button class="btn-link" id="btn-clear-tasks" type="button">Tout vider</button>
+            </div>
+            <div class="panel-scroll" id="tasks-list-container"></div>
+          </div>
+
+          <!-- Colonne droite : Propositions IA -->
+          <div class="card split-panel">
+            <div class="panel-header">
+              <h2>Prévisualisation des créneaux IA</h2>
+              <button class="btn-link" id="btn-toggle-all-proposals" type="button">Tout cocher</button>
+            </div>
+            <div class="ai-summary-banner hidden" id="ai-summary-banner"></div>
+            <div class="panel-scroll" id="proposals-list-container"></div>
+          </div>
+        </div>
+
+        <footer class="tasks-footer">
+          <span class="footer-hint" id="tasks-footer-hint">Aucun événement n'est ajouté à Google Calendar avant ta validation.</span>
+          <button class="btn btn-cta-muted" id="btn-confirm-proposals" type="button" disabled>
+            <span class="btn-spinner hidden" id="confirm-spinner"></span>
+            <span id="confirm-btn-label">Valider et ajouter à mon Google Agenda</span>
+          </button>
+        </footer>
+      </section>
+
+      <!-- ========== VIEW 2 : PLANNING 7 JOURS ========== -->
+      <section class="view" id="view-planning">
+        <header class="page-header">
+          <div>
+            <h1>Planning 7 jours</h1>
+            <p class="page-subtitle" id="planning-range-label">Synchronisation en cours…</p>
+          </div>
+          <label class="toggle-control">
+            <input type="checkbox" id="toggle-extra-constraints" />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span class="toggle-label">Afficher sommeil &amp; repas</span>
+          </label>
+        </header>
+
+        <div class="legend-bar">
+          <span class="pill pill-course">Cours UPHF</span>
+          <span class="pill pill-personal">Perso Google</span>
+          <span class="pill pill-commute">Trajets</span>
+          <span class="pill pill-ai">Propositions IA</span>
+          <span class="pill pill-party">Lendemain de soirée</span>
+          <span class="pill pill-holiday">Pause pédagogique</span>
+        </div>
+
+        <div class="offline-banner hidden" id="planning-offline-banner">
+          <span>Google Calendar n'est pas encore connecté — tes cours importés (.ics) s'affichent déjà dans la grille.</span>
+          <button class="btn btn-primary btn-sm" id="btn-planning-open-settings" type="button">Configurer</button>
+        </div>
+
+        <div class="week-grid-scroll">
+          <div class="week-grid" id="week-grid"></div>
+        </div>
+      </section>
+
+      <!-- ========== VIEW 3 : RÉGLAGES ========== -->
+      <section class="view view-settings" id="view-settings">
+        <header class="page-header">
+          <div>
+            <h1>Réglages &amp; Préférences</h1>
+            <p class="page-subtitle">Configure ton compte Google, ton emploi du temps UPHF et ton rythme de vie.</p>
+          </div>
+        </header>
+
+        <div class="settings-scroll">
+          <!-- Carte 1 : Google Calendar -->
+          <div class="card settings-card">
+            <div class="card-head-row">
+              <div>
+                <h2>Compte Google Calendar</h2>
+                <p class="card-desc">Connecte ton compte Google pour lire ton agenda et y ajouter tes créneaux validés.</p>
+              </div>
+              <span class="pill pill-commute" id="settings-google-badge">Non connecté</span>
+            </div>
+
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
+              <button class="btn btn-danger hidden" id="btn-disconnect-google" type="button">Déconnecter</button>
+              <button class="btn btn-secondary" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
+            </div>
+
+            <div class="field-block">
+              <label class="field-label">Sous-calendriers Google contenant ton emploi du temps UPHF (synchro Android)</label>
+              <div class="subcalendars-box" id="settings-subcalendars"></div>
+            </div>
+          </div>
+
+          <!-- Carte 2 : EDT UPHF (.ics) -->
+          <div class="card settings-card">
+            <h2>Emploi du temps UPHF (.ics)</h2>
+            <p class="card-desc">Colle un lien .ics ou importe directement le fichier téléchargé depuis le portail ESUP-VTClient.</p>
+
+            <div class="field-block">
+              <label class="field-label" for="input-ics-url">URL du flux iCalendar (.ics)</label>
+              <input type="text" id="input-ics-url" class="input" placeholder="https://vtmob.uphf.fr/esup-vtclient-up4/..." />
+            </div>
+
+            <div class="btn-group">
+              <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
+              <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
+            </div>
+            <p class="hint-text" id="settings-ics-cache-status"></p>
+          </div>
+
+          <!-- Carte 3 : Règles de vie & Contraintes -->
+          <div class="card settings-card">
+            <h2>Règles de vie &amp; Contraintes</h2>
+            <p class="card-desc">SmartPlanner bloque automatiquement ton sommeil, tes repas adaptatifs, tes trajets campus et tes lendemains de soirée.</p>
+
+            <div class="form-grid-4">
+              <div class="field">
+                <label for="sel-sleep-start">Sommeil — Coucher</label>
+                <select id="sel-sleep-start" class="input"></select>
+              </div>
+              <div class="field">
+                <label for="sel-sleep-end">Sommeil — Réveil</label>
+                <select id="sel-sleep-end" class="input"></select>
+              </div>
+              <div class="field">
+                <label for="sel-lunch-start">Déjeuner — Début</label>
+                <select id="sel-lunch-start" class="input"></select>
+              </div>
+              <div class="field">
+                <label for="sel-lunch-end">Déjeuner — Fin</label>
+                <select id="sel-lunch-end" class="input"></select>
+              </div>
+
+              <div class="field">
+                <label for="sel-dinner-start">Dîner — Début</label>
+                <select id="sel-dinner-start" class="input"></select>
+              </div>
+              <div class="field">
+                <label for="sel-dinner-end">Dîner — Fin</label>
+                <select id="sel-dinner-end" class="input"></select>
+              </div>
+              <div class="field">
+                <label for="input-commute-default">Trajet par défaut (min)</label>
+                <input type="number" id="input-commute-default" class="input" min="0" max="180" step="5" value="30" />
+              </div>
+              <div class="field">
+                <label for="sel-party-wake" class="label-party">Réveil lendemain de soirée</label>
+                <select id="sel-party-wake" class="input"></select>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <label class="field-label">Temps de trajet par campus UPHF (minutes — laisser vide pour la valeur par défaut)</label>
+              <div class="form-grid-3" id="campus-commutes-grid"></div>
+            </div>
+
+            <div class="party-settings-row">
+              <label class="toggle-control">
+                <input type="checkbox" id="toggle-party-enabled" checked />
+                <span class="toggle-track party"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label label-party">Tampon lendemain de soirée</span>
+              </label>
+              <input
+                type="text"
+                id="input-party-keywords"
+                class="input"
+                placeholder="soirée, bar, boîte, anniv, fête, gala, tonus"
+              />
+            </div>
+          </div>
+
+          <!-- Carte 4 : Assistant IA Gemini -->
+          <div class="card settings-card">
+            <div class="card-head-row">
+              <div>
+                <h2>Assistant IA Gemini</h2>
+                <p class="card-desc">Clé API Gemini pré-configurée automatiquement au lancement et modifiable à tout moment.</p>
+              </div>
+              <span class="pill pill-accent" id="settings-model-badge">gemini-4-hydrogen</span>
+            </div>
+
+            <div class="api-key-row">
+              <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
+              <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
+              <button class="btn btn-secondary" id="btn-restore-key" type="button">Restaurer la clé par défaut</button>
+            </div>
+          </div>
+        </div>
+
+        <footer class="settings-footer">
+          <span class="footer-hint" id="settings-save-hint">Sauvegarde dans %LOCALAPPDATA%\SmartPlanner\config.json</span>
+          <button class="btn btn-primary" id="btn-save-settings" type="button">
+            <span class="btn-spinner hidden" id="save-spinner"></span>
+            <span>Enregistrer les préférences</span>
+          </button>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast notification flottant -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -27,6 +27,7 @@ SPEC_FILE = ROOT_DIR / "SmartPlanner.spec"
 EMBEDDED_SECRETS_FILE = ROOT_DIR / "src" / "_embedded_secrets.py"
 CREDENTIALS_FILE = ROOT_DIR / "credentials.json"
 ICON_FILE = ROOT_DIR / "assets" / "icon.ico"
+WEB_INDEX_FILE = ROOT_DIR / "src" / "ui" / "web" / "index.html"
 DIST_EXE = ROOT_DIR / "dist" / "SmartPlanner.exe"
 
 
@@ -56,11 +57,14 @@ def build(*, strict: bool = False) -> Path:
         raise FileNotFoundError(f"Fichier spec introuvable : {SPEC_FILE}")
     if not ICON_FILE.is_file():
         raise FileNotFoundError(f"Icône introuvable : {ICON_FILE}")
+    if not WEB_INDEX_FILE.is_file():
+        raise FileNotFoundError(f"Interface web pywebview introuvable : {WEB_INDEX_FILE}")
 
     api_key = get_default_gemini_api_key()
     has_creds = CREDENTIALS_FILE.is_file()
 
     print(f"[build] Icône détectée            : {ICON_FILE.relative_to(ROOT_DIR)}")
+    print(f"[build] Interface web détectée    : {WEB_INDEX_FILE.relative_to(ROOT_DIR)}")
     print(f"[build] credentials.json détecté  : {'oui' if has_creds else 'non'}")
     print(f"[build] Clé Gemini par défaut     : {'oui' if api_key else 'non'}")
 

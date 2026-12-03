@@ -1,0 +1,622 @@
+"""Pont Python <-> JavaScript (`SmartPlannerBridge`) exposé via `pywebview`.
+
+Toutes les méthodes publiques :
+- sont exécutées dans des threads de travail par `pywebview` (zéro freeze WebView2),
+- renvoient systématiquement un dictionnaire JSON sérialisable :
+  `{"ok": True, "data": ...}` ou `{"ok": False, "error": "..."}`.
+
+Toutes les dépendances internes et attributs privés sont préfixés par `_` afin
+que `pywebview` n'expose jamais d'objets Python internes au contexte JavaScript.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import webbrowser
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Sequence
+
+import webview
+
+from src import __version__
+from src.config_manager import ConfigManager
+from src.core.scheduler import (
+    SchedulingResult,
+    SmartScheduler,
+    build_constraint_blocks,
+    compute_free_slots,
+    extract_party_context_notes,
+    format_french_day_label,
+    generate_schedule_proposal,
+)
+from src.models import (
+    AppConfig,
+    CalendarEvent,
+    ConstraintKind,
+    EventSource,
+    GoogleCalendarInfo,
+    TaskInput,
+    ValidatedProposedEvent,
+)
+from src.services.gemini_service import GeminiSchedulerService
+from src.services.google_calendar import GoogleCalendarService
+from src.services.ics_service import ICSService
+
+logger = logging.getLogger("smartplanner.bridge")
+
+UPHF_PORTAL_URL = "https://vtmob.uphf.fr/esup-vtclient-up4/stylesheets/desktop/welcome.xhtml"
+_SHORT_WEEKDAYS = ("Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim")
+
+
+def _ok(data: Any) -> dict[str, Any]:
+    return {"ok": True, "data": data}
+
+
+def _err(message: str) -> dict[str, Any]:
+    return {"ok": False, "error": message}
+
+
+def _format_duration_fr(minutes: int) -> str:
+    hours, rem = divmod(max(0, int(minutes)), 60)
+    if hours and rem:
+        return f"{hours}h{rem:02d}"
+    if hours:
+        return f"{hours}h"
+    return f"{rem} min"
+
+
+def _compact_title(title: str, prefix: str) -> str:
+    clean = title.strip()
+    if clean.isupper() and len(clean) > 4:
+        clean = clean.title()
+    return f"{prefix} • {clean}" if prefix else clean
+
+
+def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
+    """Retourne `(category, prefix, is_extra_constraint)`."""
+    if ev.source == EventSource.AI_PROPOSAL:
+        return "ai", "IA", False
+    if ev.is_holiday:
+        return "holiday", "Pause", False
+    if ev.is_course:
+        ctype = ev.course_type.value if ev.course_type else "Cours"
+        return "course", ctype, False
+    if ev.source == EventSource.GOOGLE_PERSONAL:
+        return "personal", "", False
+    if ev.source == EventSource.CONSTRAINT:
+        if ev.constraint_kind == ConstraintKind.COMMUTE:
+            return "commute", "", False
+        if ev.constraint_kind == ConstraintKind.PARTY_BUFFER:
+            return "party", "", False
+        if ev.constraint_kind in (ConstraintKind.LUNCH, ConstraintKind.DINNER):
+            return "meal", "", True
+        return "sleep", "", True
+    return "accent", "", False
+
+
+def _serialize_proposal(prop: ValidatedProposedEvent) -> dict[str, Any]:
+    return {
+        "id": prop.id,
+        "title": prop.title,
+        "description": prop.description,
+        "start_iso": prop.start.isoformat(),
+        "end_iso": prop.end.isoformat(),
+        "day_label": format_french_day_label(prop.start),
+        "time_range": f"{prop.start.strftime('%H:%M')} – {prop.end.strftime('%H:%M')}",
+        "duration_minutes": prop.duration_minutes,
+        "duration_label": _format_duration_fr(prop.duration_minutes),
+        "slot_id": prop.slot_id,
+        "original_task": prop.original_task,
+        "rationale": prop.rationale,
+        "category": prop.category,
+        "selected": prop.selected,
+        "warning": prop.warning,
+    }
+
+
+class SmartPlannerBridge:
+    """API Python exposée à l'interface WebView2 (`window.pywebview.api`)."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path | None = None,
+        config_manager: ConfigManager | None = None,
+        ics_service: ICSService | None = None,
+        google_service: GoogleCalendarService | None = None,
+        gemini_service: GeminiSchedulerService | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._window: Any | None = None
+        self._data_dir = data_dir
+        self._config_manager = config_manager or ConfigManager(data_dir=data_dir)
+        self._config: AppConfig = self._config_manager.load()
+
+        self._ics_service = ics_service or ICSService(
+            data_dir=data_dir,
+            timezone=self._config.timezone,
+            known_campuses=self._config.known_campuses,
+        )
+        self._google_service = google_service or GoogleCalendarService(
+            data_dir=data_dir,
+            timezone=self._config.timezone,
+            known_campuses=self._config.known_campuses,
+        )
+        self._custom_gemini_service = gemini_service
+
+        self._events: list[CalendarEvent] = []
+        self._constraints: list[CalendarEvent] = []
+        self._proposals: list[ValidatedProposedEvent] = []
+        self._google_connected: bool = False
+        self._google_email: str | None = None
+        self._google_calendars: list[GoogleCalendarInfo] = []
+        self._has_synced_once: bool = False
+
+    def _attach_window(self, window: Any) -> None:
+        """Associe la fenêtre `pywebview` pour les dialogues natifs (ex: `create_file_dialog`)."""
+        self._window = window
+
+    # ------------------------------------------------------------------
+    # Helpers internes (préfixés `_` pour ne pas être exposés à JS)
+    # ------------------------------------------------------------------
+
+    def _build_gemini_service(self) -> GeminiSchedulerService:
+        if self._custom_gemini_service is not None:
+            return self._custom_gemini_service
+        return GeminiSchedulerService(
+            api_key=self._config_manager.get_effective_gemini_api_key(self._config),
+            model=self._config.gemini_model,
+        )
+
+    def _build_scheduler(self) -> SmartScheduler:
+        return SmartScheduler(
+            config=self._config,
+            ics_service=self._ics_service,
+            google_service=self._google_service,
+            gemini_service=self._build_gemini_service(),
+        )
+
+    def _refresh_google_meta(self) -> None:
+        connected = self._google_service.is_authenticated()
+        email: str | None = None
+        calendars: list[GoogleCalendarInfo] = []
+        if connected:
+            try:
+                calendars = self._google_service.list_calendars()
+                email = next((c.id for c in calendars if c.primary), calendars[0].id if calendars else None)
+            except Exception as exc:
+                logger.warning("Impossible de charger la liste des calendriers Google : %s", exc)
+        self._google_connected = connected
+        self._google_email = email
+        self._google_calendars = calendars
+
+    def _build_agenda_payload(
+        self,
+        *,
+        now: datetime | None = None,
+        warnings: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        tz = self._config.get_zoneinfo()
+        current_now = (
+            now.astimezone(tz)
+            if (now is not None and now.tzinfo is not None)
+            else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
+        )
+        horizon_days = self._config.scheduling.horizon_days
+        day_start = current_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        horizon_end = day_start + timedelta(days=horizon_days)
+
+        constraints = build_constraint_blocks(
+            events=self._events,
+            window_start=day_start,
+            window_end=horizon_end,
+            config=self._config,
+        )
+        self._constraints = constraints
+
+        free_slots = compute_free_slots(
+            events=self._events,
+            constraint_blocks=constraints,
+            window_start=current_now,
+            window_end=current_now + timedelta(days=horizon_days),
+            tz=tz,
+            min_slot_minutes=self._config.scheduling.min_free_slot_minutes,
+            round_start=True,
+        )
+        party_notes = extract_party_context_notes(
+            events=self._events,
+            window_start=day_start,
+            window_end=horizon_end,
+            config=self._config,
+        )
+
+        # Rassembler événements + contraintes + aperçus IA
+        all_display: list[CalendarEvent] = list(self._events)
+        for prop in self._proposals:
+            all_display.append(prop.to_calendar_event())
+        all_display.extend(constraints)
+
+        today = current_now.date()
+        days_payload: list[dict[str, Any]] = []
+
+        for offset in range(7):
+            day = today + timedelta(days=offset)
+            day_dt = current_now + timedelta(days=offset)
+
+            day_events = [ev for ev in all_display if ev.start.astimezone(tz).date() == day]
+            day_events.sort(key=lambda e: (e.start, e.end, e.title))
+
+            party_blocks = [
+                ev
+                for ev in day_events
+                if ev.source == EventSource.CONSTRAINT
+                and ev.constraint_kind == ConstraintKind.PARTY_BUFFER
+            ]
+            holidays = [ev for ev in day_events if ev.is_holiday]
+
+            party_alert = None
+            if party_blocks:
+                pb = party_blocks[0]
+                party_alert = {
+                    "until": pb.end.astimezone(tz).strftime("%Hh%M"),
+                    "message": pb.description or f"Matinée protégée jusqu'à {pb.end.astimezone(tz).strftime('%H:%M')}.",
+                }
+
+            serialized_items: list[dict[str, Any]] = []
+            for ev in day_events:
+                if ev.is_holiday:
+                    continue
+                if ev.source == EventSource.CONSTRAINT and ev.constraint_kind == ConstraintKind.PARTY_BUFFER:
+                    continue
+
+                category, prefix, is_extra = _classify_event(ev)
+                ev_start = ev.start.astimezone(tz)
+                ev_end = ev.end.astimezone(tz)
+                time_label = "Journée" if ev.is_all_day else f"{ev_start.strftime('%H:%M')} - {ev_end.strftime('%H:%M')}"
+
+                subtitle = ""
+                if ev.location:
+                    subtitle = ev.location
+                elif ev.campus:
+                    subtitle = ev.campus
+                elif ev.source == EventSource.CONSTRAINT and ev.description:
+                    subtitle = ev.description
+                elif ev.source == EventSource.AI_PROPOSAL and ev.description:
+                    subtitle = ev.description
+
+                serialized_items.append(
+                    {
+                        "id": ev.id,
+                        "title": ev.title,
+                        "display_title": _compact_title(ev.title, prefix),
+                        "category": category,
+                        "badge": prefix,
+                        "time_label": time_label,
+                        "start_iso": ev_start.isoformat(),
+                        "end_iso": ev_end.isoformat(),
+                        "duration_minutes": ev.duration_minutes,
+                        "location": ev.location or "",
+                        "campus": ev.campus or "",
+                        "subtitle": subtitle,
+                        "is_extra_constraint": is_extra,
+                    }
+                )
+
+            days_payload.append(
+                {
+                    "date_iso": day.isoformat(),
+                    "short_label": f"{_SHORT_WEEKDAYS[day_dt.weekday()]} {day_dt.day:02d}",
+                    "full_label": format_french_day_label(day_dt),
+                    "is_today": offset == 0,
+                    "is_holiday": bool(holidays),
+                    "holiday_title": holidays[0].title if holidays else None,
+                    "party_alert": party_alert,
+                    "items": serialized_items,
+                }
+            )
+
+        course_count = sum(1 for e in self._events if e.is_course and e.end > current_now)
+        personal_count = sum(1 for e in self._events if e.is_personal_google and e.end > current_now)
+        end_dt = current_now + timedelta(days=6)
+
+        return {
+            "now_iso": current_now.isoformat(),
+            "range_label": f"{format_french_day_label(current_now)} → {format_french_day_label(end_dt)}",
+            "google_connected": self._google_connected,
+            "google_email": self._google_email,
+            "calendars": [c.model_dump(mode="json") for c in self._google_calendars],
+            "course_count": course_count,
+            "personal_count": personal_count,
+            "free_slot_count": len(free_slots),
+            "ics_cache_active": self._ics_service.cache_path.is_file(),
+            "party_context_notes": party_notes,
+            "warnings": list(warnings),
+            "days": days_payload,
+        }
+
+    def _sync_events_internal(self, *, now: datetime | None = None) -> dict[str, Any]:
+        self._refresh_google_meta()
+        scheduler = self._build_scheduler()
+        events, warnings = scheduler.collect_week_events(now=now)
+        self._events = events
+        self._has_synced_once = True
+        return self._build_agenda_payload(now=now, warnings=warnings)
+
+    # ------------------------------------------------------------------
+    # API publique exposée à JavaScript (`window.pywebview.api.*`)
+    # ------------------------------------------------------------------
+
+    def get_initial_state(self) -> dict[str, Any]:
+        """Retourne AppConfig, état Google Calendar, nombre de cours et sous-calendriers."""
+        try:
+            with self._lock:
+                self._config = self._config_manager.load()
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "version": __version__,
+                        "config": self._config.model_dump(mode="json"),
+                        "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
+                        "google_connected": self._google_connected,
+                        "google_email": self._google_email,
+                        "calendars": [c.model_dump(mode="json") for c in self._google_calendars],
+                        "course_count": agenda["course_count"],
+                        "personal_count": agenda["personal_count"],
+                        "free_slot_count": agenda["free_slot_count"],
+                        "ics_cache_active": agenda["ics_cache_active"],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de get_initial_state")
+            return _err(f"Impossible de charger l'état initial : {exc}")
+
+    def refresh_agenda(self) -> dict[str, Any]:
+        """Recharge le `.ics` (URL/cache) + Google Calendar et retourne le planning 7 jours."""
+        try:
+            with self._lock:
+                agenda = self._sync_events_internal()
+                return _ok(agenda)
+        except Exception as exc:
+            logger.exception("Erreur lors de refresh_agenda")
+            return _err(f"Erreur lors de l'actualisation de l'agenda : {exc}")
+
+    def generate_proposal(self, tasks_list: list[Any]) -> dict[str, Any]:
+        """Appelle le moteur hybride + Gemini et renvoie propositions, alertes et notes."""
+        try:
+            if not isinstance(tasks_list, list):
+                return _err("La liste des tâches est invalide.")
+
+            cleaned_tasks: list[TaskInput] = []
+            for item in tasks_list:
+                raw = item.get("raw_text", "") if isinstance(item, dict) else str(item)
+                raw = raw.strip()
+                if raw:
+                    cleaned_tasks.append(TaskInput(raw_text=raw))
+
+            if not cleaned_tasks:
+                return _err("Ajoute au moins une tâche avant de lancer la planification IA.")
+
+            with self._lock:
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                gemini = self._build_gemini_service()
+                result: SchedulingResult = generate_schedule_proposal(
+                    tasks=cleaned_tasks,
+                    events=self._events,
+                    config=self._config,
+                    gemini_service=gemini,
+                )
+                self._proposals = list(result.proposed_events)
+                agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "proposed_events": [_serialize_proposal(p) for p in result.proposed_events],
+                        "unscheduled_tasks": [u.model_dump(mode="json") for u in result.unscheduled_tasks],
+                        "assistant_summary": result.assistant_summary,
+                        "party_context_notes": list(result.party_context_notes),
+                        "guardrail_notes": list(result.guardrail_notes),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de generate_proposal")
+            return _err(str(exc))
+
+    def confirm_proposals(self, selected_ids: list[str]) -> dict[str, Any]:
+        """Pousse uniquement les propositions cochées sur Google Calendar puis rafraîchit."""
+        try:
+            if not isinstance(selected_ids, list) or not selected_ids:
+                return _err("Aucun créneau sélectionné à ajouter.")
+
+            id_set = {str(pid) for pid in selected_ids}
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+
+                to_push = [
+                    p.model_copy(update={"selected": True})
+                    for p in self._proposals
+                    if p.id in id_set
+                ]
+                if not to_push:
+                    return _err("Les créneaux sélectionnés ne sont plus disponibles. Relance une génération.")
+
+                created = self._google_service.create_events_batch(
+                    to_push,
+                    calendar_id=self._config.google_target_calendar_id,
+                    only_selected=True,
+                )
+                pushed_ids = {p.id for p in to_push}
+                self._proposals = [p for p in self._proposals if p.id not in pushed_ids]
+                agenda = self._sync_events_internal()
+
+                return _ok(
+                    {
+                        "pushed_count": len(created),
+                        "remaining_proposals": [_serialize_proposal(p) for p in self._proposals],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de confirm_proposals")
+            return _err(f"Erreur lors de l'ajout à Google Calendar : {exc}")
+
+    def connect_google(self) -> dict[str, Any]:
+        """Lance le flux OAuth 2.0 Desktop App et retourne l'état + planning actualisés."""
+        try:
+            self._google_service.authenticate(open_browser=True)
+            with self._lock:
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "google_connected": self._google_connected,
+                        "google_email": self._google_email,
+                        "calendars": [c.model_dump(mode="json") for c in self._google_calendars],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de connect_google")
+            return _err(str(exc))
+
+    def disconnect_google(self) -> dict[str, Any]:
+        """Supprime `token.json` et renvoie le nouvel état."""
+        try:
+            with self._lock:
+                self._google_service.disconnect()
+                self._google_connected = False
+                self._google_email = None
+                self._google_calendars = []
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "google_connected": False,
+                        "google_email": None,
+                        "calendars": [],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de disconnect_google")
+            return _err(f"Erreur lors de la déconnexion Google : {exc}")
+
+    def import_local_ics(self) -> dict[str, Any]:
+        """Ouvre la boîte de dialogue native Windows `.ics`, importe dans le cache et rafraîchit."""
+        try:
+            if self._window is None:
+                return _err("Fenêtre non prête pour ouvrir l'explorateur de fichiers.")
+
+            dialog_type = getattr(getattr(webview, "FileDialog", None), "OPEN", None)
+            if dialog_type is None:
+                dialog_type = getattr(webview, "OPEN_DIALOG", 10)
+
+            selection = self._window.create_file_dialog(
+                dialog_type,
+                file_types=("Fichiers iCalendar (*.ics)", "Tous les fichiers (*.*)"),
+            )
+            if not selection:
+                return _ok({"cancelled": True})
+
+            chosen_path = selection[0] if isinstance(selection, (list, tuple)) else str(selection)
+            if not chosen_path:
+                return _ok({"cancelled": True})
+
+            with self._lock:
+                tz = self._config.get_zoneinfo()
+                now = datetime.now(tz)
+                res = self._ics_service.import_local_ics_file(
+                    chosen_path,
+                    start=now - timedelta(hours=12),
+                    end=now + timedelta(days=self._config.scheduling.horizon_days),
+                )
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "cancelled": False,
+                        "file_name": Path(chosen_path).name,
+                        "imported_count": len(res.events),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de import_local_ics")
+            return _err(f"Impossible d'importer ce fichier .ics : {exc}")
+
+    def open_uphf_portal(self) -> dict[str, Any]:
+        """Ouvre le portail ESUP-VTClient de l'UPHF dans le navigateur par défaut."""
+        try:
+            webbrowser.open(UPHF_PORTAL_URL)
+            return _ok({"url": UPHF_PORTAL_URL})
+        except Exception as exc:
+            logger.exception("Erreur lors de open_uphf_portal")
+            return _err(f"Impossible d'ouvrir le portail UPHF : {exc}")
+
+    def save_settings(self, config_dict: dict[str, Any]) -> dict[str, Any]:
+        """Valide et sauvegarde `AppConfig` dans `%LOCALAPPDATA%\\SmartPlanner\\config.json`."""
+        try:
+            if not isinstance(config_dict, dict):
+                return _err("Paramètres invalides.")
+
+            with self._lock:
+                previous_key = self._config.gemini_api_key
+                merged_data = self._config.model_dump(mode="python")
+
+                # Fusion récursive propre des sous-objets constraints / party_buffer / scheduling
+                for key, val in config_dict.items():
+                    if key == "constraints" and isinstance(val, dict):
+                        c_data = dict(merged_data.get("constraints", {}))
+                        for ck, cv in val.items():
+                            if ck == "party_buffer" and isinstance(cv, dict):
+                                pb_data = dict(c_data.get("party_buffer", {}))
+                                pb_data.update(cv)
+                                c_data["party_buffer"] = pb_data
+                            else:
+                                c_data[ck] = cv
+                        merged_data["constraints"] = c_data
+                    elif key == "scheduling" and isinstance(val, dict):
+                        s_data = dict(merged_data.get("scheduling", {}))
+                        s_data.update(val)
+                        merged_data["scheduling"] = s_data
+                    else:
+                        merged_data[key] = val
+
+                validated = AppConfig.model_validate(merged_data)
+                saved = self._config_manager.save(validated)
+
+                # Si la clé API Gemini a été modifiée par l'utilisatrice, marquer la surcharge proprement
+                if "gemini_api_key" in config_dict and validated.gemini_api_key != previous_key:
+                    saved = self._config_manager.set_gemini_api_key(validated.gemini_api_key)
+
+                self._config = saved
+                agenda = self._sync_events_internal()
+
+                return _ok(
+                    {
+                        "config": saved.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de save_settings")
+            return _err(f"Vérifie les valeurs saisies : {exc}")
+
+    def restore_default_gemini_key(self) -> dict[str, Any]:
+        """Restaure la clé API Gemini embarquée par défaut."""
+        try:
+            with self._lock:
+                restored = self._config_manager.restore_default_gemini_api_key()
+                self._config = restored
+                return _ok(
+                    {
+                        "gemini_api_key": restored.gemini_api_key,
+                        "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de restore_default_gemini_key")
+            return _err(f"Impossible de restaurer la clé par défaut : {exc}")

@@ -1,5 +1,5 @@
-# Interface graphique (CustomTkinter — Midnight Slate)
-customtkinter>=5.2.2
+# Interface graphique native GPU (Edge WebView2 via pywebview — Midnight Slate)
+pywebview>=5.0
 Pillow>=10.4.0
 
 # Synchronisation Google Calendar (OAuth 2.0 Desktop App)

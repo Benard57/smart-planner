@@ -6,7 +6,7 @@
 
 ## Fonctionnalités clés
 
-- **Interface moderne « Midnight Slate »** (`CustomTkinter`, thème sombre inspiré de Linear & Cron) avec navigation latérale compacte (*Planning*, *Tâches*, *Réglages*) et indicateur de connexion Google Calendar.
+- **Interface moderne « Midnight Slate »** (`pywebview` / Edge WebView2 accéléré GPU, thème sombre inspiré de Linear & Cron) avec navigation latérale compacte (*Tâches & IA*, *Planning 7 jours*, *Réglages*) et indicateur de connexion Google Calendar.
 - **Synchronisation bidirectionnelle Google Calendar** (OAuth 2.0 Desktop App, jeton stocké dans `%LOCALAPPDATA%\SmartPlanner\token.json`).
 - **Import d'emploi du temps scolaire `.ics`** via URL avec gestion complète des événements récurrents (`icalendar` + `recurring-ical-events`) et cache local hors-ligne.
 - **Moteur de planification intelligent (`scheduler.py`)** :

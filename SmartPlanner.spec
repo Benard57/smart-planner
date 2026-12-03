@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Spécification PyInstaller officielle pour SmartPlanner (--onefile --windowed)."""
+"""Spécification PyInstaller officielle pour SmartPlanner (pywebview --onefile --windowed)."""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
@@ -8,10 +8,15 @@ ROOT_DIR = Path(SPECPATH).resolve()
 
 datas = [
     (str(ROOT_DIR / "assets"), "assets"),
+    (str(ROOT_DIR / "src" / "ui" / "web"), "src/ui/web"),
 ]
 binaries = []
 hiddenimports = [
-    "PIL._tkinter_finder",
+    "bottle",
+    "proxy_tools",
+    "webview",
+    "webview.platforms.edgechromium",
+    "webview.platforms.winforms",
     "google_auth_oauthlib",
     "google_auth_oauthlib.flow",
     "google_auth_httplib2",
@@ -22,8 +27,6 @@ hiddenimports = [
     "dateutil",
     "certifi",
     "truststore",
-    "tkinter",
-    "tkinter.filedialog",
 ]
 
 # Embarquer credentials.json dans sys._MEIPASS s'il est présent au moment du build
@@ -35,9 +38,11 @@ if credentials_file.is_file():
 if (ROOT_DIR / "src" / "_embedded_secrets.py").is_file():
     hiddenimports.append("src._embedded_secrets")
 
-# Collecte complète des paquets contenant des données / sous-modules dynamiques
+# Collecte complète des paquets contenant des données / DLLs / sous-modules dynamiques
 for pkg_name in (
-    "customtkinter",
+    "webview",
+    "pythonnet",
+    "clr_loader",
     "googleapiclient",
     "google.auth",
     "google.genai",
@@ -62,7 +67,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "_pytest"],
+    excludes=["pytest", "_pytest", "customtkinter"],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

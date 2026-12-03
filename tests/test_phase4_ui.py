@@ -1,195 +1,294 @@
-"""Tests smoke / headless de la Phase 4 : UI CustomTkinter « Midnight Slate »."""
+"""Tests unitaires et bout-en-bout de la couche UI pywebview (`SmartPlannerBridge` & `src/ui/web/`)."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from src.config_manager import ConfigManager
-from src.core.scheduler import SchedulingResult, build_constraint_blocks
 from src.models import (
-    AppConfig,
     CalendarEvent,
     CourseType,
     EventSource,
     GoogleCalendarInfo,
-    UnscheduledTask,
-    ValidatedProposedEvent,
 )
+from src.paths import get_resource_path
+from src.services.gemini_service import GeminiSchedulerService
 from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
-from src.ui import theme
-from src.ui.app import SmartPlannerApp
-from src.ui.views.tasks_view import QUICK_EXAMPLES
+from src.ui.app import get_web_index_path
+from src.ui.bridge import SmartPlannerBridge, UPHF_PORTAL_URL
 
 PARIS = ZoneInfo("Europe/Paris")
 
 
-def test_pillow_assets_exist_and_are_valid() -> None:
-    ico_path = theme.get_app_icon_path()
-    assert ico_path is not None
-    assert Path(ico_path).is_file()
-    assert Path(ico_path).stat().st_size > 1000
+class _SimpleHTMLValidator(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[str] = []
+        self.ids: set[str] = set()
 
-    for icon_name in (
-        "logo.png",
-        "sparkles_active.png",
-        "sparkles_inactive.png",
-        "calendar_active.png",
-        "calendar_inactive.png",
-        "settings_active.png",
-        "settings_inactive.png",
-        "refresh.png",
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append(tag)
+        for k, v in attrs:
+            if k == "id" and v:
+                self.ids.add(v)
+
+
+def test_web_assets_and_icon_exist_and_are_valid() -> None:
+    index_path = get_web_index_path()
+    css_path = index_path.parent / "styles.css"
+    js_path = index_path.parent / "app.js"
+    ico_path = get_resource_path("assets", "icon.ico")
+
+    assert index_path.is_file()
+    assert css_path.is_file()
+    assert js_path.is_file()
+    assert ico_path.is_file()
+
+    html_text = index_path.read_text(encoding="utf-8")
+    css_text = css_path.read_text(encoding="utf-8")
+    js_text = js_path.read_text(encoding="utf-8")
+
+    parser = _SimpleHTMLValidator()
+    parser.feed(html_text)
+    assert "view-tasks" in parser.ids
+    assert "view-planning" in parser.ids
+    assert "view-settings" in parser.ids
+    assert "week-grid" in parser.ids
+    assert "btn-confirm-proposals" in parser.ids
+
+    # Vérifier les 3 exemples neutres demandés et l'absence de chimie/sport
+    assert "Finir le compte-rendu de TP 1h30 avant jeudi" in html_text
+    assert "Faire les courses 1h demain en fin d'aprèm" in html_text
+    assert "Préparer ma présentation 2h avant vendredi" in html_text
+    assert "chimie" not in html_text.lower()
+    assert "sport" not in html_text.lower()
+
+    # Vérifier les tokens Midnight Slate et la grille 7 colonnes
+    assert "#0F1117" in css_text
+    assert "#7C6AF2" in css_text
+    assert "repeat(7" in css_text
+
+    # Vérifier les appels bridge côté JS
+    for method in (
+        "get_initial_state",
+        "refresh_agenda",
+        "generate_proposal",
+        "confirm_proposals",
+        "connect_google",
+        "disconnect_google",
+        "import_local_ics",
+        "open_uphf_portal",
+        "save_settings",
+        "restore_default_gemini_key",
     ):
-        assert theme.load_icon(icon_name) is not None
+        assert method in js_text
 
 
-def test_app_headless_smoke_navigation_views_and_settings(tmp_path: Path) -> None:
+def _build_test_bridge(
+    tmp_path: Path,
+    *,
+    google_connected: bool = True,
+) -> tuple[SmartPlannerBridge, MagicMock, MagicMock, ConfigManager]:
     data_dir = tmp_path / "appdata"
     env_file = tmp_path / ".env"
-    env_file.write_text("DEFAULT_GEMINI_API_KEY=AIza-default-ui-test\n", encoding="utf-8")
-
+    env_file.write_text("DEFAULT_GEMINI_API_KEY=AIza-bridge-default-key\n", encoding="utf-8")
     cfg_manager = ConfigManager(data_dir=data_dir, env_path=env_file)
-    fake_google = MagicMock(spec=GoogleCalendarService)
-    fake_google.is_authenticated.return_value = False
-    ics_service = ICSService(data_dir=data_dir)
 
-    app = SmartPlannerApp(
+    now = datetime.now(PARIS).replace(hour=9, minute=0, second=0, microsecond=0)
+    day1 = now + timedelta(days=1)
+    day2 = now + timedelta(days=2)
+    day3 = now + timedelta(days=3)
+
+    ics_service = ICSService(data_dir=data_dir)
+    # Écrire un vrai fichier .ics UPHF dans le cache (jours +1 et +3 pour rester indépendant de l'heure locale)
+    d1_str = day1.strftime("%Y%m%d")
+    d3_str = day3.strftime("%Y%m%d")
+    sample_ics = f"""BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:bridge-cm-1
+DTSTART:{d1_str}T073000Z
+DTEND:{d1_str}T093000Z
+SUMMARY:CM : SYNTHESE LOGIQUE
+LOCATION:CLAUDIN LE JEUNE 2 - E11
+END:VEVENT
+BEGIN:VEVENT
+UID:bridge-hol-1
+DTSTART:{d3_str}T070000Z
+DTEND:{d3_str}T180000Z
+SUMMARY:RES
+DESCRIPTION:Pause pédagogique
+END:VEVENT
+END:VCALENDAR
+""".encode("utf-8")
+    ics_service.cache_path.write_bytes(sample_ics)
+
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = google_connected
+    fake_google.list_calendars.return_value = [
+        GoogleCalendarInfo(id="alice@gmail.com", summary="alice@gmail.com", primary=True),
+        GoogleCalendarInfo(id="edt-uphf@group.calendar.google.com", summary="EDT UPHF Android"),
+    ]
+    fake_google.fetch_events.return_value = [
+        CalendarEvent(
+            id="gcal-party-1",
+            title="Soirée Tonus",
+            start=day1.replace(hour=22, minute=0),
+            end=day2.replace(hour=2, minute=0),
+            source=EventSource.GOOGLE_PERSONAL,
+        )
+    ]
+    fake_google.create_events_batch.return_value = [{"id": "gcal-created-1"}]
+
+    # Proposition Gemini valide située à J+2 après-midi (après 11h00 + déjeuner)
+    prop_start = day2.replace(hour=14, minute=0)
+    prop_end = day2.replace(hour=15, minute=30)
+    fake_gemini_client = MagicMock()
+    fake_gemini_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(
+            {
+                "proposed_events": [
+                    {
+                        "title": "Compte-rendu de TP",
+                        "description": "Rédiger et relire le compte-rendu.",
+                        "start_iso": prop_start.isoformat(),
+                        "end_iso": prop_end.isoformat(),
+                        "slot_id": "S1",
+                        "original_task": "Finir le compte-rendu de TP 1h30 avant jeudi",
+                        "rationale": "Placé demain après-midi après ta matinée de récupération.",
+                        "category": "etudes",
+                    }
+                ],
+                "unscheduled_tasks": [
+                    {
+                        "task": "Tâche impossible",
+                        "reason": "Aucun créneau compatible.",
+                    }
+                ],
+                "assistant_summary": "Ton compte-rendu est planifié demain après-midi.",
+            },
+            ensure_ascii=False,
+        )
+    )
+    gemini_service = GeminiSchedulerService(api_key="AIza-test", client=fake_gemini_client)
+
+    bridge = SmartPlannerBridge(
         data_dir=data_dir,
         config_manager=cfg_manager,
         ics_service=ics_service,
         google_service=fake_google,
-        auto_sync=False,
+        gemini_service=gemini_service,
     )
-    try:
-        # Garder la fenêtre cachée pendant le test headless
-        app.withdraw()
-        app.update_idletasks()
+    return bridge, fake_google, fake_gemini_client, cfg_manager
 
-        # 1. Navigation fluide entre les 3 vues
-        for view_key in ("tasks", "planning", "settings", "tasks"):
-            app.navigate(view_key)
-            app.update_idletasks()
 
-        # 2. Vue Tâches & IA : nouveaux exemples neutres, bouton sobre -> indigo, prévisualisation
-        assert QUICK_EXAMPLES == (
-            "Finir le compte-rendu de TP 1h30 avant jeudi",
-            "Faire les courses 1h demain en fin d'aprèm",
-            "Préparer ma présentation 2h avant vendredi",
-        )
-        assert app.tasks_view._push_btn.cget("fg_color") == theme.BG_BUTTON_DISABLED
+def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bridge, fake_google, _fake_gemini, cfg_manager = _build_test_bridge(tmp_path)
 
-        app.tasks_view._add_task("Finir le compte-rendu de TP 1h30 avant jeudi")
-        app.tasks_view._add_task("Faire les courses 1h demain en fin d'aprèm")
-        assert len(app.tasks_view._tasks) == 2
+    # 1. get_initial_state() + sérialisation JSON stricte
+    init_resp = bridge.get_initial_state()
+    assert init_resp["ok"] is True
+    json.dumps(init_resp)  # doit être 100% JSON sérialisable pour pywebview
 
-        first_id = app.tasks_view._tasks[0].id
-        app.tasks_view._commit_edit_task(first_id, "Finir le compte-rendu de TP réseaux 1h30 avant jeudi")
-        assert app.tasks_view._tasks[0].raw_text == "Finir le compte-rendu de TP réseaux 1h30 avant jeudi"
+    init_data = init_resp["data"]
+    assert init_data["google_connected"] is True
+    assert init_data["google_email"] == "alice@gmail.com"
+    assert len(init_data["calendars"]) == 2
+    assert len(init_data["agenda"]["days"]) == 7
 
-        now = datetime(2026, 12, 4, 10, 0, tzinfo=PARIS)
-        prop = ValidatedProposedEvent(
-            title="Compte-rendu de TP réseaux",
-            start=datetime(2026, 12, 4, 14, 0, tzinfo=PARIS),
-            end=datetime(2026, 12, 4, 15, 30, tzinfo=PARIS),
-            slot_id="S1",
-            original_task="Finir le compte-rendu de TP réseaux 1h30 avant jeudi",
-            rationale="Créneau calme vendredi après-midi.",
-            selected=True,
-        )
-        result = SchedulingResult(
-            window_start=now,
-            window_end=now + timedelta(days=7),
-            proposed_events=[prop],
-            unscheduled_tasks=[
-                UnscheduledTask(task="Faire les courses 1h demain en fin d'aprèm", reason="Journée complète.")
-            ],
-            assistant_summary="J'ai placé ton compte-rendu de TP vendredi après-midi.",
-            party_context_notes=["Lendemain de soirée protégé jusqu'à 11:00."],
-        )
-        app.tasks_view.display_scheduling_result(result)
-        app.tasks_view.set_context_info(free_slot_count=8, google_connected=True)
-        app.update_idletasks()
-        assert len(app.tasks_view.get_current_proposals()) == 1
-        assert app.tasks_view._push_btn.cget("fg_color") == theme.ACCENT
+    # Vérifier la grille 7 jours : cours UPHF J+1, alerte soirée J+2 (11h00), pause péda J+3
+    days = init_data["agenda"]["days"]
+    assert days[0]["is_today"] is True
+    assert any(item["category"] == "course" for item in days[1]["items"])
+    assert any(item["category"] == "commute" for item in days[1]["items"])
+    assert days[2]["party_alert"] is not None
+    assert days[2]["party_alert"]["until"] == "11h00"
+    assert days[3]["is_holiday"] is True
 
-        # 3. Vue Planning 7 jours (fonctionne même Google déconnecté avec cours .ics + soirée)
-        sample_events = [
-            CalendarEvent(
-                title="SYNTHESE LOGIQUE",
-                start=datetime(2026, 12, 4, 8, 30, tzinfo=PARIS),
-                end=datetime(2026, 12, 4, 10, 30, tzinfo=PARIS),
-                source=EventSource.ICS_TIMETABLE,
-                course_type=CourseType.CM,
-                campus="Claudin Le Jeune 2",
-                location="CLAUDIN LE JEUNE 2 - AMPHI 150",
-            ),
-            CalendarEvent(
-                title="Soirée Tonus",
-                start=datetime(2026, 12, 4, 22, 0, tzinfo=PARIS),
-                end=datetime(2026, 12, 5, 2, 0, tzinfo=PARIS),
-                source=EventSource.GOOGLE_PERSONAL,
-            ),
-            CalendarEvent(
-                title="Pause pédagogique",
-                start=datetime(2026, 12, 6, 8, 0, tzinfo=PARIS),
-                end=datetime(2026, 12, 6, 18, 0, tzinfo=PARIS),
-                source=EventSource.ICS_TIMETABLE,
-                is_holiday=True,
-            ),
-        ]
-        constraints = build_constraint_blocks(
-            events=sample_events,
-            window_start=datetime(2026, 12, 4, 0, 0, tzinfo=PARIS),
-            window_end=datetime(2026, 12, 11, 0, 0, tzinfo=PARIS),
-            config=AppConfig(),
-        )
-        app.planning_view.update_data(
-            events=sample_events,
-            constraint_blocks=constraints,
-            proposals=[prop],
-            now=now,
-            google_connected=False,
-        )
-        app.planning_view.on_container_resize(1100)
-        app.tasks_view.on_container_resize(1100)
-        app.update_idletasks()
-        assert len(app.planning_view._grid_scroll.winfo_children()) == 7
+    # 2. generate_proposal() + aperçu IA ajouté dans l'agenda
+    gen_resp = bridge.generate_proposal(["Finir le compte-rendu de TP 1h30 avant jeudi"])
+    assert gen_resp["ok"] is True
+    json.dumps(gen_resp)
+    gen_data = gen_resp["data"]
+    assert len(gen_data["proposed_events"]) == 1
+    assert len(gen_data["unscheduled_tasks"]) == 1
+    prop_id = gen_data["proposed_events"][0]["id"]
+    assert any(item["category"] == "ai" for item in gen_data["agenda"]["days"][2]["items"])
 
-        # 4. Vue Réglages : sous-calendriers, trajets par campus, sauvegarde dans config.json
-        app.settings_view.set_google_status(
-            connected=True,
-            email="etudiante@gmail.com",
-            calendars=[
-                GoogleCalendarInfo(id="etudiante@gmail.com", summary="Principal", primary=True),
-                GoogleCalendarInfo(id="edt@group.calendar.google.com", summary="EDT UPHF Android"),
-            ],
-        )
-        app.settings_view._calendar_vars["edt@group.calendar.google.com"].set(True)
-        app.settings_view._campus_entries["Tertiales"].delete(0, "end")
-        app.settings_view._campus_entries["Tertiales"].insert(0, "15")
-        app.settings_view._party_wake_menu.set("11:30")
-        app.settings_view._handle_save()
-        app.update_idletasks()
+    # 3. confirm_proposals(selected_ids) pousse uniquement les créneaux sélectionnés
+    confirm_resp = bridge.confirm_proposals([prop_id])
+    assert confirm_resp["ok"] is True
+    assert confirm_resp["data"]["pushed_count"] == 1
+    assert confirm_resp["data"]["remaining_proposals"] == []
+    fake_google.create_events_batch.assert_called_once()
 
-        reloaded = cfg_manager.load(force_reload=True)
-        assert reloaded.google_timetable_calendar_ids == ["edt@group.calendar.google.com"]
-        assert reloaded.constraints.campus_commute_minutes["Tertiales"] == 15
-        assert reloaded.constraints.party_buffer.next_day_start_time == "11:30"
-        assert reloaded.gemini_api_key == "AIza-default-ui-test"
+    # 4. save_settings() + restore_default_gemini_key()
+    save_resp = bridge.save_settings(
+        {
+            "google_timetable_calendar_ids": ["edt-uphf@group.calendar.google.com"],
+            "gemini_api_key": "AIza-user-override",
+            "constraints": {
+                "commute_minutes": 20,
+                "campus_commute_minutes": {"Tertiales": 15},
+                "party_buffer": {"next_day_start_time": "11:30"},
+            },
+        }
+    )
+    assert save_resp["ok"] is True
+    reloaded = cfg_manager.load(force_reload=True)
+    assert reloaded.google_timetable_calendar_ids == ["edt-uphf@group.calendar.google.com"]
+    assert reloaded.constraints.commute_minutes == 20
+    assert reloaded.constraints.campus_commute_minutes["Tertiales"] == 15
+    assert reloaded.constraints.party_buffer.next_day_start_time == "11:30"
+    assert reloaded.gemini_api_key == "AIza-user-override"
 
-        # 5. Toast & Sidebar status
-        app.sidebar.update_status(
-            google_connected=True,
-            google_email="etudiante@gmail.com",
-            course_count=5,
-            personal_count=2,
-        )
-        app.show_toast("Test notification Midnight Slate", kind="ai")
-        app.update_idletasks()
-    finally:
-        app._on_close()
+    restore_resp = bridge.restore_default_gemini_key()
+    assert restore_resp["ok"] is True
+    assert restore_resp["data"]["gemini_api_key"] == "AIza-bridge-default-key"
+
+    # 5. import_local_ics() avec boîte de dialogue simulée (annulation + import réel)
+    fake_window = MagicMock()
+    bridge._attach_window(fake_window)
+
+    fake_window.create_file_dialog.return_value = None
+    assert bridge.import_local_ics() == {"ok": True, "data": {"cancelled": True}}
+
+    local_ics = tmp_path / "Edt_Test.ics"
+    local_ics.write_bytes(bridge._ics_service.cache_path.read_bytes())
+    fake_window.create_file_dialog.return_value = (str(local_ics),)
+    imp_resp = bridge.import_local_ics()
+    assert imp_resp["ok"] is True
+    assert imp_resp["data"]["cancelled"] is False
+    assert imp_resp["data"]["file_name"] == "Edt_Test.ics"
+
+    # 6. open_uphf_portal()
+    opened_urls: list[str] = []
+    monkeypatch.setattr("src.ui.bridge.webbrowser.open", lambda url: opened_urls.append(url) or True)
+    portal_resp = bridge.open_uphf_portal()
+    assert portal_resp["ok"] is True
+    assert opened_urls == [UPHF_PORTAL_URL]
+
+    # 7. disconnect_google() & connect_google()
+    fake_google.is_authenticated.return_value = False
+    disc_resp = bridge.disconnect_google()
+    assert disc_resp["ok"] is True
+    assert disc_resp["data"]["google_connected"] is False
+    fake_google.disconnect.assert_called_once()
+
+    # Confirmation sans être connecté renvoie une erreur propre
+    assert bridge.confirm_proposals(["inexistant"])["ok"] is False
+
+    fake_google.is_authenticated.return_value = True
+    conn_resp = bridge.connect_google()
+    assert conn_resp["ok"] is True
+    assert conn_resp["data"]["google_connected"] is True
+    fake_google.authenticate.assert_called_once()

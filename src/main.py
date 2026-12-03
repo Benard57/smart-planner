@@ -1,4 +1,4 @@
-"""Point d'entrée principal de SmartPlanner (compatible `python src/main.py`, `-m` et PyInstaller)."""
+"""Point d'entrée principal de SmartPlanner (pywebview Edge WebView2 + PyInstaller)."""
 
 from __future__ import annotations
 
@@ -13,16 +13,14 @@ if not getattr(sys, "frozen", False):
         sys.path.insert(0, _project_root)
 
 from src.paths import setup_logging
-from src.ui.app import SmartPlannerApp
+from src.ui.app import launch_app
 
 
 def main() -> None:
-    """Initialise les journaux et lance l'interface graphique SmartPlanner."""
+    """Initialise les journaux et lance l'interface desktop SmartPlanner."""
     logger = setup_logging(level=logging.INFO)
-    logger.info("Démarrage de SmartPlanner.")
-
-    app = SmartPlannerApp()
-    app.mainloop()
+    logger.info("Démarrage de SmartPlanner (pywebview).")
+    launch_app()
 
 
 if __name__ == "__main__":

@@ -1,1 +1,1 @@
-"""Interface graphique CustomTkinter (Midnight Slate)."""
+"""Interface graphique pywebview (Edge WebView2 accéléré GPU — Midnight Slate)."""
