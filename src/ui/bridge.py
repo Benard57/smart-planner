@@ -44,7 +44,7 @@ from src.models import (
     ValidatedProposedEvent,
 )
 from src.services.gemini_service import GeminiSchedulerService
-from src.services.google_calendar import GoogleCalendarService
+from src.services.google_calendar import GoogleCalendarService, VOICE_INBOX_CALENDAR_NAME
 from src.services.ics_service import ICSService
 
 logger = logging.getLogger("smartplanner.bridge")
@@ -162,6 +162,9 @@ class SmartPlannerBridge:
         self._google_connected: bool = False
         self._google_email: str | None = None
         self._google_calendars: list[GoogleCalendarInfo] = []
+        self._voice_inbox_calendar_id: str | None = None
+        self._voice_inbox_tasks: list[dict[str, str]] = []
+        self._proposal_inbox_event_ids: dict[str, set[str]] = {}
         self._has_synced_once: bool = False
 
     def _attach_window(self, window: Any) -> None:
@@ -192,15 +195,25 @@ class SmartPlannerBridge:
         connected = self._google_service.is_authenticated()
         email: str | None = None
         calendars: list[GoogleCalendarInfo] = []
+        inbox_cal_id: str | None = None
         if connected:
             try:
                 calendars = self._google_service.list_calendars()
                 email = next((c.id for c in calendars if c.primary), calendars[0].id if calendars else None)
+                inbox_target = VOICE_INBOX_CALENDAR_NAME.strip().lower()
+                inbox_cal = next(
+                    (c for c in calendars if c.summary.strip().lower() == inbox_target),
+                    None,
+                )
+                inbox_cal_id = inbox_cal.id if inbox_cal is not None else None
             except Exception as exc:
                 logger.warning("Impossible de charger la liste des calendriers Google : %s", exc)
         self._google_connected = connected
         self._google_email = email
         self._google_calendars = calendars
+        self._voice_inbox_calendar_id = inbox_cal_id
+        if not connected or not inbox_cal_id:
+            self._voice_inbox_tasks = []
 
     def _build_agenda_payload(
         self,
@@ -350,6 +363,10 @@ class SmartPlannerBridge:
             "personal_count": personal_count,
             "free_slot_count": len(free_slots),
             "ics_cache_active": self._ics_service.cache_path.is_file(),
+            "voice_inbox_exists": bool(self._voice_inbox_calendar_id),
+            "voice_inbox_calendar_id": self._voice_inbox_calendar_id,
+            "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
+            "voice_inbox_tasks": list(self._voice_inbox_tasks),
             "party_context_notes": party_notes,
             "warnings": list(warnings),
             "dynamic_occurrences": [
@@ -375,6 +392,20 @@ class SmartPlannerBridge:
         scheduler = self._build_scheduler()
         events, warnings = scheduler.collect_week_events(now=now)
         self._events = events
+
+        # Lecture automatique des tâches vocales Android dans SmartPlanner Inbox
+        if self._google_connected and self._voice_inbox_calendar_id:
+            try:
+                self._voice_inbox_tasks = self._google_service.fetch_inbox_tasks(
+                    self._voice_inbox_calendar_id
+                )
+            except Exception as exc:
+                logger.warning("Impossible de lire SmartPlanner Inbox : %s", exc)
+                warnings = list(warnings) + [f"Boîte vocale SmartPlanner Inbox inaccessible : {exc}"]
+                self._voice_inbox_tasks = []
+        else:
+            self._voice_inbox_tasks = []
+
         self._has_synced_once = True
         return self._build_agenda_payload(now=now, warnings=warnings)
 
@@ -401,6 +432,10 @@ class SmartPlannerBridge:
                         "personal_count": agenda["personal_count"],
                         "free_slot_count": agenda["free_slot_count"],
                         "ics_cache_active": agenda["ics_cache_active"],
+                        "voice_inbox_exists": agenda["voice_inbox_exists"],
+                        "voice_inbox_calendar_id": agenda["voice_inbox_calendar_id"],
+                        "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
+                        "voice_inbox_tasks": agenda["voice_inbox_tasks"],
                         "agenda": agenda,
                     }
                 )
@@ -425,11 +460,18 @@ class SmartPlannerBridge:
                 return _err("La liste des tâches est invalide.")
 
             cleaned_tasks: list[TaskInput] = []
+            inbox_links_by_text: dict[str, set[str]] = {}
             for item in tasks_list:
-                raw = item.get("raw_text", "") if isinstance(item, dict) else str(item)
-                raw = raw.strip()
+                if isinstance(item, dict):
+                    raw = str(item.get("raw_text", "")).strip()
+                    inbox_eid = str(item.get("inbox_event_id") or item.get("event_id") or "").strip()
+                else:
+                    raw = str(item).strip()
+                    inbox_eid = ""
                 if raw:
                     cleaned_tasks.append(TaskInput(raw_text=raw))
+                    if inbox_eid:
+                        inbox_links_by_text.setdefault(raw.lower(), set()).add(inbox_eid)
 
             if not cleaned_tasks:
                 return _err("Ajoute au moins une tâche avant de lancer la planification IA.")
@@ -437,6 +479,13 @@ class SmartPlannerBridge:
             with self._lock:
                 if not self._has_synced_once:
                     self._sync_events_internal()
+
+                # Compléter la table de correspondance avec les tâches en attente dans SmartPlanner Inbox
+                for inbox_item in self._voice_inbox_tasks:
+                    raw_txt = str(inbox_item.get("raw_text", "")).strip().lower()
+                    eid = str(inbox_item.get("event_id", "")).strip()
+                    if raw_txt and eid:
+                        inbox_links_by_text.setdefault(raw_txt, set()).add(eid)
 
                 gemini = self._build_gemini_service()
                 result: SchedulingResult = generate_schedule_proposal(
@@ -446,6 +495,17 @@ class SmartPlannerBridge:
                     gemini_service=gemini,
                 )
                 self._proposals = list(result.proposed_events)
+                self._proposal_inbox_event_ids = {}
+                for prop in self._proposals:
+                    orig_norm = prop.original_task.strip().lower()
+                    matched_ids: set[str] = set(inbox_links_by_text.get(orig_norm, ()))
+                    if not matched_ids and orig_norm:
+                        for key_txt, eids in inbox_links_by_text.items():
+                            if orig_norm in key_txt or key_txt in orig_norm:
+                                matched_ids.update(eids)
+                    if matched_ids:
+                        self._proposal_inbox_event_ids[prop.id] = matched_ids
+
                 agenda = self._build_agenda_payload()
 
                 return _ok(
@@ -487,12 +547,35 @@ class SmartPlannerBridge:
                     only_selected=True,
                 )
                 pushed_ids = {p.id for p in to_push}
+
+                # Nettoyage automatique des tâches vocales validées dans SmartPlanner Inbox
+                inbox_ids_to_delete: set[str] = set()
+                for prop in to_push:
+                    inbox_ids_to_delete.update(self._proposal_inbox_event_ids.pop(prop.id, set()))
+                    orig_norm = prop.original_task.strip().lower()
+                    for inbox_item in self._voice_inbox_tasks:
+                        raw_txt = str(inbox_item.get("raw_text", "")).strip().lower()
+                        eid = str(inbox_item.get("event_id", "")).strip()
+                        if eid and orig_norm and (orig_norm == raw_txt or orig_norm in raw_txt or raw_txt in orig_norm):
+                            inbox_ids_to_delete.add(eid)
+
+                cleaned_inbox_ids: list[str] = []
+                if self._voice_inbox_calendar_id and inbox_ids_to_delete:
+                    for eid in sorted(inbox_ids_to_delete):
+                        try:
+                            if self._google_service.delete_event(self._voice_inbox_calendar_id, eid):
+                                cleaned_inbox_ids.append(eid)
+                        except Exception as exc:
+                            logger.warning("Impossible de nettoyer l'événement vocal %s : %s", eid, exc)
+
                 self._proposals = [p for p in self._proposals if p.id not in pushed_ids]
                 agenda = self._sync_events_internal()
 
                 return _ok(
                     {
                         "pushed_count": len(created),
+                        "cleaned_inbox_count": len(cleaned_inbox_ids),
+                        "cleaned_inbox_event_ids": cleaned_inbox_ids,
                         "remaining_proposals": [_serialize_proposal(p) for p in self._proposals],
                         "agenda": agenda,
                     }
@@ -714,6 +797,30 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de confirm_grocery_slot")
             return _err(f"Impossible d'ajouter la tournée de courses : {exc}")
 
+    def create_voice_inbox_calendar(self) -> dict[str, Any]:
+        """Crée le sous-calendrier Google `SmartPlanner Inbox` pour les commandes vocales Android."""
+        try:
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+
+                already_exists = bool(self._voice_inbox_calendar_id)
+                cal_info = self._google_service.create_secondary_calendar(VOICE_INBOX_CALENDAR_NAME)
+                self._voice_inbox_calendar_id = cal_info.id
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "created": not already_exists,
+                        "calendar": cal_info.model_dump(mode="json"),
+                        "voice_inbox_exists": True,
+                        "voice_inbox_calendar_id": cal_info.id,
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de create_voice_inbox_calendar")
+            return _err(str(exc))
+
     def connect_google(self) -> dict[str, Any]:
         """Lance le flux OAuth 2.0 Desktop App et retourne l'état + planning actualisés."""
         try:
@@ -740,6 +847,9 @@ class SmartPlannerBridge:
                 self._google_connected = False
                 self._google_email = None
                 self._google_calendars = []
+                self._voice_inbox_calendar_id = None
+                self._voice_inbox_tasks = []
+                self._proposal_inbox_event_ids = {}
                 agenda = self._sync_events_internal()
                 return _ok(
                     {

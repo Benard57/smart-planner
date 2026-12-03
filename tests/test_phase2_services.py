@@ -563,6 +563,80 @@ def test_google_calendar_multi_calendars_and_insert(tmp_path: Path) -> None:
     assert body["extendedProperties"]["private"]["smartplanner"] == "true"
 
 
+def test_google_calendar_voice_inbox_create_fetch_and_delete(tmp_path: Path) -> None:
+    fake_creds = MagicMock()
+    fake_creds.valid = True
+    fake_api = MagicMock()
+
+    # 1. Initialement seul le calendrier principal existe
+    fake_api.calendarList.return_value.list.return_value.execute.return_value = {
+        "items": [{"id": "alice@gmail.com", "summary": "alice@gmail.com", "primary": True}]
+    }
+    fake_api.calendars.return_value.insert.return_value.execute.return_value = {
+        "id": "inbox-cal-1@group.calendar.google.com",
+        "summary": "SmartPlanner Inbox",
+    }
+    fake_api.events.return_value.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "id": "voice-ev-1",
+                "status": "confirmed",
+                "summary": "Finir le dossier avant vendredi",
+                "description": "2h de rédaction",
+            },
+            {
+                "id": "voice-ev-1",
+                "status": "confirmed",
+                "summary": "Finir le dossier avant vendredi",
+            },
+            {
+                "id": "voice-ev-cancelled",
+                "status": "cancelled",
+                "summary": "Annulé",
+            },
+        ]
+    }
+    fake_api.events.return_value.delete.return_value.execute.return_value = None
+
+    service = GoogleCalendarService(
+        data_dir=tmp_path / "appdata",
+        credentials=fake_creds,
+        service_builder=lambda _creds: fake_api,
+    )
+
+    assert service.find_calendar_by_name("SmartPlanner Inbox") is None
+
+    created_cal = service.create_secondary_calendar("SmartPlanner Inbox")
+    assert created_cal.id == "inbox-cal-1@group.calendar.google.com"
+    assert created_cal.summary == "SmartPlanner Inbox"
+    fake_api.calendars.return_value.insert.assert_called_once()
+
+    # Idempotence : si SmartPlanner Inbox existe déjà, ne recrée pas de doublon
+    fake_api.calendarList.return_value.list.return_value.execute.return_value = {
+        "items": [
+            {"id": "alice@gmail.com", "summary": "alice@gmail.com", "primary": True},
+            {"id": "inbox-cal-1@group.calendar.google.com", "summary": "SmartPlanner Inbox"},
+        ]
+    }
+    existing_cal = service.create_secondary_calendar("SmartPlanner Inbox")
+    assert existing_cal.id == "inbox-cal-1@group.calendar.google.com"
+    assert fake_api.calendars.return_value.insert.call_count == 1
+
+    # Lecture des tâches vocales (dédupliquées par event_id + annulés ignorés)
+    inbox_tasks = service.fetch_inbox_tasks(created_cal.id)
+    assert len(inbox_tasks) == 1
+    assert inbox_tasks[0]["event_id"] == "voice-ev-1"
+    assert "Finir le dossier avant vendredi" in inbox_tasks[0]["raw_text"]
+    assert "2h de rédaction" in inbox_tasks[0]["raw_text"]
+
+    # Suppression propre après planification
+    assert service.delete_event(created_cal.id, "voice-ev-1") is True
+    fake_api.events.return_value.delete.assert_called_once_with(
+        calendarId="inbox-cal-1@group.calendar.google.com",
+        eventId="voice-ev-1",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Tests src/services/gemini_service.py (google-genai mocké)
 # ---------------------------------------------------------------------------

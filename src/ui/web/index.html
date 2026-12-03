@@ -301,6 +301,30 @@
             </div>
           </div>
 
+          <!-- Carte 1b : Raccourci vocal Android (SmartPlanner Inbox) -->
+          <div class="card settings-card" id="card-voice-inbox">
+            <div class="card-head-row">
+              <div>
+                <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
+                <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone : SmartPlanner l'importe automatiquement dans <strong>Tâches &amp; IA</strong> puis nettoie la boîte de réception après validation.</p>
+              </div>
+              <span class="pill pill-commute" id="settings-voice-inbox-badge">Non connecté</span>
+            </div>
+
+            <div class="voice-guide-box">
+              <div class="voice-guide-label">Phrase vocale exacte à dicter sur Android (Assistant Google) :</div>
+              <div class="voice-guide-phrase selectable">« Hey Google, ajoute un événement "Finir le dossier avant vendredi" dans SmartPlanner Inbox »</div>
+            </div>
+
+            <div class="btn-group">
+              <button class="btn btn-primary" id="btn-create-voice-inbox" type="button">
+                <span class="btn-spinner hidden" id="voice-inbox-spinner"></span>
+                <span id="voice-inbox-btn-label">Créer mon agenda vocal Android (SmartPlanner Inbox)</span>
+              </button>
+            </div>
+            <p class="hint-text" id="settings-voice-inbox-status">Connecte ton compte Google Calendar pour activer l'import vocal Android.</p>
+          </div>
+
           <!-- Carte 2 : EDT UPHF (.ics) -->
           <div class="card settings-card">
             <h2>Emploi du temps UPHF (.ics)</h2>

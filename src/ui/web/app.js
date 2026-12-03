@@ -56,11 +56,15 @@
     favoriteStores: [],
     groceryItems: [],
     groceryPlan: null,
+    voiceInboxExists: false,
+    voiceInboxTasks: [],
+    dismissedInboxIds: new Set(),
     isGenerating: false,
     isConfirming: false,
     isSyncing: false,
     isSyncingDynamic: false,
     isOptimizingGroceries: false,
+    isCreatingVoiceInbox: false,
   };
 
   let _taskSeq = 1;
@@ -168,16 +172,47 @@
     $("tasks-free-slots-badge").textContent = `${freeCount} ${slotWord} (7j)`;
   }
 
+  function syncVoiceInboxIntoTasks() {
+    const incoming = state.voiceInboxTasks || [];
+    let addedCount = 0;
+    for (const item of incoming) {
+      const eid = item && item.event_id ? String(item.event_id) : "";
+      const raw = item && item.raw_text ? String(item.raw_text).trim() : "";
+      if (!eid || !raw) continue;
+      if (state.dismissedInboxIds.has(eid)) continue;
+      if (state.tasks.some((t) => t.inbox_event_id === eid)) continue;
+      state.tasks.push({
+        id: `t-${_taskSeq++}`,
+        raw_text: raw,
+        inbox_event_id: eid,
+      });
+      addedCount += 1;
+    }
+    if (addedCount > 0) {
+      renderTasksList();
+      showToast(
+        `${addedCount} tâche(s) vocale(s) importée(s) depuis SmartPlanner Inbox !`,
+        "info"
+      );
+    }
+  }
+
   function applyAgendaPayload(agenda) {
     state.agenda = agenda;
     state.googleConnected = Boolean(agenda.google_connected);
     state.googleEmail = agenda.google_email || null;
+    state.voiceInboxExists = Boolean(agenda.voice_inbox_exists);
+    state.voiceInboxTasks = Array.isArray(agenda.voice_inbox_tasks)
+      ? agenda.voice_inbox_tasks
+      : [];
     if (Array.isArray(agenda.calendars)) {
       state.calendars = agenda.calendars;
     }
+    syncVoiceInboxIntoTasks();
     renderSidebarStatus();
     renderWeekGrid();
     renderSettingsGoogleStatus();
+    renderSettingsVoiceInbox();
     renderIcsCacheStatus();
     renderDynamicOccurrencesSummary();
     updateConfirmButton();
@@ -195,6 +230,10 @@
   }
 
   function removeTask(taskId) {
+    const target = state.tasks.find((t) => t.id === taskId);
+    if (target && target.inbox_event_id) {
+      state.dismissedInboxIds.add(target.inbox_event_id);
+    }
     state.tasks = state.tasks.filter((t) => t.id !== taskId);
     if (state.editingTaskId === taskId) state.editingTaskId = null;
     renderTasksList();
@@ -246,10 +285,13 @@
             </div>
           `);
         } else {
+          const voiceTag = task.inbox_event_id
+            ? `<span class="task-voice-badge">Vocal Android</span>`
+            : "";
           parts.push(`
             <div class="task-item">
               <span class="task-index">${idx + 1}</span>
-              <div class="task-text selectable">${escapeHtml(task.raw_text)}</div>
+              <div class="task-text selectable">${escapeHtml(task.raw_text)}${voiceTag}</div>
               <div class="task-actions">
                 <button class="icon-btn" data-action="edit" data-id="${escapeHtml(task.id)}" type="button">Modifier</button>
                 <button class="icon-btn danger" data-action="delete" data-id="${escapeHtml(task.id)}" type="button" title="Supprimer">✕</button>
@@ -442,12 +484,21 @@
     try {
       const data = await callApi("confirm_proposals", selectedIds);
       state.proposals = data.remaining_proposals || [];
-      state.assistantSummary = `${data.pushed_count} créneau(x) ajouté(s) avec succès à ton Google Agenda !`;
+      const cleanedIds = new Set(data.cleaned_inbox_event_ids || []);
+      if (cleanedIds.size > 0) {
+        state.tasks = state.tasks.filter((t) => !t.inbox_event_id || !cleanedIds.has(t.inbox_event_id));
+        renderTasksList();
+      }
+      const inboxNote =
+        data.cleaned_inbox_count > 0
+          ? ` · ${data.cleaned_inbox_count} tâche(s) nettoyée(s) de SmartPlanner Inbox`
+          : "";
+      state.assistantSummary = `${data.pushed_count} créneau(x) ajouté(s) avec succès à ton Google Agenda${inboxNote} !`;
       if (data.agenda) {
         applyAgendaPayload(data.agenda);
       }
       renderProposalsList();
-      showToast(`${data.pushed_count} créneau(x) ajouté(s) à ton Google Agenda !`, "success");
+      showToast(`${data.pushed_count} créneau(x) ajouté(s) à ton Google Agenda${inboxNote} !`, "success");
     } catch (err) {
       showToast(err.message, "error", 6000);
     } finally {
@@ -1016,7 +1067,10 @@
     const selectedIds = new Set(
       (state.config && state.config.google_timetable_calendar_ids) || []
     );
-    subBox.innerHTML = state.calendars
+    const selectableCalendars = state.calendars.filter(
+      (cal) => String(cal.summary || "").trim().toLowerCase() !== "smartplanner inbox"
+    );
+    subBox.innerHTML = selectableCalendars
       .map((cal) => {
         const checked = selectedIds.has(cal.id) ? "checked" : "";
         const label = cal.primary ? `${cal.summary} (Principal)` : cal.summary;
@@ -1028,6 +1082,73 @@
         `;
       })
       .join("");
+  }
+
+  function renderSettingsVoiceInbox() {
+    const badge = $("settings-voice-inbox-badge");
+    const btn = $("btn-create-voice-inbox");
+    const label = $("voice-inbox-btn-label");
+    const statusEl = $("settings-voice-inbox-status");
+    if (!badge || !btn || !statusEl) return;
+
+    if (!state.googleConnected) {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Non connecté";
+      btn.classList.remove("hidden");
+      btn.disabled = true;
+      label.textContent = "Créer mon agenda vocal Android (SmartPlanner Inbox)";
+      statusEl.textContent = "Connecte ton compte Google Calendar pour activer l'import vocal Android.";
+      return;
+    }
+
+    if (state.voiceInboxExists) {
+      badge.className = "pill pill-ai";
+      badge.textContent = "Détecté ✓";
+      btn.classList.add("hidden");
+      const pending = (state.voiceInboxTasks || []).length;
+      statusEl.textContent =
+        pending > 0
+          ? `Agenda SmartPlanner Inbox actif — ${pending} tâche(s) vocale(s) détectée(s) et importée(s) dans Tâches & IA.`
+          : "Agenda SmartPlanner Inbox actif — aucune tâche vocale en attente pour le moment.";
+    } else {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Non créé";
+      btn.classList.remove("hidden");
+      btn.disabled = state.isCreatingVoiceInbox;
+      label.textContent = state.isCreatingVoiceInbox
+        ? "Création de SmartPlanner Inbox…"
+        : "Créer mon agenda vocal Android (SmartPlanner Inbox)";
+      statusEl.textContent =
+        "Clique sur le bouton ci-dessus pour créer automatiquement le sous-calendrier SmartPlanner Inbox sur ton compte Google.";
+    }
+  }
+
+  async function handleCreateVoiceInbox() {
+    if (!state.googleConnected) {
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    if (state.isCreatingVoiceInbox) return;
+    state.isCreatingVoiceInbox = true;
+    $("voice-inbox-spinner").classList.remove("hidden");
+    renderSettingsVoiceInbox();
+
+    try {
+      const data = await callApi("create_voice_inbox_calendar");
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      showToast(
+        data.created
+          ? "Agenda vocal « SmartPlanner Inbox » créé sur ton compte Google !"
+          : "Agenda vocal « SmartPlanner Inbox » déjà actif !",
+        "success"
+      );
+    } catch (err) {
+      showToast(err.message, "error", 6500);
+    } finally {
+      state.isCreatingVoiceInbox = false;
+      $("voice-inbox-spinner").classList.add("hidden");
+      renderSettingsVoiceInbox();
+    }
   }
 
   function renderIcsCacheStatus() {
@@ -1380,6 +1501,7 @@
     $("btn-connect-google").addEventListener("click", handleConnectGoogle);
     $("btn-disconnect-google").addEventListener("click", handleDisconnectGoogle);
     $("btn-refresh-calendars").addEventListener("click", () => refreshAgenda(false));
+    $("btn-create-voice-inbox").addEventListener("click", handleCreateVoiceInbox);
     $("btn-import-ics").addEventListener("click", handleImportLocalIcs);
     $("btn-open-uphf").addEventListener("click", () => callApi("open_uphf_portal").catch((e) => showToast(e.message, "error")));
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);

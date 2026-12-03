@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo
@@ -39,11 +39,16 @@ from src.services.ics_service import parse_uphf_event_metadata
 
 logger = logging.getLogger("smartplanner.google_calendar")
 
-# Moindre privilège : lecture/écriture des événements + lecture de la liste des calendriers
+# Scope complet Google Calendar : lecture/écriture événements + création du calendrier vocal SmartPlanner Inbox
 SCOPES: list[str] = [
-    "https://www.googleapis.com/auth/calendar.events",
-    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar",
 ]
+
+VOICE_INBOX_CALENDAR_NAME = "SmartPlanner Inbox"
+VOICE_INBOX_CALENDAR_DESCRIPTION = (
+    "Boîte de réception vocale Android pour SmartPlanner. "
+    "Dictez vos tâches sur Android dans cet agenda : SmartPlanner les planifiera automatiquement."
+)
 
 OAUTH_SUCCESS_MESSAGE = (
     "Connexion à Google Calendar réussie ! "
@@ -478,3 +483,146 @@ class GoogleCalendarService:
                 continue
             created_items.append(self.create_event(item, calendar_id=calendar_id))
         return created_items
+
+    # ------------------------------------------------------------------
+    # Raccourci vocal Android : sous-calendrier `SmartPlanner Inbox`
+    # ------------------------------------------------------------------
+
+    def find_calendar_by_name(
+        self,
+        name: str = VOICE_INBOX_CALENDAR_NAME,
+        *,
+        calendars: Sequence[GoogleCalendarInfo] | None = None,
+    ) -> GoogleCalendarInfo | None:
+        """Recherche un calendrier Google par nom (insensible à la casse)."""
+        target = name.strip().lower()
+        if not target:
+            return None
+        cal_list = list(calendars) if calendars is not None else self.list_calendars()
+        for cal in cal_list:
+            if cal.summary.strip().lower() == target:
+                return cal
+        return None
+
+    def create_secondary_calendar(
+        self,
+        summary: str = VOICE_INBOX_CALENDAR_NAME,
+        *,
+        description: str = VOICE_INBOX_CALENDAR_DESCRIPTION,
+    ) -> GoogleCalendarInfo:
+        """Crée un sous-calendrier Google secondaire (idempotent s'il existe déjà)."""
+        existing = self.find_calendar_by_name(summary)
+        if existing is not None:
+            logger.info("Calendrier secondaire '%s' déjà existant (%s).", summary, existing.id)
+            return existing
+
+        service = self._get_service()
+        body = {
+            "summary": summary,
+            "description": description,
+            "timeZone": self._timezone_name,
+        }
+        try:
+            created = service.calendars().insert(body=body).execute()
+        except HttpError as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status == 403:
+                raise GoogleCalendarError(
+                    "Autorisation Google insuffisante pour créer un agenda : "
+                    "déconnecte puis reconnecte ton compte Google Calendar dans Réglages."
+                ) from exc
+            raise GoogleCalendarError(
+                f"Impossible de créer l'agenda « {summary} » : {exc}"
+            ) from exc
+
+        cal_info = GoogleCalendarInfo(
+            id=str(created.get("id") or ""),
+            summary=str(created.get("summary") or summary),
+            primary=False,
+            access_role="owner",
+        )
+        logger.info("Calendrier secondaire créé : %s (%s)", cal_info.summary, cal_info.id)
+        return cal_info
+
+    def fetch_inbox_tasks(
+        self,
+        calendar_id: str,
+        *,
+        lookback_days: int = 30,
+        horizon_days: int = 60,
+    ) -> list[dict[str, str]]:
+        """Lit les événements dictés dans `SmartPlanner Inbox` pour les importer en tâches brutes."""
+        service = self._get_service()
+        now_local = datetime.now(self._tz)
+        time_min = (now_local - timedelta(days=lookback_days)).isoformat()
+        time_max = (now_local + timedelta(days=horizon_days)).isoformat()
+
+        tasks: list[dict[str, str]] = []
+        seen_ids: set[str] = set()
+        page_token: str | None = None
+
+        try:
+            while True:
+                response = (
+                    service.events()
+                    .list(
+                        calendarId=calendar_id,
+                        timeMin=time_min,
+                        timeMax=time_max,
+                        singleEvents=True,
+                        orderBy="startTime",
+                        pageToken=page_token,
+                    )
+                    .execute()
+                )
+                for item in response.get("items", []):
+                    if item.get("status") == "cancelled":
+                        continue
+                    event_id = str(item.get("id") or "").strip()
+                    if not event_id or event_id in seen_ids:
+                        continue
+                    summary = str(item.get("summary") or "").strip()
+                    description = str(item.get("description") or "").strip()
+                    if not summary and not description:
+                        continue
+
+                    if summary and description and description.lower() not in summary.lower():
+                        raw_text = f"{summary} — {description}"
+                    else:
+                        raw_text = summary or description
+
+                    seen_ids.add(event_id)
+                    tasks.append(
+                        {
+                            "event_id": event_id,
+                            "summary": summary or raw_text,
+                            "raw_text": raw_text,
+                            "calendar_id": calendar_id,
+                        }
+                    )
+
+                page_token = response.get("nextPageToken")
+                if not page_token:
+                    break
+        except HttpError as exc:
+            raise GoogleCalendarError(
+                f"Impossible de lire les tâches vocales dans {VOICE_INBOX_CALENDAR_NAME} : {exc}"
+            ) from exc
+
+        return tasks
+
+    def delete_event(self, calendar_id: str, event_id: str) -> bool:
+        """Supprime un événement d'un calendrier Google (tolère 404/410 s'il n'existe plus)."""
+        service = self._get_service()
+        try:
+            service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+            logger.info("Événement %s supprimé de %s.", event_id, calendar_id)
+            return True
+        except HttpError as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status in (404, 410):
+                logger.debug("Événement %s déjà absent de %s.", event_id, calendar_id)
+                return True
+            raise GoogleCalendarError(
+                f"Impossible de supprimer l'événement {event_id} : {exc}"
+            ) from exc

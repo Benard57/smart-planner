@@ -469,3 +469,100 @@ def test_bridge_groceries_optimization_and_appearance_presets(tmp_path: Path) ->
     )
     assert conf_resp["ok"] is True
     fake_google.create_event.assert_called_once()
+
+
+def test_bridge_android_voice_inbox_detection_creation_import_and_cleanup(tmp_path: Path) -> None:
+    bridge, fake_google, fake_gemini_client, _cfg_manager = _build_test_bridge(tmp_path)
+
+    # 1. Vérifier les éléments UI pour SmartPlanner Inbox dans index.html et app.js
+    index_html = get_web_index_path().read_text(encoding="utf-8")
+    app_js = (get_web_index_path().parent / "app.js").read_text(encoding="utf-8")
+    assert "card-voice-inbox" in index_html
+    assert "btn-create-voice-inbox" in index_html
+    assert "SmartPlanner Inbox" in index_html
+    assert "create_voice_inbox_calendar" in app_js
+
+    # 2. Avant création : voice_inbox_exists == False
+    fake_google.fetch_inbox_tasks.return_value = []
+    init_resp = bridge.get_initial_state()
+    assert init_resp["ok"] is True
+    assert init_resp["data"]["voice_inbox_exists"] is False
+    assert init_resp["data"]["voice_inbox_tasks"] == []
+
+    # 3. Création via create_voice_inbox_calendar()
+    inbox_cal = GoogleCalendarInfo(
+        id="inbox-android@group.calendar.google.com",
+        summary="SmartPlanner Inbox",
+        primary=False,
+    )
+    fake_google.create_secondary_calendar.return_value = inbox_cal
+    fake_google.list_calendars.return_value = [
+        GoogleCalendarInfo(id="alice@gmail.com", summary="alice@gmail.com", primary=True),
+        GoogleCalendarInfo(id="edt-uphf@group.calendar.google.com", summary="EDT UPHF Android"),
+        inbox_cal,
+    ]
+    fake_google.fetch_inbox_tasks.return_value = [
+        {
+            "event_id": "voice-ev-42",
+            "summary": "Finir le dossier avant vendredi",
+            "raw_text": "Finir le dossier avant vendredi",
+            "calendar_id": inbox_cal.id,
+        }
+    ]
+    fake_google.delete_event.return_value = True
+
+    create_resp = bridge.create_voice_inbox_calendar()
+    assert create_resp["ok"] is True
+    assert create_resp["data"]["created"] is True
+    assert create_resp["data"]["voice_inbox_exists"] is True
+    assert create_resp["data"]["voice_inbox_calendar_id"] == inbox_cal.id
+    fake_google.create_secondary_calendar.assert_called_once_with("SmartPlanner Inbox")
+
+    # 4. refresh_agenda() remonte bien les tâches vocales importées avec leur event_id
+    refresh_resp = bridge.refresh_agenda()
+    assert refresh_resp["ok"] is True
+    assert refresh_resp["data"]["voice_inbox_exists"] is True
+    assert len(refresh_resp["data"]["voice_inbox_tasks"]) == 1
+    assert refresh_resp["data"]["voice_inbox_tasks"][0]["event_id"] == "voice-ev-42"
+
+    # 5. Génération IA sur la tâche vocale puis validation -> suppression automatique dans SmartPlanner Inbox
+    now = datetime.now(PARIS).replace(hour=9, minute=0, second=0, microsecond=0)
+    prop_start = (now + timedelta(days=2)).replace(hour=14, minute=0)
+    prop_end = (now + timedelta(days=2)).replace(hour=16, minute=0)
+    fake_gemini_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(
+            {
+                "proposed_events": [
+                    {
+                        "title": "Finir le dossier",
+                        "description": "Tâche importée par la voix Android.",
+                        "start_iso": prop_start.isoformat(),
+                        "end_iso": prop_end.isoformat(),
+                        "slot_id": "S1",
+                        "original_task": "Finir le dossier avant vendredi",
+                        "rationale": "Placé sur un créneau calme.",
+                        "category": "etudes",
+                    }
+                ],
+                "unscheduled_tasks": [],
+                "assistant_summary": "Dossier planifié.",
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    gen_resp = bridge.generate_proposal(
+        [{"raw_text": "Finir le dossier avant vendredi", "inbox_event_id": "voice-ev-42"}]
+    )
+    assert gen_resp["ok"] is True
+    prop_id = gen_resp["data"]["proposed_events"][0]["id"]
+
+    # Une fois supprimé côté Google, le refresh suivant ne renvoie plus voice-ev-42
+    fake_google.fetch_inbox_tasks.return_value = []
+    confirm_resp = bridge.confirm_proposals([prop_id])
+    assert confirm_resp["ok"] is True
+    assert confirm_resp["data"]["pushed_count"] == 1
+    assert confirm_resp["data"]["cleaned_inbox_count"] == 1
+    assert confirm_resp["data"]["cleaned_inbox_event_ids"] == ["voice-ev-42"]
+    fake_google.delete_event.assert_called_once_with(inbox_cal.id, "voice-ev-42")
+    assert confirm_resp["data"]["agenda"]["voice_inbox_tasks"] == []

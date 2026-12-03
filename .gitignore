@@ -21,6 +21,7 @@ build/
 # Secrets, identifiants & configuration locale
 token.json
 credentials.json
+env
 .env
 .env.*
 config.json
