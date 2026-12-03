@@ -57,14 +57,15 @@ smart-planner/
 
 ## Compilation en exécutable Windows (`.exe`)
 
-Une fois l'application complète et `credentials.json` présent à la racine :
+Une fois l'application complète, avec `credentials.json` (et optionnellement un fichier `.env` contenant `DEFAULT_GEMINI_API_KEY=...`) présents à la racine :
 
 ```powershell
-pyinstaller --noconsole --onefile --name "SmartPlanner" `
+pyinstaller --onefile --windowed --name "SmartPlanner" `
   --collect-all customtkinter `
   --collect-data tzdata `
   --add-data "assets;assets" `
   --add-data "credentials.json;." `
+  --add-data ".env;." `
   src/main.py
 ```
 

@@ -15,7 +15,7 @@ requests>=2.32.0
 python-dateutil>=2.9.0
 
 # Intelligence & Placement structuré (Gemini SDK officiel)
-google-genai>=1.0.0
+google-genai>=3.5.0
 pydantic>=2.9.0
 
 # Base IANA indispensable pour zoneinfo sous Windows / PyInstaller

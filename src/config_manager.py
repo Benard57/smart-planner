@@ -1,0 +1,205 @@
+"""Gestion atomique et résiliente de `%LOCALAPPDATA%\\SmartPlanner\\config.json`.
+
+Gère notamment :
+- l'initialisation automatique au premier lancement avec hydratation de la clé
+  API Gemini par défaut (issue de `DEFAULT_GEMINI_API_KEY` ou du `.env` embarqué),
+- la modification/surcharge de la clé par l'utilisatrice depuis l'onglet Réglages,
+- l'écriture atomique (`.tmp` + `os.replace`) pour éviter toute corruption de fichier,
+- la sauvegarde de secours d'un fichier corrompu avant réinitialisation propre.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from src.models import AppConfig
+from src.paths import get_config_path, get_default_gemini_api_key
+
+logger = logging.getLogger("smartplanner.config")
+
+
+class ConfigManager:
+    """Charge, valide et persiste `AppConfig` de façon thread-safe."""
+
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        env_path: Path | None = None,
+    ) -> None:
+        self._data_dir = data_dir
+        self._env_path = env_path
+        self._lock = threading.RLock()
+        self._cached_config: AppConfig | None = None
+
+    @property
+    def config_path(self) -> Path:
+        """Chemin complet vers `config.json`."""
+        return get_config_path(self._data_dir)
+
+    def _resolve_default_api_key(self) -> str:
+        return get_default_gemini_api_key(env_path=self._env_path)
+
+    def _hydrate_default_api_key(self, config: AppConfig) -> tuple[AppConfig, bool]:
+        """Injecte la clé API Gemini par défaut si aucune clé utilisateur n'est définie.
+
+        Retourne `(config, modified)`.
+        """
+        if config.gemini_api_key or config.gemini_api_key_overridden:
+            return config, False
+
+        default_key = self._resolve_default_api_key()
+        if not default_key:
+            return config, False
+
+        updated = config.model_copy(update={"gemini_api_key": default_key})
+        return updated, True
+
+    def _backup_corrupt_file(self, path: Path) -> Path | None:
+        """Renomme un `config.json` illisible afin de ne pas perdre silencieusement le contenu."""
+        if not path.is_file():
+            return None
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup_path = path.with_name(f"{path.name}.corrupt.{timestamp}.bak")
+        try:
+            os.replace(path, backup_path)
+            logger.warning("Fichier config.json corrompu sauvegardé vers %s", backup_path)
+            return backup_path
+        except OSError as exc:
+            logger.error("Impossible de sauvegarder config.json corrompu : %s", exc)
+            return None
+
+    def load(self, *, force_reload: bool = False) -> AppConfig:
+        """Charge la configuration depuis le disque ou crée les valeurs par défaut."""
+        with self._lock:
+            if self._cached_config is not None and not force_reload:
+                return self._cached_config.model_copy(deep=True)
+
+            path = self.config_path
+            if not path.is_file():
+                logger.info("Première initialisation : création de %s", path)
+                config = AppConfig()
+                config, _ = self._hydrate_default_api_key(config)
+                return self.save(config)
+
+            try:
+                raw_text = path.read_text(encoding="utf-8")
+                raw_data = json.loads(raw_text)
+                config = AppConfig.model_validate(raw_data)
+            except (OSError, json.JSONDecodeError, ValidationError) as exc:
+                logger.warning("Erreur lors de la lecture de %s (%s). Réinitialisation.", path, exc)
+                self._backup_corrupt_file(path)
+                config = AppConfig()
+                config, _ = self._hydrate_default_api_key(config)
+                return self.save(config)
+
+            config, hydrated = self._hydrate_default_api_key(config)
+            if hydrated:
+                logger.info("Clé API Gemini par défaut hydratée dans %s", path)
+                return self.save(config)
+
+            self._cached_config = config.model_copy(deep=True)
+            return config
+
+    def save(self, config: AppConfig) -> AppConfig:
+        """Valide et écrit `config.json` de manière atomique."""
+        with self._lock:
+            validated = AppConfig.model_validate(config.model_dump(mode="python"))
+            path = self.config_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = path.with_suffix(".json.tmp")
+
+            payload = json.dumps(
+                validated.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+            )
+
+            with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            os.replace(tmp_path, path)
+            self._cached_config = validated.model_copy(deep=True)
+            logger.debug("Configuration enregistrée dans %s", path)
+            return validated.model_copy(deep=True)
+
+    def update(self, **changes: Any) -> AppConfig:
+        """Met à jour un ou plusieurs champs racine de la configuration et sauvegarde."""
+        with self._lock:
+            current = self.load()
+            data = current.model_dump(mode="python")
+            data.update(changes)
+            updated = AppConfig.model_validate(data)
+            return self.save(updated)
+
+    def set_gemini_api_key(self, api_key: str) -> AppConfig:
+        """Enregistre une clé API Gemini saisie par l'utilisatrice dans les Réglages.
+
+        - Si une clé différente de la clé embarquée est saisie (ou si l'utilisatrice
+          la vide volontairement), `gemini_api_key_overridden` passe à `True` afin
+          de respecter son choix.
+        """
+        with self._lock:
+            current = self.load()
+            cleaned = api_key.strip()
+            default_key = self._resolve_default_api_key()
+            overridden = cleaned != default_key
+            updated = current.model_copy(
+                update={
+                    "gemini_api_key": cleaned,
+                    "gemini_api_key_overridden": overridden,
+                }
+            )
+            return self.save(updated)
+
+    def restore_default_gemini_api_key(self) -> AppConfig:
+        """Réapplique la clé API Gemini par défaut (embarquée ou variable d'environnement)."""
+        with self._lock:
+            current = self.load()
+            default_key = self._resolve_default_api_key()
+            updated = current.model_copy(
+                update={
+                    "gemini_api_key": default_key,
+                    "gemini_api_key_overridden": False,
+                }
+            )
+            return self.save(updated)
+
+    def get_effective_gemini_api_key(self, config: AppConfig | None = None) -> str:
+        """Retourne la clé API Gemini effectivement utilisable au runtime."""
+        cfg = config if config is not None else self.load()
+        if cfg.gemini_api_key:
+            return cfg.gemini_api_key
+        if not cfg.gemini_api_key_overridden:
+            return self._resolve_default_api_key()
+        return ""
+
+    def has_embedded_default_api_key(self) -> bool:
+        """Indique si une clé Gemini par défaut est embarquée dans ce build/environnement."""
+        return bool(self._resolve_default_api_key())
+
+    def reset_to_defaults(self, *, preserve_api_key: bool = True) -> AppConfig:
+        """Réinitialise la configuration aux valeurs par défaut."""
+        with self._lock:
+            previous = self.load() if self.config_path.is_file() else None
+            fresh = AppConfig()
+            if preserve_api_key and previous is not None and previous.gemini_api_key:
+                fresh = fresh.model_copy(
+                    update={
+                        "gemini_api_key": previous.gemini_api_key,
+                        "gemini_api_key_overridden": previous.gemini_api_key_overridden,
+                    }
+                )
+            else:
+                fresh, _ = self._hydrate_default_api_key(fresh)
+            return self.save(fresh)

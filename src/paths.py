@@ -1,0 +1,232 @@
+"""Gestion centralisée des chemins, ressources PyInstaller et journaux.
+
+Ce module garantit un fonctionnement identique :
+- en développement local (`python -m src.main`),
+- une fois compilé en exécutable Windows `--onefile --windowed` (`sys._MEIPASS`).
+
+Les données persistantes (config.json, token.json, cache .ics, logs) sont
+toujours stockées dans `%LOCALAPPDATA%\\SmartPlanner` afin de ne jamais
+écrire dans le répertoire de l'exécutable.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+APP_NAME = "SmartPlanner"
+DATA_DIR_ENV_VAR = "SMARTPLANNER_DATA_DIR"
+DEFAULT_GEMINI_ENV_VAR = "DEFAULT_GEMINI_API_KEY"
+FALLBACK_GEMINI_ENV_VAR = "GEMINI_API_KEY"
+
+
+def is_frozen() -> bool:
+    """Indique si l'application tourne depuis un binaire PyInstaller."""
+    return bool(getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"))
+
+
+def get_bundle_dir() -> Path:
+    """Retourne le répertoire des ressources en lecture seule.
+
+    - En mode compilé PyInstaller : `sys._MEIPASS`.
+    - En développement : racine du projet (`smart-planner/`).
+    """
+    if is_frozen():
+        return Path(getattr(sys, "_MEIPASS"))
+    return Path(__file__).resolve().parent.parent
+
+
+def get_resource_path(*parts: str | Path) -> Path:
+    """Résout un chemin vers une ressource embarquée (assets, credentials.json, .env)."""
+    return get_bundle_dir().joinpath(*parts)
+
+
+def get_app_data_dir(override: Path | None = None) -> Path:
+    """Retourne et crée le dossier de données utilisateur persistantes.
+
+    Priorité :
+    1. Argument explicite `override` (utile pour les tests unitaires).
+    2. Variable d'environnement `SMARTPLANNER_DATA_DIR`.
+    3. `%LOCALAPPDATA%\\SmartPlanner` sous Windows (ou repli utilisateur).
+    """
+    if override is not None:
+        base_dir = Path(override)
+    elif env_override := os.environ.get(DATA_DIR_ENV_VAR, "").strip():
+        base_dir = Path(env_override)
+    else:
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            base_dir = Path(local_app_data) / APP_NAME
+        else:
+            base_dir = Path.home() / "AppData" / "Local" / APP_NAME
+
+    base_dir.mkdir(parents=True, exist_ok=True)
+    return base_dir
+
+
+def get_config_path(data_dir: Path | None = None) -> Path:
+    """Chemin vers `%LOCALAPPDATA%\\SmartPlanner\\config.json`."""
+    return get_app_data_dir(data_dir) / "config.json"
+
+
+def get_token_path(data_dir: Path | None = None) -> Path:
+    """Chemin vers `%LOCALAPPDATA%\\SmartPlanner\\token.json`."""
+    return get_app_data_dir(data_dir) / "token.json"
+
+
+def get_cache_dir(data_dir: Path | None = None) -> Path:
+    """Dossier de cache local (`%LOCALAPPDATA%\\SmartPlanner\\cache`)."""
+    cache_dir = get_app_data_dir(data_dir) / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def get_ics_cache_path(data_dir: Path | None = None) -> Path:
+    """Fichier de cache local pour le dernier emploi du temps `.ics` téléchargé."""
+    return get_cache_dir(data_dir) / "timetable.ics"
+
+
+def get_logs_dir(data_dir: Path | None = None) -> Path:
+    """Dossier des journaux (`%LOCALAPPDATA%\\SmartPlanner\\logs`)."""
+    logs_dir = get_app_data_dir(data_dir) / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    return logs_dir
+
+
+def get_log_file_path(data_dir: Path | None = None) -> Path:
+    """Fichier principal de journalisation rotative."""
+    return get_logs_dir(data_dir) / "smartplanner.log"
+
+
+def get_credentials_path(data_dir: Path | None = None) -> Path | None:
+    """Localise `credentials.json` (OAuth 2.0 Desktop App).
+
+    Ordre de recherche :
+    1. `%LOCALAPPDATA%\\SmartPlanner\\credentials.json` (surcharge locale possible)
+    2. Ressource embarquée (`sys._MEIPASS/credentials.json` ou racine du projet)
+    """
+    candidates = [
+        get_app_data_dir(data_dir) / "credentials.json",
+        get_resource_path("credentials.json"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    """Parse un fichier `.env` simple sans dépendance externe.
+
+    Supporte les commentaires `#`, le préfixe `export `, les guillemets simples
+    ou doubles et le BOM UTF-8.
+    """
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return values
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+
+        if value and value[0] in ("'", '"'):
+            quote = value[0]
+            closing_idx = value.find(quote, 1)
+            if closing_idx != -1:
+                value = value[1:closing_idx]
+            else:
+                value = value[1:]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].strip()
+
+        values[key] = value
+
+    return values
+
+
+def load_bundled_env(env_path: Path | None = None) -> dict[str, str]:
+    """Charge les variables du fichier `.env` embarqué ou à la racine du projet."""
+    target = env_path if env_path is not None else get_resource_path(".env")
+    return parse_env_file(target)
+
+
+def get_default_gemini_api_key(env_path: Path | None = None) -> str:
+    """Récupère la clé API Gemini par défaut (environnement ou `.env` embarqué).
+
+    Ordre de priorité :
+    1. Variable d'environnement `DEFAULT_GEMINI_API_KEY`
+    2. `DEFAULT_GEMINI_API_KEY` dans le fichier `.env` (racine projet ou `sys._MEIPASS`)
+    3. Variable d'environnement `GEMINI_API_KEY`
+    4. `GEMINI_API_KEY` dans le fichier `.env`
+    """
+    bundled_env = load_bundled_env(env_path=env_path)
+
+    candidates = (
+        os.environ.get(DEFAULT_GEMINI_ENV_VAR, ""),
+        bundled_env.get(DEFAULT_GEMINI_ENV_VAR, ""),
+        os.environ.get(FALLBACK_GEMINI_ENV_VAR, ""),
+        bundled_env.get(FALLBACK_GEMINI_ENV_VAR, ""),
+    )
+    for candidate in candidates:
+        cleaned = candidate.strip()
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def setup_logging(
+    level: int = logging.INFO,
+    data_dir: Path | None = None,
+) -> logging.Logger:
+    """Configure la journalisation rotative dans `%LOCALAPPDATA%\\SmartPlanner\\logs`.
+
+    Idempotent : n'ajoute pas de handlers en double si appelée plusieurs fois.
+    """
+    logger = logging.getLogger("smartplanner")
+    logger.setLevel(level)
+
+    if logger.handlers:
+        return logger
+
+    formatter = logging.Formatter(
+        fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+    file_handler = RotatingFileHandler(
+        filename=get_log_file_path(data_dir),
+        maxBytes=1_048_576,  # 1 Mo
+        backupCount=3,
+        encoding="utf-8",
+    )
+    file_handler.setLevel(level)
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+
+    if not is_frozen() and sys.stderr is not None:
+        stream_handler = logging.StreamHandler(sys.stderr)
+        stream_handler.setLevel(level)
+        stream_handler.setFormatter(formatter)
+        logger.addHandler(stream_handler)
+
+    logger.propagate = False
+    return logger
