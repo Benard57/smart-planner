@@ -1339,8 +1339,26 @@ select.input {
 .proposal-top-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.proposal-time-editor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+}
+
+.btn-advance {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .btn-postpone {

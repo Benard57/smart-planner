@@ -385,3 +385,126 @@ def test_gemini_503_unavailable_retries_once_before_fallback(monkeypatch: pytest
     )
     assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
     assert len(proposal.proposed_events) == 1
+
+
+def test_advance_task_moves_tuesday_slot_to_weekend_before_monday_and_manual_edit(tmp_path: Path) -> None:
+    """Vérifie `SmartPlannerBridge.advance_task()` (mardi -> week-end avant lundi, avec assouplissement week-end)
+    ainsi que l'édition manuelle `reschedule_proposal_manual()`."""
+    data_dir = tmp_path / "appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    cfg = cfg_manager.load()
+    cfg = cfg.model_copy(
+        update={
+            "transport": TransportConfig(enabled=False),
+            "constraints": ConstraintsConfig(commute_minutes=0),
+            "work_intensity": "balanced",
+        }
+    )
+    cfg_manager.save(cfg)
+
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+    fake_google.list_calendars.return_value = []
+    fake_google.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+    )
+    bridge._has_synced_once = True  # noqa: SLF001
+
+    # Le week-end a déjà 3h de tâches (plafond balanced atteint), et un rattrapage a débordé au mardi 8 déc 14h00
+    sat_existing = ValidatedProposedEvent(
+        id="prop-sat-full",
+        title="Réviser mathématiques",
+        start=_dt(2026, 12, 5, 9, 0),
+        end=_dt(2026, 12, 5, 12, 0),
+        slot_id="S1",
+        original_task="Réviser mathématiques",
+        rationale="Samedi matin.",
+    )
+    tue_rattrapage = ValidatedProposedEvent(
+        id="prop-tue-cours",
+        title="Rattraper cours d'électromagnétisme",
+        start=_dt(2026, 12, 8, 14, 0),  # Mardi 8 déc
+        end=_dt(2026, 12, 8, 15, 30),
+        slot_id="S9",
+        original_task="Rattraper cours d'électromagnétisme",
+        rationale="Mardi après-midi.",
+    )
+    bridge._proposals = [sat_existing, tue_rattrapage]  # noqa: SLF001
+
+    # Clic sur « Avancer » le samedi 5 déc à 08h00 : doit déplacer le créneau de mardi vers le week-end avant lundi 08h00
+    adv_resp = bridge.advance_task("prop-tue-cours", now_iso="2026-12-05T08:00:00+01:00")
+    assert adv_resp["ok"] is True
+    advanced = adv_resp["data"]["advanced_event"]
+    new_start = datetime.fromisoformat(advanced["start_iso"])
+    assert new_start < _dt(2026, 12, 7, 8, 0)  # bien avancé dans le week-end avant lundi 08:00 !
+    assert advanced["duration_minutes"] == 90
+    assert not re.search(r"\bS\d+\b", advanced["rationale"])
+
+    # Édition manuelle (« Modifier l'heure ») -> dimanche 6 déc à 10h30
+    man_resp = bridge.reschedule_proposal_manual(advanced["id"], "2026-12-06T10:30:00")
+    assert man_resp["ok"] is True
+    manual_ev = man_resp["data"]["updated_event"]
+    assert datetime.fromisoformat(manual_ev["start_iso"]) == _dt(2026, 12, 6, 10, 30)
+    assert datetime.fromisoformat(manual_ev["end_iso"]) == _dt(2026, 12, 6, 12, 0)
+
+
+def test_coursework_before_monday_priority_beats_non_urgent_tasks_on_weekend() -> None:
+    """Les rattrapages de cours / révisions / TP sont prioritaires avant lundi 08h00 et repoussent CV/ménage/cadeaux à lundi+."""
+    from src.core.scheduler import is_coursework_priority_task
+
+    assert is_coursework_priority_task("Rattraper le cours d'analyse") is True
+    assert is_coursework_priority_task("Préparer le TP d'optique") is True
+    assert is_coursework_priority_task("Réviser le partiel") is True
+    assert is_coursework_priority_task("Faire les courses") is False  # pas de faux positif sur "courses" !
+    assert is_coursework_priority_task("Mettre à jour mon CV") is False
+
+    # 1. Prompt Gemini : mentionne explicitement l'échéance avant lundi 08:00 sur le rattrapage uniquement
+    svc = GeminiSchedulerService(api_key="AIza-test", client=MagicMock())
+    prompt = svc.build_prompt(
+        now=_dt(2026, 12, 5, 9, 0),
+        tasks=[
+            TaskItem(title="Mettre à jour mon CV", duration_minutes=60),
+            TaskItem(title="Rattraper cours de physique", duration_minutes=120),
+        ],
+        free_slots=[
+            FreeSlot(slot_id="S1", start=_dt(2026, 12, 5, 9, 0), end=_dt(2026, 12, 5, 12, 0))
+        ],
+    )
+    assert "avant le prochain lundi 08:00" in prompt
+
+    # 2. En mode local (balanced = 3h max le week-end), même si CV et ménage sont listés EN PREMIER,
+    #    le rattrapage de cours (2h) et le TP (1h) passent en priorité avant lundi 08h00 et repoussent CV/ménage en semaine 2 !
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+        work_intensity="balanced",
+    )
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
+
+    tasks = [
+        TaskItem(title="Mettre à jour mon CV", duration_minutes=60),
+        TaskItem(title="Ranger l'appartement", duration_minutes=60),
+        TaskItem(title="Rattraper cours de physique", duration_minutes=120),
+        TaskItem(title="Préparer TP d'optique", duration_minutes=60),
+    ]
+    res = generate_schedule_proposal(
+        tasks=tasks,
+        events=[],
+        config=cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 5, 9, 0),  # Samedi 5 déc
+    )
+    by_title = {ev.title: ev for ev in res.proposed_events}
+    monday_8am = _dt(2026, 12, 7, 8, 0)
+
+    # Les 2 tâches scolaires (2h + 1h = 3h) sont placées sur le week-end AVANT lundi 08h00
+    assert by_title["Rattraper cours de physique"].end <= monday_8am
+    assert by_title["Préparer TP d'optique"].end <= monday_8am
+    # Les tâches sans échéance (CV et rangement) débordent naturellement à partir du lundi 7 déc !
+    assert by_title["Mettre à jour mon CV"].start.date() >= monday_8am.date()
+    assert by_title["Ranger l'appartement"].start.date() >= monday_8am.date()

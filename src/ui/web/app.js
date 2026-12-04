@@ -427,6 +427,19 @@
         const warnHtml = prop.warning
           ? `<div class="proposal-warning">Ajustement auto : ${escapeHtml(prop.warning)}</div>`
           : "";
+        const startDatePart = prop.start_iso ? String(prop.start_iso).slice(0, 10) : "";
+        const startTimePart = prop.start_iso ? String(prop.start_iso).slice(11, 16) : "";
+        const isEditingTime = state.editingProposalId === prop.id;
+        const editBarHtml = isEditingTime
+          ? `
+              <div class="proposal-time-editor" data-prop-id="${escapeHtml(prop.id)}">
+                <input type="date" class="input input-compact prop-edit-date" value="${escapeHtml(startDatePart)}" aria-label="Date" />
+                <input type="time" class="input input-compact prop-edit-time" value="${escapeHtml(startTimePart)}" step="300" aria-label="Heure de début" />
+                <button class="btn btn-primary btn-sm" type="button" data-action="save-proposal-time" data-prop-id="${escapeHtml(prop.id)}">OK</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-action="cancel-proposal-time" data-prop-id="${escapeHtml(prop.id)}">Annuler</button>
+              </div>
+            `
+          : "";
         return `
           <div class="proposal-card ${uncheckedCls}" data-prop-id="${escapeHtml(prop.id)}">
             <input class="proposal-check" type="checkbox" data-prop-id="${escapeHtml(prop.id)}" ${checkedAttr} aria-label="Sélectionner ${escapeHtml(prop.title)}" />
@@ -436,15 +449,30 @@
                 <div class="proposal-top-actions">
                   <span class="pill pill-ai">${escapeHtml(prop.duration_label)}</span>
                   <button
+                    class="btn-postpone btn-advance"
+                    type="button"
+                    data-action="advance-proposal"
+                    data-prop-id="${escapeHtml(prop.id)}"
+                    title="Avancer vers le créneau libre compatible le plus tôt possible"
+                  >Avancer</button>
+                  <button
                     class="btn-postpone"
                     type="button"
                     data-action="postpone-proposal"
                     data-prop-id="${escapeHtml(prop.id)}"
                     title="Exclure ce créneau et replacer sur le prochain créneau libre compatible"
                   >Reporter</button>
+                  <button
+                    class="btn-postpone"
+                    type="button"
+                    data-action="edit-proposal-time"
+                    data-prop-id="${escapeHtml(prop.id)}"
+                    title="Choisir manuellement la date et l'heure de début"
+                  >Modifier l'heure</button>
                 </div>
               </div>
               <div class="proposal-time">${escapeHtml(prop.day_label)} · ${escapeHtml(prop.time_range)}</div>
+              ${editBarHtml}
               <div class="proposal-rationale">${escapeHtml(prop.rationale)}</div>
               ${warnHtml}
             </div>
@@ -746,6 +774,41 @@
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderProposalsList();
       showToast(data.message || "Tâche reportée sur le prochain créneau libre !", "success", 5000);
+    } catch (err) {
+      showToast(err.message, "error", 5500);
+    }
+  }
+
+  async function handleAdvanceProposal(propId) {
+    try {
+      const data = await callApi("advance_task", propId);
+      if (Array.isArray(data.proposed_events)) {
+        state.proposals = data.proposed_events;
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      state.editingProposalId = null;
+      renderProposalsList();
+      showToast(data.message || "Créneau avancé au plus tôt !", "success", 5000);
+    } catch (err) {
+      showToast(err.message, "error", 5500);
+    }
+  }
+
+  async function handleSaveManualProposalTime(propId, dateVal, timeVal) {
+    if (!dateVal || !timeVal) {
+      showToast("Choisis une date et une heure de début.", "warn");
+      return;
+    }
+    try {
+      const isoLocal = `${dateVal}T${timeVal}:00`;
+      const data = await callApi("reschedule_proposal_manual", propId, isoLocal);
+      if (Array.isArray(data.proposed_events)) {
+        state.proposals = data.proposed_events;
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      state.editingProposalId = null;
+      renderProposalsList();
+      showToast(data.message || "Horaire mis à jour !", "success", 4500);
     } catch (err) {
       showToast(err.message, "error", 5500);
     }
@@ -2201,11 +2264,36 @@
       updateConfirmButton();
     });
     $("proposals-list-container").addEventListener("click", (ev) => {
-      const btn = ev.target.closest('button[data-action="postpone-proposal"]');
+      const btn = ev.target.closest("button[data-action]");
       if (!btn) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      handlePostponeItem(btn.dataset.propId, "proposal");
+      const action = btn.dataset.action;
+      const pid = btn.dataset.propId;
+      if (action === "advance-proposal") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleAdvanceProposal(pid);
+      } else if (action === "postpone-proposal") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handlePostponeItem(pid, "proposal");
+      } else if (action === "edit-proposal-time") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        state.editingProposalId = state.editingProposalId === pid ? null : pid;
+        renderProposalsList();
+      } else if (action === "cancel-proposal-time") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        state.editingProposalId = null;
+        renderProposalsList();
+      } else if (action === "save-proposal-time") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const editor = btn.closest(".proposal-time-editor");
+        const dateVal = editor ? editor.querySelector(".prop-edit-date").value : "";
+        const timeVal = editor ? editor.querySelector(".prop-edit-time").value : "";
+        handleSaveManualProposalTime(pid, dateVal, timeVal);
+      }
     });
 
     // Sélecteur de rythme hebdomadaire (Relax / Équilibré / Productive)

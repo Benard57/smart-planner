@@ -93,6 +93,7 @@ RÈGLES IMPÉRATIVES :
    INTERDICTION ABSOLUE : ne cite JAMAIS les identifiants techniques internes de créneaux (`S1`, `S2`, `S8`, `slot_id`...) dans `rationale`, `description`, `title` ou `assistant_summary` ! Utilise uniquement le langage naturel (« samedi après-midi », « dimanche matin », « lundi en fin de journée »). Réserve `S1`, `S2`... exclusivement au champ JSON `slot_id`.
 10. RÈGLE COMMERCES FERMÉS LE DIMANCHE : en France, toute tâche impliquant des achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est STRICTEMENT INTERDITE le dimanche. Place ces tâches uniquement du lundi au samedi entre 09:30 et 19:00.
 11. ÉQUILIBRE TRAVAIL / PLAISIR & HORIZON 14 JOURS : respecte le rythme hebdomadaire demandé (`relax`, `balanced` ou `productive`). Ne sature pas le week-end : fais déborder naturellement les tâches non urgentes sur la semaine suivante (J+7 à J+14).
+12. PRIORITÉ ÉCHÉANCES SCOLAIRES (« AVANT LUNDI ») : toute tâche scolaire contenant `rattraper`, `cours`, `réviser`, `tp`, `td`, `présentation`, `devoir` ou `partiel` a une priorité haute et une échéance implicite avant le prochain lundi 08:00. Place ces tâches scolaires en priorité pendant le week-end en cours (avant lundi matin), en repoussant si nécessaire les tâches sans échéance (CV, ménage, cadeaux, rangement...) à partir de lundi ou mardi.
 """
 
 
@@ -145,6 +146,16 @@ _SLOT_JARGON_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _SLOT_JARGON_CODE_RE = re.compile(r"\bS\d+\b")
+_COURSEWORK_PRIORITY_RE = re.compile(
+    r"\b(?:rattraper|rattrapage|cours|revis\w*|tp|td|presentation|devoir\w*|partiel\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_coursework_priority(text: str) -> bool:
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    ascii_low = "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+    return bool(_COURSEWORK_PRIORITY_RE.search(ascii_low))
 
 
 def sanitize_natural_text(text: str) -> str:
@@ -483,6 +494,7 @@ class GeminiSchedulerService:
             f"Pause minimale souhaitée entre deux tâches consécutives dans un même créneau : {break_minutes} minutes.",
             f"Rythme hebdomadaire souhaité : {intensity_guidelines}",
             "Règle commerces : toute tâche d'achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est INTERDITE le dimanche (magasins fermés en France) et doit être placée du lundi au samedi entre 09:30 et 19:00.",
+            "Priorité scolaire : les tâches de révision, rattrapage de cours, TP, TD, devoir, présentation ou partiel ont une échéance implicite avant le prochain lundi 08:00 — place-les en priorité sur le week-end en cours et repousse si besoin les tâches sans échéance (CV, ménage, cadeaux) à lundi/mardi.",
             "Langage naturel obligatoire : ne mentionne JAMAIS les codes internes `S1`, `S2`, `S8`... dans `rationale`, `description` ou `assistant_summary` (parle uniquement de jours et moments : « samedi matin », « lundi après-midi »).",
             "",
             "=== CRÉNEAUX LIBRES DISPONIBLES (seuls créneaux autorisés) ===",
@@ -567,11 +579,19 @@ class GeminiSchedulerService:
                     meta_parts.append(
                         f"laisser au moins {item.buffer_before_next_event_min} min libres avant l'événement suivant"
                     )
+                if _is_coursework_priority(raw):
+                    meta_parts.append("priorité scolaire haute — échéance implicite avant le prochain lundi 08:00")
                 suffix = f" [{' | '.join(meta_parts)}]" if meta_parts else ""
                 lines.append(f"{idx}. {raw}{suffix}")
             else:
+                raw_str = str(item).strip()
+                cw_note = (
+                    " | priorité scolaire haute — échéance implicite avant le prochain lundi 08:00"
+                    if _is_coursework_priority(raw_str)
+                    else ""
+                )
                 lines.append(
-                    f"{idx}. {str(item).strip()} [durée Auto — estime une durée réaliste selon la nature de la tâche]"
+                    f"{idx}. {raw_str} [durée Auto — estime une durée réaliste selon la nature de la tâche{cw_note}]"
                 )
 
         lines.extend(

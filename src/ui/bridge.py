@@ -26,6 +26,7 @@ from src.core.scheduler import (
     SchedulingResult,
     SmartScheduler,
     add_impromptu_event_and_reschedule,
+    advance_proposed_event,
     build_constraint_blocks,
     build_dynamic_rule_events,
     build_routine_events,
@@ -895,6 +896,144 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de postpone_task")
             return _err(f"Erreur lors du report automatique : {exc}")
+
+    def advance_task(
+        self,
+        item_id: str,
+        *,
+        now_iso: str = "",
+    ) -> dict[str, Any]:
+        """Avance un créneau proposé vers le créneau libre compatible le plus tôt possible avant sa date actuelle."""
+        try:
+            clean_id = str(item_id or "").strip()
+            with self._lock:
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                target_prop = next((p for p in self._proposals if p.id == clean_id), None)
+                if target_prop is None:
+                    return _err("Ce créneau proposé est introuvable.")
+
+                other_proposals = [p for p in self._proposals if p.id != clean_id]
+                now_dt = (
+                    datetime.fromisoformat(now_iso.strip().replace("Z", "+00:00"))
+                    if now_iso and now_iso.strip()
+                    else None
+                )
+
+                advanced, updated_others, message = advance_proposed_event(
+                    title=target_prop.title,
+                    original_task=target_prop.original_task or target_prop.title,
+                    duration_minutes=target_prop.duration_minutes,
+                    current_start=target_prop.start,
+                    current_end=target_prop.end,
+                    existing_events=self._events,
+                    other_proposals=other_proposals,
+                    config=self._config,
+                    category=target_prop.category,
+                    transvilles_service=self._transvilles_service,
+                    now=now_dt,
+                )
+                if advanced is None:
+                    return _err(message)
+
+                next_proposals = sorted(
+                    list(updated_others) + [advanced],
+                    key=lambda p: (p.start, p.end, p.title),
+                )
+                self._proposals = next_proposals
+                agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "advanced_event": _serialize_proposal(advanced),
+                        "proposed_events": [_serialize_proposal(p) for p in self._proposals],
+                        "message": message,
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de advance_task")
+            return _err(f"Erreur lors de l'avancement automatique : {exc}")
+
+    def reschedule_proposal_manual(
+        self,
+        proposal_id: str,
+        new_start_iso: str,
+        duration_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        """Modifie manuellement la date et l'heure de début d'un créneau proposé."""
+        try:
+            clean_id = str(proposal_id or "").strip()
+            raw_iso = str(new_start_iso or "").strip()
+            if not raw_iso:
+                return _err("Indique une date et une heure valides.")
+
+            with self._lock:
+                target_prop = next((p for p in self._proposals if p.id == clean_id), None)
+                if target_prop is None:
+                    return _err("Ce créneau proposé est introuvable.")
+
+                tz = self._config.get_zoneinfo()
+                new_start = datetime.fromisoformat(raw_iso.replace("Z", "+00:00"))
+                if new_start.tzinfo is None:
+                    new_start = new_start.replace(tzinfo=tz)
+                else:
+                    new_start = new_start.astimezone(tz)
+
+                dur_min = (
+                    max(10, min(480, int(duration_minutes)))
+                    if duration_minutes is not None
+                    else target_prop.duration_minutes
+                )
+                new_end = new_start + timedelta(minutes=dur_min)
+
+                # Détecter un éventuel conflit visuel sans bloquer le choix explicite de l'utilisatrice
+                conflict_titles: list[str] = []
+                for ev in self._events:
+                    if ev.is_all_day or ev.is_holiday:
+                        continue
+                    e_s = ev.start.astimezone(tz)
+                    e_e = ev.end.astimezone(tz)
+                    if not (new_end <= e_s or new_start >= e_e):
+                        conflict_titles.append(ev.title)
+                for other in self._proposals:
+                    if other.id == clean_id:
+                        continue
+                    if not (new_end <= other.start.astimezone(tz) or new_start >= other.end.astimezone(tz)):
+                        conflict_titles.append(other.title)
+
+                day_lbl = format_french_day_label(new_start).lower()
+                warning_msg = (
+                    f"Chevauchement détecté avec {', '.join(conflict_titles[:2])}."
+                    if conflict_titles
+                    else None
+                )
+                updated_prop = target_prop.model_copy(
+                    update={
+                        "start": new_start,
+                        "end": new_end,
+                        "rationale": f"Horaire ajusté manuellement au {day_lbl} ({new_start.strftime('%H:%M')}–{new_end.strftime('%H:%M')}).",
+                        "warning": warning_msg,
+                    }
+                )
+                self._proposals = sorted(
+                    [updated_prop if p.id == clean_id else p for p in self._proposals],
+                    key=lambda p: (p.start, p.end, p.title),
+                )
+                agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "updated_event": _serialize_proposal(updated_prop),
+                        "proposed_events": [_serialize_proposal(p) for p in self._proposals],
+                        "message": f"« {updated_prop.title} » déplacé au {day_lbl} ({new_start.strftime('%H:%M')}–{new_end.strftime('%H:%M')}).",
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de reschedule_proposal_manual")
+            return _err(f"Impossible de modifier l'horaire : {exc}")
 
     def add_impromptu_event(
         self,
