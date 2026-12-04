@@ -55,6 +55,8 @@ _NON_TEXT_MODEL_KEYWORDS = (
     "computer-use",
     "deep-research",
     "transcribe",
+    "omni",
+    "nano-banana",
 )
 _MODEL_VERSION_RE = re.compile(r"gemini-(\d+(?:\.\d+)?)")
 

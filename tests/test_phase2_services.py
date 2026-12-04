@@ -702,12 +702,21 @@ def test_resolve_gemini_model_upgrades_deprecated(tmp_path: Path) -> None:
     assert resolve_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
     assert resolve_gemini_model("") == DEFAULT_GEMINI_MODEL
 
-    # Migration automatique d'un ancien config.json pointant vers gemini-2.5-flash
-    cfg_path = tmp_path / "config.json"
-    cfg_path.write_text(json.dumps({"gemini_model": "gemini-2.5-flash"}), encoding="utf-8")
-    manager = ConfigManager(data_dir=tmp_path, env_path=tmp_path / "missing.env")
-    migrated = manager.load()
-    assert migrated.gemini_model == "gemini-3.5-flash-lite"
+    # Migration automatique d'un ancien config.json pointant vers gemini-2.5-flash / 2.0-flash / 4-hydrogen
+    for legacy in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-4-hydrogen"):
+        legacy_dir = tmp_path / legacy
+        legacy_dir.mkdir()
+        (legacy_dir / "config.json").write_text(json.dumps({"gemini_model": legacy}), encoding="utf-8")
+        manager = ConfigManager(data_dir=legacy_dir, env_path=tmp_path / "missing.env")
+        migrated = manager.load()
+        assert migrated.gemini_model == "gemini-3.5-flash-lite", legacy
+
+    # Un modèle actif choisi explicitement (ex. gemini-3.8-flash) n'est pas écrasé
+    keep_dir = tmp_path / "keep"
+    keep_dir.mkdir()
+    (keep_dir / "config.json").write_text(json.dumps({"gemini_model": "gemini-3.8-flash"}), encoding="utf-8")
+    kept = ConfigManager(data_dir=keep_dir, env_path=tmp_path / "missing.env").load()
+    assert kept.gemini_model == "gemini-3.8-flash"
 
 
 def test_gemini_service_uses_generate_content_free_tier_and_falls_back_to_3_8_flash() -> None:
@@ -796,6 +805,8 @@ def test_gemini_service_dynamic_model_discovery_via_models_list_on_404_and_402()
                 SimpleNamespace(name="models/gemini-2.0-flash", supported_actions=["generateContent"]),
                 SimpleNamespace(name="models/gemini-3.8-flash-lite-tts", supported_actions=["generateContent"]),
                 SimpleNamespace(name="models/gemini-embedding-2", supported_actions=["embedContent"]),
+                SimpleNamespace(name="models/gemini-omni-flash-preview", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.1-flash-lite-image", supported_actions=["generateContent"]),
                 SimpleNamespace(name="models/gemini-3.9-flash-lite", supported_actions=["generateContent"]),
                 SimpleNamespace(name="models/gemini-3.7-flash", supported_actions=["generateContent"]),
             ]
