@@ -862,6 +862,14 @@ def test_gemini_service_dynamic_model_discovery_via_models_list_on_404_and_402()
 def test_gemini_double_503_fails_over_under_one_second_max_two_models() -> None:
     """Sur un double 503 UNAVAILABLE, la cascade s'arrête après 2 modèles max et bascule en < 1 seconde (sans retry 2.5s)."""
     import time as _time
+    from src.services.gemini_service import (
+        GEMINI_GLOBAL_BUDGET_SECONDS,
+        GEMINI_HTTP_TIMEOUT_MS,
+    )
+
+    assert GEMINI_HTTP_TIMEOUT_MS == 10500
+    assert GEMINI_HTTP_TIMEOUT_MS >= 10000  # minimum imposé par l'API Google Gemini
+    assert GEMINI_GLOBAL_BUDGET_SECONDS == 12.0
 
     calls: list[str] = []
 

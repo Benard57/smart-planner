@@ -42,8 +42,8 @@ logger = logging.getLogger("smartplanner.gemini")
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ("gemini-3.8-flash",)
-GEMINI_HTTP_TIMEOUT_MS = 6000
-GEMINI_GLOBAL_BUDGET_SECONDS = 10.0
+GEMINI_HTTP_TIMEOUT_MS = 10500
+GEMINI_GLOBAL_BUDGET_SECONDS = 12.0
 _DEPRECATED_MODEL_PREFIXES = ("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")
 _NON_TEXT_MODEL_KEYWORDS = (
     "tts",
@@ -331,7 +331,7 @@ class GeminiSchedulerService:
         temperature: float = 0.1,
         cancel_event: threading.Event | None = None,
     ) -> str:
-        """Appelle Gemini en JSON structuré via `generate_content` (max 2 modèles, 6s/appel, budget global 10s)."""
+        """Appelle Gemini en JSON structuré via `generate_content` (max 2 modèles, 10.5s/appel, budget global 12s)."""
         if cancel_event is not None and cancel_event.is_set():
             raise GeminiResponseError("Planification IA annulée par l'utilisatrice (mode rapide).")
 
