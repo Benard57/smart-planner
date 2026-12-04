@@ -14,7 +14,7 @@ from src.ui.bridge import SmartPlannerBridge
 
 logger = logging.getLogger("smartplanner.app")
 
-WINDOW_TITLE = "SmartPlanner — Assistant Planning UPHF"
+WINDOW_TITLE = "SmartPlanner — Assistant planning"
 BG_COLOR = "#0F1117"
 
 

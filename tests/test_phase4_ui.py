@@ -74,6 +74,20 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "theme-presets-grid" in parser.ids
     assert "category-colors-grid" in parser.ids
 
+    # Vérifier le sous-titre renommé (sans UPHF) et le champ quantité clarifié
+    from src.ui.app import WINDOW_TITLE
+
+    assert WINDOW_TITLE == "SmartPlanner — Assistant planning"
+    assert "<title>SmartPlanner — Assistant planning</title>" in html_text
+    assert '<span class="brand-sub">Assistant planning</span>' in html_text
+    assert "Assistant planning UPHF" not in html_text
+    assert "Assistant Planning UPHF" not in html_text
+    assert "Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)" in html_text
+    assert 'placeholder="ex: 500 g, 1 kg, 4 unités..."' in html_text
+    assert "Qté (optionnel)" not in html_text
+    assert "E.Leclerc Express" in js_text
+    assert "Chemin Vert" in js_text
+
     # Vérifier la fiche Transvilles T1 et l'absence de Tertiales / durées manuelles par campus
     assert "Nungesser" in html_text
     assert "Campus Mont Houy" in html_text
@@ -380,19 +394,27 @@ def test_bridge_groceries_optimization_and_appearance_presets(tmp_path: Path) ->
     from src.services.gemini_service import compute_optimal_store_loop
     from src.models import default_valenciennes_stores
 
-    # Vérifier que depuis Mont Houy (50.327, 3.513), Otera (50.324, 3.516) est visité avant Auchan Petite-Forêt
-    stores = [s for s in default_valenciennes_stores() if s.name in ("Auchan", "Otera", "Picard")]
+    # Vérifier que depuis Mont Houy (50.327, 3.513) vers domicile (50.357, 3.516),
+    # la boucle enchaîne logiquement Otera -> Picard (Chemin Vert) -> E.Leclerc Express (Chemin Vert) -> Auchan Petite-Forêt
+    stores = [
+        s
+        for s in default_valenciennes_stores()
+        if s.name in ("Auchan", "Otera", "Picard", "E.Leclerc Express")
+    ]
     ordered, travel_min, shop_min = compute_optimal_store_loop(
         stores,
         departure_coords=(50.327, 3.513),
         home_coords=(50.357, 3.516),
     )
-    assert ordered[0].name == "Otera"
-    assert travel_min > 0 and shop_min == 45
+    assert [s.name for s in ordered] == ["Otera", "Picard", "E.Leclerc Express", "Auchan"]
+    assert travel_min > 0 and shop_min == 60
 
     bridge, fake_google, fake_gemini_client, cfg_manager = _build_test_bridge(tmp_path)
     init_resp = bridge.get_initial_state()
     assert init_resp["ok"] is True
+    assert any(s["name"] == "E.Leclerc Express" for s in init_resp["data"]["store_presets"])
+    picard_preset = next(s for s in init_resp["data"]["store_presets"] if s["name"] == "Picard")
+    assert "Chemin Vert" in picard_preset["area"]
     assert set(init_resp["data"]["theme_presets"].keys()) == {
         "midnight_indigo",
         "rose_quartz",

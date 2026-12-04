@@ -440,7 +440,13 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
         "soiree",
     }
     store_names = {s.name for s in cfg.favorite_stores}
-    assert {"Otera", "Auchan", "Picard", "Carrefour City", "Lidl"}.issubset(store_names)
+    assert {"Otera", "Picard", "E.Leclerc Express", "Auchan", "Carrefour City", "Lidl"}.issubset(store_names)
+
+    stores_by_name = {s.name: s for s in cfg.favorite_stores}
+    assert "Chemin Vert" in stores_by_name["Picard"].area
+    assert "Aulnoy-lez-Valenciennes" in stores_by_name["Picard"].area
+    assert "12-16 Rue Michel Moriamez" in stores_by_name["E.Leclerc Express"].area
+    assert "Aulnoy-lez-Valenciennes" in stores_by_name["E.Leclerc Express"].area
 
     with pytest.raises(ValidationError):
         AppConfig(category_colors={"cours": "not-a-hex"})
@@ -460,3 +466,51 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
     assert reloaded.category_colors["courses"] == "#2DD4BF"
     assert len(reloaded.grocery_items) == 2
     assert reloaded.grocery_items[0].store == "Otera"
+
+
+def test_config_manager_migrates_legacy_downtown_picard_and_adds_leclerc_express(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEFAULT_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    data_dir = tmp_path / "legacy_appdata"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "favorite_stores": [
+                    {
+                        "name": "Otera",
+                        "area": "Aulnoy-lez-Valenciennes (Zone Mont Houy)",
+                        "lat": 50.324,
+                        "lon": 3.516,
+                        "avg_shop_minutes": 15,
+                    },
+                    {
+                        "name": "Picard",
+                        "area": "Valenciennes Centre (Av. Clemenceau)",
+                        "lat": 50.354,
+                        "lon": 3.524,
+                        "avg_shop_minutes": 10,
+                    },
+                    {
+                        "name": "Auchan",
+                        "area": "Petite-Forêt (C.C. Aushopping)",
+                        "lat": 50.371,
+                        "lon": 3.479,
+                        "avg_shop_minutes": 20,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    migrated = manager.load()
+    by_name = {s.name: s for s in migrated.favorite_stores}
+    assert "Chemin Vert" in by_name["Picard"].area
+    assert by_name["Picard"].lat == pytest.approx(50.332)
+    assert "E.Leclerc Express" in by_name
+    assert "12-16 Rue Michel Moriamez" in by_name["E.Leclerc Express"].area

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SmartPlanner — Assistant Planning UPHF</title>
+  <title>SmartPlanner — Assistant planning</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -29,7 +29,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-title">SmartPlanner</span>
-          <span class="brand-sub">Assistant planning UPHF</span>
+          <span class="brand-sub">Assistant planning</span>
         </div>
       </div>
 
@@ -216,31 +216,42 @@
 
         <div class="card composer-card">
           <div class="grocery-add-row">
-            <input
-              type="text"
-              id="grocery-item-input"
-              class="input"
-              placeholder="Article (ex : Poulet, Beurre, Steaks hachés)"
-              autocomplete="off"
-            />
-            <select id="grocery-store-select" class="input"></select>
-            <input
-              type="text"
-              id="grocery-qty-input"
-              class="input"
-              placeholder="Qté (optionnel)"
-              autocomplete="off"
-            />
-            <button class="btn btn-secondary" id="btn-add-grocery" type="button">Ajouter</button>
+            <div class="grocery-field">
+              <label class="field-label" for="grocery-item-input">Article</label>
+              <input
+                type="text"
+                id="grocery-item-input"
+                class="input"
+                placeholder="Article (ex : Poulet, Beurre, Steaks hachés)"
+                autocomplete="off"
+              />
+            </div>
+            <div class="grocery-field">
+              <label class="field-label" for="grocery-store-select">Magasin</label>
+              <select id="grocery-store-select" class="input"></select>
+            </div>
+            <div class="grocery-field">
+              <label class="field-label" for="grocery-qty-input">Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)</label>
+              <input
+                type="text"
+                id="grocery-qty-input"
+                class="input"
+                placeholder="ex: 500 g, 1 kg, 4 unités..."
+                title="Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)"
+                autocomplete="off"
+              />
+            </div>
+            <button class="btn btn-secondary grocery-add-btn" id="btn-add-grocery" type="button">Ajouter</button>
           </div>
 
           <div class="composer-footer">
             <div class="examples-bar">
               <span class="examples-label">Rapide :</span>
-              <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500g">+ Poulet → Otera</button>
-              <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250g">+ Beurre → Auchan</button>
-              <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="x4">+ Steaks hachés → Picard</button>
-              <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1kg">+ Pommes → Otera</button>
+              <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500 g">+ Poulet → Otera</button>
+              <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="4 pièces">+ Steaks hachés → Picard</button>
+              <button class="chip grocery-chip" type="button" data-item="Lait demi-écrémé" data-store="E.Leclerc Express" data-qty="6 briques">+ Lait → E.Leclerc Express</button>
+              <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250 g">+ Beurre → Auchan</button>
+              <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1 kg">+ Pommes → Otera</button>
             </div>
             <button class="btn btn-primary" id="btn-optimize-groceries" type="button">
               <span class="btn-spinner hidden" id="grocery-spinner"></span>

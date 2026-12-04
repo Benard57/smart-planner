@@ -317,6 +317,12 @@ class GeminiSchedulerService:
             f"Point de départ : {departure_label}",
             f"Point de retour (domicile) : {home_address}",
             "",
+            "=== CONTEXTE GÉOGRAPHIQUE VALENCIENNES / TRAM T1 ===",
+            "Sur le trajet retour en tram T1 depuis Campus Mont Houy (INSA) vers 14 rue Jean Bernier (arrêt Nungesser) :",
+            "- Zone Mont Houy / Arrêt Tram T1 Chemin Vert (Aulnoy-lez-Valenciennes) : Otera (Zone Mont Houy), "
+            "Picard (Zone Chemin Vert), E.Leclerc Express (12-16 Rue Michel Moriamez).",
+            "- Petite-Forêt : Auchan (C.C. Aushopping), à enchaîner logiquement sans aller-retour inutile.",
+            "",
             "=== ORDRE GÉOGRAPHIQUE OPTIMAL ESTIMÉ (boucle sans détour) ===",
             f"Itinéraire suggéré : {departure_label} -> "
             + " -> ".join(f"{s.name} ({s.area or 'Valenciennes'})" for s in ordered_route)

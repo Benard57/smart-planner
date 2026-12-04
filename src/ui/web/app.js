@@ -815,20 +815,23 @@
   // Vue : Courses & Trajet multi-magasins
   // =========================================================================
 
+  const STORE_PRESETS = [
+    { name: "Otera", area: "Aulnoy-lez-Valenciennes (Zone Mont Houy)" },
+    { name: "Picard", area: "Zone Chemin Vert / Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)" },
+    { name: "E.Leclerc Express", area: "12-16 Rue Michel Moriamez, Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)" },
+    { name: "Auchan", area: "Petite-Forêt (C.C. Aushopping)" },
+    { name: "Carrefour City", area: "Valenciennes Centre (Place d'Armes)" },
+    { name: "Lidl", area: "Valenciennes / Saint-Waast (Rue Ernest Macarez)" },
+  ];
+
   function populateStoreSelect() {
     const sel = $("grocery-store-select");
     if (!sel) return;
     const stores = state.favoriteStores && state.favoriteStores.length > 0
       ? state.favoriteStores
-      : [
-          { name: "Otera", area: "Aulnoy-lez-Valenciennes" },
-          { name: "Auchan", area: "Petite-Forêt" },
-          { name: "Picard", area: "Valenciennes Centre" },
-          { name: "Carrefour City", area: "Valenciennes Centre" },
-          { name: "Lidl", area: "Saint-Waast" },
-        ];
+      : STORE_PRESETS;
     sel.innerHTML = stores
-      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}${s.area ? ` (${escapeHtml(s.area)})` : ""}</option>`)
+      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}${s.area ? ` — ${escapeHtml(s.area)}` : ""}</option>`)
       .join("");
   }
 
@@ -1500,7 +1503,7 @@
     });
 
     // Vue Courses & Trajet
-    $("btn-add-grocery").addEventListener("click", () => {
+    const submitGroceryInput = () => {
       const inp = $("grocery-item-input");
       const qty = $("grocery-qty-input");
       const store = $("grocery-store-select").value;
@@ -1508,13 +1511,18 @@
       inp.value = "";
       qty.value = "";
       inp.focus();
-    });
+    };
+    $("btn-add-grocery").addEventListener("click", submitGroceryInput);
     $("grocery-item-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        addGroceryItem(ev.target.value, $("grocery-store-select").value, $("grocery-qty-input").value);
-        ev.target.value = "";
-        $("grocery-qty-input").value = "";
+        submitGroceryInput();
+      }
+    });
+    $("grocery-qty-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitGroceryInput();
       }
     });
     document.querySelectorAll(".grocery-chip").forEach((chip) => {

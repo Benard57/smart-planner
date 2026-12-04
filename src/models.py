@@ -579,7 +579,7 @@ class GroceryStore(BaseModel):
 
 
 def default_valenciennes_stores() -> list[GroceryStore]:
-    """Magasins favoris par défaut autour de Valenciennes / 14 rue Jean Bernier."""
+    """Magasins favoris par défaut sur l'axe Campus Mont Houy / Chemin Vert / Valenciennes."""
     return [
         GroceryStore(
             name="Otera",
@@ -589,18 +589,25 @@ def default_valenciennes_stores() -> list[GroceryStore]:
             avg_shop_minutes=15,
         ),
         GroceryStore(
+            name="Picard",
+            area="Zone Chemin Vert / Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)",
+            lat=50.332,
+            lon=3.518,
+            avg_shop_minutes=10,
+        ),
+        GroceryStore(
+            name="E.Leclerc Express",
+            area="12-16 Rue Michel Moriamez, Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)",
+            lat=50.334,
+            lon=3.520,
+            avg_shop_minutes=15,
+        ),
+        GroceryStore(
             name="Auchan",
             area="Petite-Forêt (C.C. Aushopping)",
             lat=50.371,
             lon=3.479,
             avg_shop_minutes=20,
-        ),
-        GroceryStore(
-            name="Picard",
-            area="Valenciennes Centre (Av. Clemenceau)",
-            lat=50.354,
-            lon=3.524,
-            avg_shop_minutes=10,
         ),
         GroceryStore(
             name="Carrefour City",
@@ -617,6 +624,9 @@ def default_valenciennes_stores() -> list[GroceryStore]:
             avg_shop_minutes=15,
         ),
     ]
+
+
+STORE_PRESETS: tuple[GroceryStore, ...] = tuple(default_valenciennes_stores())
 
 
 class GroceryItemInput(BaseModel):

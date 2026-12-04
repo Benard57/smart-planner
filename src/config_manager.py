@@ -20,7 +20,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from src.models import AppConfig
+from src.models import AppConfig, default_valenciennes_stores
 from src.paths import get_config_path, get_default_gemini_api_key
 
 logger = logging.getLogger("smartplanner.config")
@@ -62,6 +62,41 @@ class ConfigManager:
         updated = config.model_copy(update={"gemini_api_key": default_key})
         return updated, True
 
+    def _migrate_default_stores(self, config: AppConfig) -> tuple[AppConfig, bool]:
+        """Met à jour les magasins Chemin Vert (Picard & E.Leclerc Express) dans les configs existantes."""
+        defaults_by_name = {s.name.lower(): s for s in default_valenciennes_stores()}
+        picard_default = defaults_by_name.get("picard")
+        leclerc_default = defaults_by_name.get("e.leclerc express")
+
+        updated_stores = []
+        modified = False
+        has_leclerc = False
+
+        for store in config.favorite_stores:
+            lower_name = store.name.strip().lower()
+            if lower_name == "picard" and picard_default is not None:
+                lower_area = (store.area or "").lower()
+                if "clemenceau" in lower_area or "valenciennes centre" in lower_area or not lower_area:
+                    updated_stores.append(picard_default.model_copy(deep=True))
+                    modified = True
+                    continue
+            if "leclerc" in lower_name:
+                has_leclerc = True
+            updated_stores.append(store)
+
+        if not has_leclerc and leclerc_default is not None:
+            # Insérer juste après Picard ou Otera pour conserver l'ordre logique sur l'axe T1
+            insert_idx = next(
+                (i + 1 for i, st in enumerate(updated_stores) if st.name.strip().lower() == "picard"),
+                min(2, len(updated_stores)),
+            )
+            updated_stores.insert(insert_idx, leclerc_default.model_copy(deep=True))
+            modified = True
+
+        if not modified:
+            return config, False
+        return config.model_copy(update={"favorite_stores": updated_stores}), True
+
     def _backup_corrupt_file(self, path: Path) -> Path | None:
         """Renomme un `config.json` illisible afin de ne pas perdre silencieusement le contenu."""
         if not path.is_file():
@@ -101,8 +136,12 @@ class ConfigManager:
                 return self.save(config)
 
             config, hydrated = self._hydrate_default_api_key(config)
-            if hydrated:
-                logger.info("Clé API Gemini par défaut hydratée dans %s", path)
+            config, stores_migrated = self._migrate_default_stores(config)
+            if hydrated or stores_migrated:
+                if hydrated:
+                    logger.info("Clé API Gemini par défaut hydratée dans %s", path)
+                if stores_migrated:
+                    logger.info("Magasins Chemin Vert (Picard / E.Leclerc Express) mis à jour dans %s", path)
                 return self.save(config)
 
             self._cached_config = config.model_copy(deep=True)

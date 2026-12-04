@@ -1,6 +1,6 @@
-# SmartPlanner
+# SmartPlanner — Assistant planning
 
-**SmartPlanner** est une application desktop Windows en Python conçue pour une utilisatrice finale non-technique. Elle synchronise **Google Calendar** et un **emploi du temps scolaire (`.ics`)**, applique automatiquement les contraintes du quotidien (sommeil, repas, temps de trajet avant/après les cours, tampon « lendemain de soirée ») et place intelligemment des tâches saisies en langage naturel grâce à **Google Gemini (`google-genai`)** — avec prévisualisation visuelle avant toute écriture dans Google Calendar.
+**SmartPlanner** (*Assistant planning*) est une application desktop Windows en Python conçue pour une utilisatrice finale non-technique. Elle synchronise **Google Calendar** et un **emploi du temps scolaire (`.ics`)**, applique automatiquement les contraintes du quotidien (sommeil, repas, trajets officiels en tram T1 avant/après les cours, tampon « lendemain de soirée ») et place intelligemment des tâches saisies en langage naturel grâce à **Google Gemini (`google-genai`)** — avec prévisualisation visuelle avant toute écriture dans Google Calendar.
 
 ---
 

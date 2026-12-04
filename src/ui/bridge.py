@@ -39,6 +39,7 @@ from src.models import (
     EventSource,
     GoogleCalendarInfo,
     GroceryItemInput,
+    STORE_PRESETS,
     THEME_PRESETS,
     TaskInput,
     ValidatedProposedEvent,
@@ -433,6 +434,7 @@ class SmartPlannerBridge:
                         "version": __version__,
                         "config": self._config.model_dump(mode="json"),
                         "theme_presets": THEME_PRESETS,
+                        "store_presets": [s.model_dump(mode="json") for s in STORE_PRESETS],
                         "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
                         "google_connected": self._google_connected,
                         "google_email": self._google_email,
@@ -653,6 +655,8 @@ class SmartPlannerBridge:
     @staticmethod
     def _campus_coords(campus_or_loc: str | None) -> tuple[float, float]:
         text = (campus_or_loc or "").lower()
+        if "chemin vert" in text or "aulnoy" in text:
+            return (50.333, 3.519)
         if any(k in text for k in ("mont houy", "insa", "claudin", "abel", "carpeaux", "mabuse", "louise")):
             return (50.327, 3.513)
         return (50.357, 3.516)
