@@ -664,15 +664,15 @@ def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
     commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
     assert len(commutes) == 2
 
-    # Aller pour 08:00 (tolérance 08:05) : tram 07:44 Nungesser -> 07:53 Mont Houy,
-    # départ domicile 07:35, arrivée INSA 07:57
+    # Aller pour 08:00 (tolérance 08:05) : renfort Tram T2 07:49 Nungesser -> 07:58 Mont Houy,
+    # départ domicile 07:40, arrivée INSA 08:02
     aller, retour = commutes[0], commutes[1]
-    assert aller.start == _dt(2026, 12, 4, 7, 35)
-    assert aller.end == _dt(2026, 12, 4, 7, 57)
-    assert "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)" in aller.title
-    assert "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)" in (aller.description or "")
+    assert aller.start == _dt(2026, 12, 4, 7, 40)
+    assert aller.end == _dt(2026, 12, 4, 8, 2)
+    assert "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)" in aller.title
+    assert "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)" in (aller.description or "")
 
-    # Retour après 16:00 : à l'arrêt 16:04 -> tram 16:12 Mont Houy -> 16:21 Nungesser -> domicile 16:30
+    # Retour après 16:00 : à l'arrêt 16:04 -> tram T1 16:12 Mont Houy -> 16:21 Nungesser -> domicile 16:30
     assert retour.start == _dt(2026, 12, 4, 16, 0)
     assert retour.end == _dt(2026, 12, 4, 16, 30)
     assert "Tram T1 (16:12 Mont Houy → 16:21 Nungesser)" in retour.title

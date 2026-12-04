@@ -810,7 +810,7 @@ class SmartPlannerBridge:
             return _err(f"Impossible d'ajouter la tournée de courses : {exc}")
 
     def update_transvilles_schedule(self) -> dict[str, Any]:
-        """Met à jour les horaires officiels Transvilles T1 (GTFS transport.data.gouv.fr) et rafraîchit."""
+        """Met à jour les horaires officiels Transvilles T1 / T2 (GTFS transport.data.gouv.fr) et rafraîchit."""
         try:
             with self._lock:
                 self._transvilles_service.update_schedule_from_gtfs()
@@ -823,7 +823,7 @@ class SmartPlannerBridge:
                 )
         except Exception as exc:
             logger.exception("Erreur lors de update_transvilles_schedule")
-            return _err(f"Impossible de mettre à jour les horaires Transvilles T1 : {exc}")
+            return _err(f"Impossible de mettre à jour les horaires Transvilles T1 / T2 : {exc}")
 
     def create_voice_inbox_calendar(self) -> dict[str, Any]:
         """Crée le sous-calendrier Google `SmartPlanner Inbox` pour les commandes vocales Android."""

@@ -432,7 +432,7 @@ def _build_commute_blocks(
     transport: TransportConfig | None = None,
     transvilles_service: TransvillesT1Service | None = None,
 ) -> list[CalendarEvent]:
-    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours via Transvilles T1."""
+    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours via Transvilles T1 / T2."""
     courses_by_day: dict[date, list[CalendarEvent]] = {}
     for ev in events:
         if not ev.is_course or ev.is_all_day or ev.is_holiday:

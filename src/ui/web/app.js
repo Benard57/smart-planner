@@ -583,17 +583,17 @@
     if (btn && label) {
       btn.disabled = state.isUpdatingTransvilles;
       label.textContent = state.isUpdatingTransvilles
-        ? "Mise à jour Transvilles T1…"
-        : "Mettre à jour les horaires Transvilles T1";
+        ? "Mise à jour Transvilles T1 / T2…"
+        : "Mettre à jour les horaires Transvilles T1 / T2";
     }
 
     if (!info) return;
     if (info.source === "gtfs_transvilles") {
       badge.className = "pill pill-ai";
-      badge.textContent = "GTFS Transvilles T1 ✓";
+      badge.textContent = "GTFS Transvilles T1 / T2 ✓";
     } else {
       badge.className = "pill pill-commute";
-      badge.textContent = "Grille officielle T1";
+      badge.textContent = "Grille officielle T1 / T2";
     }
 
     const updatedPart = info.updated_at ? ` · Mis à jour : ${info.updated_at.replace("T", " ")}` : "";
@@ -616,8 +616,8 @@
       const isGtfs = data.transvilles_status && data.transvilles_status.source === "gtfs_transvilles";
       showToast(
         isGtfs
-          ? "Horaires officiels Transvilles T1 synchronisés depuis GTFS !"
-          : "Grille horaire officielle Transvilles T1 actualisée dans le cache local !",
+          ? "Horaires officiels Transvilles T1 / T2 synchronisés depuis GTFS !"
+          : "Grille horaire officielle Transvilles T1 / T2 actualisée dans le cache local !",
         "success"
       );
     } catch (err) {

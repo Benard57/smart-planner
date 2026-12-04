@@ -1,4 +1,4 @@
-"""Service horaire officiel de la ligne de tramway T1 Transvilles (Valenciennes).
+"""Service horaire officiel des lignes de tramway T1 & T2 Transvilles (Valenciennes).
 
 Modélise les passages réels entre :
 - **Nungesser** (à 9 min à pied du 14 rue Jean Bernier, Valenciennes)
@@ -6,12 +6,15 @@ Modélise les passages réels entre :
   Claudin Le Jeune, Abel de Pujol, Carpeaux)
 
 Durée de rame officielle : **9 minutes** entre Nungesser et Campus Mont Houy.
-Fréquences officielles intégrées :
-- Semaine (lun–ven) : toutes les **10 min** de 07h00 à 20h00 (`:04, :14, :24, :34, :44, :54`
-  sens aller → arrivée `:13, :23, :33, :43, :53, :03`), et toutes les **20–30 min** tôt le
-  matin et tard le soir.
-- Samedi : toutes les **20 min** en journée, **30 min** le soir.
-- Dimanche : toutes les **30 min** toute la journée.
+Lignes prises en charge :
+- **Ligne T1** (Denain / Anzin ↔ Famars Université) :
+  - Semaine (lun–ven) : toutes les **10 min** de 07h00 à 20h00 (`:04, :14, :24, :34, :44, :54`
+    sens aller), et toutes les **20–30 min** tôt le matin et tard le soir.
+  - Samedi : toutes les **20 min** en journée, **30 min** le soir.
+  - Dimanche : toutes les **30 min** toute la journée.
+- **Ligne T2 prolongée Famars Université** (renforts semaine matin & fin d'après-midi) :
+  - Rames T2 desservant effectivement **Nungesser** ET **Campus Mont Houy** (les rames T2
+    limitées au terminus *Vosges* sont automatiquement filtrées lors du parsing GTFS).
 
 Prend en charge une mise à jour depuis les données publiques GTFS Transvilles
 (`transport.data.gouv.fr`) stockées dans `%LOCALAPPDATA%\\SmartPlanner\\cache\\transvilles_t1_schedule.json`.
@@ -32,7 +35,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import requests
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from src.paths import get_cache_dir
 
@@ -52,10 +55,18 @@ DEFAULT_CAMPUS_WALK_MINUTES = 4
 DEFAULT_GRACE_MINUTES = 5
 
 DayType = Literal["weekday", "saturday", "sunday"]
+TramLine = Literal["T1", "T2"]
 
 
 class TransvillesServiceError(Exception):
-    """Erreur métier lors du chargement ou de la mise à jour GTFS Transvilles T1."""
+    """Erreur métier lors du chargement ou de la mise à jour GTFS Transvilles T1/T2."""
+
+
+class TramDeparture(BaseModel):
+    """Passage horaire individuel avec numéro de ligne (`T1` ou `T2` renfort Université)."""
+
+    time: str
+    line: TramLine = "T1"
 
 
 class TramTrip(BaseModel):
@@ -106,16 +117,44 @@ class TramTrip(BaseModel):
 
 
 class TransvillesScheduleData(BaseModel):
-    """Grille horaire structurée de la ligne T1 persistée dans `transvilles_t1_schedule.json`."""
+    """Grille horaire structurée des lignes T1 & T2 (Université) persistée dans `transvilles_t1_schedule.json`."""
 
-    line: str = "T1"
+    line: str = "T1/T2"
+    lines: list[str] = Field(default_factory=lambda: ["T1", "T2"])
     origin_stop: str = ORIGIN_STOP_NAME
     campus_stop: str = CAMPUS_STOP_NAME
     ride_minutes: int = OFFICIAL_T1_RIDE_MINUTES
     source: str = "official_builtin"
     updated_at: str = ""
-    outbound: dict[DayType, list[str]] = Field(default_factory=dict)
-    inbound: dict[DayType, list[str]] = Field(default_factory=dict)
+    outbound: dict[DayType, list[TramDeparture]] = Field(default_factory=dict)
+    inbound: dict[DayType, list[TramDeparture]] = Field(default_factory=dict)
+
+    @field_validator("outbound", "inbound", mode="before")
+    @classmethod
+    def _coerce_legacy_departure_lists(cls, value: Any) -> Any:
+        """Accepte à la fois les nouveaux objets `{time, line}` et l'ancien format `["07:44", ...]`."""
+        if not isinstance(value, dict):
+            return value
+        normalized: dict[str, list[dict[str, str]]] = {}
+        for day_key, entries in value.items():
+            if not isinstance(entries, list):
+                continue
+            items: list[dict[str, str]] = []
+            for entry in entries:
+                if isinstance(entry, str):
+                    items.append({"time": entry.strip(), "line": "T1"})
+                elif isinstance(entry, TramDeparture):
+                    items.append({"time": entry.time, "line": entry.line})
+                elif isinstance(entry, dict) and entry.get("time"):
+                    line_val = str(entry.get("line") or "T1").upper()
+                    items.append(
+                        {
+                            "time": str(entry["time"]).strip(),
+                            "line": "T2" if line_val == "T2" else "T1",
+                        }
+                    )
+            normalized[str(day_key)] = items
+        return normalized
 
 
 def _minutes_to_hhmm(total_minutes: int) -> str:
@@ -128,60 +167,76 @@ def _hhmm_to_minutes(hhmm: str) -> int:
     return int(parts[0]) * 60 + int(parts[1])
 
 
-def _generate_regular_departures(start_min: int, end_min: int, step: int) -> list[str]:
-    return [_minutes_to_hhmm(m) for m in range(start_min, end_min + 1, step)]
+def _generate_regular_departures(
+    start_min: int,
+    end_min: int,
+    step: int,
+    *,
+    line: TramLine = "T1",
+) -> list[TramDeparture]:
+    return [TramDeparture(time=_minutes_to_hhmm(m), line=line) for m in range(start_min, end_min + 1, step)]
+
+
+def _merge_sorted_departures(entries: list[TramDeparture]) -> list[TramDeparture]:
+    unique: dict[tuple[str, TramLine], TramDeparture] = {}
+    for dep in entries:
+        unique[(dep.time, dep.line)] = dep
+    return sorted(unique.values(), key=lambda d: (_hhmm_to_minutes(d.time), d.line))
 
 
 def build_official_t1_schedule() -> TransvillesScheduleData:
-    """Construit la grille horaire officielle intégrée de la ligne T1 Transvilles.
+    """Construit la grille horaire officielle intégrée des lignes T1 & T2 (renfort Université).
 
-    - Sens aller (Denain / Anzin → Famars Université) à **Nungesser** :
-      - Semaine : 05h44–06h44 (20 min), 06h54–20h04 (**10 min** : `:04, :14, :24, :34, :44, :54`),
+    - **Sens aller** (vers *Famars Université*) à **Nungesser** (9 min jusqu'à Campus Mont Houy) :
+      - Semaine T1 : 05h44–06h44 (20 min), 06h54–20h04 (**10 min** : `:04, :14, :24, :34, :44, :54`),
         20h24–22h54 (20–30 min).
-      - Samedi : 06h14–20h14 (**20 min**), 20h44–22h44 (**30 min**).
-      - Dimanche : 07h14–22h14 (**30 min**).
-    - Sens retour (Famars Université → Anzin / Denain) à **Campus Mont Houy** :
-      - Semaine : 05h42–06h42 (20 min), 06h52–20h02 (**10 min** : `:02, :12, :22, :32, :42, :52`),
+      - Semaine T2 prolongée Université (renforts pointe) : matin 07h19–08h59 (`:19, :29, :39, :49, :59`)
+        et fin d'après-midi 16h19–18h59 (`:19, :39, :59`).
+      - Samedi (T1) : 06h14–20h14 (**20 min**), 20h44–22h44 (**30 min**).
+      - Dimanche (T1) : 07h14–22h14 (**30 min**).
+    - **Sens retour** (depuis *Campus Mont Houy* vers *Nungesser*) :
+      - Semaine T1 : 05h42–06h42 (20 min), 06h52–20h02 (**10 min** : `:02, :12, :22, :32, :42, :52`),
         20h22–22h52 (20–30 min).
-      - Samedi : 06h12–20h12 (**20 min**), 20h42–22h42 (**30 min**).
-      - Dimanche : 07h12–22h12 (**30 min**).
+      - Semaine T2 prolongée Université (renforts pointe) : matin 07h27–08h47 (`:27, :47`)
+        et fin d'après-midi 16h17–18h57 (`:17, :27, :37, :47, :57`).
+      - Samedi (T1) : 06h12–20h12 (**20 min**), 20h42–22h42 (**30 min**).
+      - Dimanche (T1) : 07h12–22h12 (**30 min**).
     """
     # Aller : Nungesser -> Campus Mont Houy (9 min)
-    out_weekday = sorted(
-        set(
-            _generate_regular_departures(5 * 60 + 44, 6 * 60 + 44, 20)
-            + _generate_regular_departures(6 * 60 + 54, 20 * 60 + 4, 10)
-            + _generate_regular_departures(20 * 60 + 24, 21 * 60 + 4, 20)
-            + _generate_regular_departures(21 * 60 + 24, 22 * 60 + 54, 30)
-        )
+    out_weekday = _merge_sorted_departures(
+        _generate_regular_departures(5 * 60 + 44, 6 * 60 + 44, 20, line="T1")
+        + _generate_regular_departures(6 * 60 + 54, 20 * 60 + 4, 10, line="T1")
+        + _generate_regular_departures(20 * 60 + 24, 21 * 60 + 4, 20, line="T1")
+        + _generate_regular_departures(21 * 60 + 24, 22 * 60 + 54, 30, line="T1")
+        # Renforts T2 prolongés jusqu'à Famars Université
+        + _generate_regular_departures(7 * 60 + 19, 8 * 60 + 59, 10, line="T2")
+        + _generate_regular_departures(16 * 60 + 19, 18 * 60 + 59, 20, line="T2")
     )
-    out_saturday = sorted(
-        set(
-            _generate_regular_departures(6 * 60 + 14, 20 * 60 + 14, 20)
-            + _generate_regular_departures(20 * 60 + 44, 22 * 60 + 44, 30)
-        )
+    out_saturday = _merge_sorted_departures(
+        _generate_regular_departures(6 * 60 + 14, 20 * 60 + 14, 20, line="T1")
+        + _generate_regular_departures(20 * 60 + 44, 22 * 60 + 44, 30, line="T1")
     )
-    out_sunday = _generate_regular_departures(7 * 60 + 14, 22 * 60 + 14, 30)
+    out_sunday = _generate_regular_departures(7 * 60 + 14, 22 * 60 + 14, 30, line="T1")
 
     # Retour : Campus Mont Houy -> Nungesser (9 min)
-    in_weekday = sorted(
-        set(
-            _generate_regular_departures(5 * 60 + 42, 6 * 60 + 42, 20)
-            + _generate_regular_departures(6 * 60 + 52, 20 * 60 + 2, 10)
-            + _generate_regular_departures(20 * 60 + 22, 21 * 60 + 2, 20)
-            + _generate_regular_departures(21 * 60 + 22, 22 * 60 + 52, 30)
-        )
+    in_weekday = _merge_sorted_departures(
+        _generate_regular_departures(5 * 60 + 42, 6 * 60 + 42, 20, line="T1")
+        + _generate_regular_departures(6 * 60 + 52, 20 * 60 + 2, 10, line="T1")
+        + _generate_regular_departures(20 * 60 + 22, 21 * 60 + 2, 20, line="T1")
+        + _generate_regular_departures(21 * 60 + 22, 22 * 60 + 52, 30, line="T1")
+        # Renforts T2 prolongés depuis Famars Université
+        + _generate_regular_departures(7 * 60 + 27, 8 * 60 + 47, 20, line="T2")
+        + _generate_regular_departures(16 * 60 + 17, 18 * 60 + 57, 10, line="T2")
     )
-    in_saturday = sorted(
-        set(
-            _generate_regular_departures(6 * 60 + 12, 20 * 60 + 12, 20)
-            + _generate_regular_departures(20 * 60 + 42, 22 * 60 + 42, 30)
-        )
+    in_saturday = _merge_sorted_departures(
+        _generate_regular_departures(6 * 60 + 12, 20 * 60 + 12, 20, line="T1")
+        + _generate_regular_departures(20 * 60 + 42, 22 * 60 + 42, 30, line="T1")
     )
-    in_sunday = _generate_regular_departures(7 * 60 + 12, 22 * 60 + 12, 30)
+    in_sunday = _generate_regular_departures(7 * 60 + 12, 22 * 60 + 12, 30, line="T1")
 
     return TransvillesScheduleData(
-        line="T1",
+        line="T1/T2",
+        lines=["T1", "T2"],
         origin_stop=ORIGIN_STOP_NAME,
         campus_stop=CAMPUS_STOP_NAME,
         ride_minutes=OFFICIAL_T1_RIDE_MINUTES,
@@ -219,7 +274,11 @@ def _parse_gtfs_time_to_minutes(raw: str) -> int | None:
 
 
 def parse_gtfs_zip_bytes(raw_zip: bytes) -> TransvillesScheduleData:
-    """Extrait les horaires réels de la ligne T1 (Nungesser ↔ Campus Mont Houy) d'une archive GTFS."""
+    """Extrait les horaires réels des lignes T1 et T2 (prolongées Université) entre Nungesser et Campus Mont Houy.
+
+    Les rames T2 qui font terminus à *Vosges* (ou ne desservent pas à la fois *Nungesser*
+    et *Campus Mont Houy*) sont automatiquement filtrées.
+    """
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_zip))
     except zipfile.BadZipFile as exc:
@@ -232,18 +291,21 @@ def parse_gtfs_zip_bytes(raw_zip: bytes) -> TransvillesScheduleData:
             text = handle.read().decode("utf-8-sig", errors="replace")
         return list(csv.DictReader(io.StringIO(text)))
 
-    # 1. Identifier la route T1
-    t1_route_ids: set[str] = set()
+    # 1. Identifier les routes T1 et T2
+    tram_route_lines: dict[str, TramLine] = {}
     for row in _read_csv("routes.txt"):
         short_name = _normalize_ascii(row.get("route_short_name", ""))
         long_name = _normalize_ascii(row.get("route_long_name", ""))
+        rid = (row.get("route_id") or "").strip()
+        if not rid:
+            continue
         if short_name == "t1" or "tram t1" in long_name or "ligne t1" in long_name:
-            rid = (row.get("route_id") or "").strip()
-            if rid:
-                t1_route_ids.add(rid)
+            tram_route_lines[rid] = "T1"
+        elif short_name == "t2" or "tram t2" in long_name or "ligne t2" in long_name:
+            tram_route_lines[rid] = "T2"
 
-    if not t1_route_ids:
-        raise TransvillesServiceError("Ligne T1 introuvable dans routes.txt du GTFS Transvilles.")
+    if not tram_route_lines:
+        raise TransvillesServiceError("Lignes T1/T2 introuvables dans routes.txt du GTFS Transvilles.")
 
     # 2. Identifier les arrêts Nungesser et Campus Mont Houy
     nungesser_ids: set[str] = set()
@@ -255,7 +317,7 @@ def parse_gtfs_zip_bytes(raw_zip: bytes) -> TransvillesScheduleData:
             continue
         if "nungesser" in sname:
             nungesser_ids.add(sid)
-        if "mont houy" in sname or "campus mont houy" in sname or "universite" in sname and "famars" not in sname:
+        if "mont houy" in sname or "campus mont houy" in sname or ("universite" in sname and "famars" not in sname):
             mont_houy_ids.add(sid)
 
     if not nungesser_ids or not mont_houy_ids:
@@ -277,23 +339,25 @@ def parse_gtfs_zip_bytes(raw_zip: bytes) -> TransvillesScheduleData:
         if dtypes:
             service_day_types[svid] = dtypes
 
-    # 4. Associer les trips T1 à leur service_id
-    t1_trips: dict[str, set[DayType]] = {}
+    # 4. Associer les trips T1 / T2 à leur ligne et leur service_id
+    tram_trips: dict[str, tuple[TramLine, set[DayType]]] = {}
     for row in _read_csv("trips.txt"):
-        if (row.get("route_id") or "").strip() not in t1_route_ids:
+        rid = (row.get("route_id") or "").strip()
+        if rid not in tram_route_lines:
             continue
         tid = (row.get("trip_id") or "").strip()
         svid = (row.get("service_id") or "").strip()
         if not tid:
             continue
-        t1_trips[tid] = service_day_types.get(svid, {"weekday"})
+        tram_trips[tid] = (tram_route_lines[rid], service_day_types.get(svid, {"weekday"}))
 
     # 5. Parcourir stop_times.txt pour relier Nungesser <-> Campus Mont Houy par trip
+    # (Seuls les trips passant par LES DEUX arrêts sont retenus : les T2 terminus Vosges sont exclus)
     trip_stops: dict[str, dict[str, tuple[int, int]]] = {}
     target_stops = nungesser_ids | mont_houy_ids
     for row in _read_csv("stop_times.txt"):
         tid = (row.get("trip_id") or "").strip()
-        if tid not in t1_trips:
+        if tid not in tram_trips:
             continue
         sid = (row.get("stop_id") or "").strip()
         if sid not in target_stops:
@@ -308,46 +372,64 @@ def parse_gtfs_zip_bytes(raw_zip: bytes) -> TransvillesScheduleData:
         key = "nungesser" if sid in nungesser_ids else "mont_houy"
         trip_stops.setdefault(tid, {})[key] = (seq, dep_min)
 
-    outbound_sets: dict[DayType, set[str]] = {"weekday": set(), "saturday": set(), "sunday": set()}
-    inbound_sets: dict[DayType, set[str]] = {"weekday": set(), "saturday": set(), "sunday": set()}
+    outbound_sets: dict[DayType, set[tuple[str, TramLine]]] = {
+        "weekday": set(),
+        "saturday": set(),
+        "sunday": set(),
+    }
+    inbound_sets: dict[DayType, set[tuple[str, TramLine]]] = {
+        "weekday": set(),
+        "saturday": set(),
+        "sunday": set(),
+    }
     ride_samples: list[int] = []
+    detected_lines: set[TramLine] = set()
 
     for tid, stops_map in trip_stops.items():
         if "nungesser" not in stops_map or "mont_houy" not in stops_map:
             continue
         n_seq, n_min = stops_map["nungesser"]
         m_seq, m_min = stops_map["mont_houy"]
-        dtypes = t1_trips[tid]
+        line, dtypes = tram_trips[tid]
 
         if n_seq < m_seq and m_min > n_min:
             ride_samples.append(m_min - n_min)
+            detected_lines.add(line)
+            hhmm = _minutes_to_hhmm(n_min)
             for dt in dtypes:
-                outbound_sets[dt].add(_minutes_to_hhmm(n_min))
+                outbound_sets[dt].add((hhmm, line))
         elif m_seq < n_seq and n_min > m_min:
             ride_samples.append(n_min - m_min)
+            detected_lines.add(line)
+            hhmm = _minutes_to_hhmm(m_min)
             for dt in dtypes:
-                inbound_sets[dt].add(_minutes_to_hhmm(m_min))
+                inbound_sets[dt].add((hhmm, line))
 
     if not any(outbound_sets.values()) and not any(inbound_sets.values()):
-        raise TransvillesServiceError("Aucun passage T1 entre Nungesser et Campus Mont Houy trouvé dans le GTFS.")
+        raise TransvillesServiceError("Aucun passage T1/T2 entre Nungesser et Campus Mont Houy trouvé dans le GTFS.")
 
     builtin = build_official_t1_schedule()
     ride_min = round(sum(ride_samples) / len(ride_samples)) if ride_samples else OFFICIAL_T1_RIDE_MINUTES
     ride_min = max(5, min(20, int(ride_min)))
+    lines_list = sorted(detected_lines) if detected_lines else ["T1", "T2"]
+
+    def _to_sorted_departures(pairs: set[tuple[str, TramLine]]) -> list[TramDeparture]:
+        return _merge_sorted_departures([TramDeparture(time=t, line=ln) for t, ln in pairs])
 
     return TransvillesScheduleData(
-        line="T1",
+        line="/".join(lines_list),
+        lines=lines_list,
         origin_stop=ORIGIN_STOP_NAME,
         campus_stop=CAMPUS_STOP_NAME,
         ride_minutes=ride_min,
         source="gtfs_transvilles",
         updated_at=datetime.now(ZoneInfo("Europe/Paris")).isoformat(timespec="seconds"),
         outbound={
-            dt: sorted(outbound_sets[dt]) if outbound_sets[dt] else builtin.outbound[dt]
+            dt: _to_sorted_departures(outbound_sets[dt]) if outbound_sets[dt] else builtin.outbound[dt]
             for dt in ("weekday", "saturday", "sunday")
         },
         inbound={
-            dt: sorted(inbound_sets[dt]) if inbound_sets[dt] else builtin.inbound[dt]
+            dt: _to_sorted_departures(inbound_sets[dt]) if inbound_sets[dt] else builtin.inbound[dt]
             for dt in ("weekday", "saturday", "sunday")
         },
     )
@@ -404,17 +486,21 @@ class TransvillesT1Service:
         return self._schedule
 
     def get_schedule_status(self) -> dict[str, Any]:
-        """Retourne les métadonnées de la grille horaire T1 active (pour l'onglet Réglages)."""
+        """Retourne les métadonnées de la grille horaire T1/T2 active (pour l'onglet Réglages)."""
         sched = self.load_schedule()
+        wk_out = sched.outbound.get("weekday", [])
         return {
             "line": sched.line,
+            "lines": list(sched.lines),
             "origin_stop": sched.origin_stop,
             "campus_stop": sched.campus_stop,
             "ride_minutes": sched.ride_minutes,
             "source": sched.source,
             "updated_at": sched.updated_at,
             "cache_active": self.cache_path.is_file(),
-            "weekday_outbound_count": len(sched.outbound.get("weekday", [])),
+            "weekday_outbound_count": len(wk_out),
+            "weekday_t1_outbound_count": sum(1 for d in wk_out if d.line == "T1"),
+            "weekday_t2_outbound_count": sum(1 for d in wk_out if d.line == "T2"),
             "saturday_outbound_count": len(sched.outbound.get("saturday", [])),
             "sunday_outbound_count": len(sched.outbound.get("sunday", [])),
         }
@@ -514,21 +600,25 @@ class TransvillesT1Service:
 
         departures = sched.outbound.get(dtype, [])
         chosen_dep: datetime | None = None
-        for hhmm in departures:
-            h, m = divmod(_hhmm_to_minutes(hhmm), 60)
+        chosen_line: TramLine = "T1"
+        for dep in departures:
+            h, m = divmod(_hhmm_to_minutes(dep.time), 60)
             cand = datetime.combine(day, time(h, m), tzinfo=self._tz)
             if cand <= latest_tram_dep:
                 chosen_dep = cand
+                chosen_line = dep.line
             else:
                 break
 
         # Repli si cours extrêmement matinal avant le premier tram
         if chosen_dep is None:
             if departures:
-                h, m = divmod(_hhmm_to_minutes(departures[0]), 60)
+                h, m = divmod(_hhmm_to_minutes(departures[0].time), 60)
                 chosen_dep = datetime.combine(day, time(h, m), tzinfo=self._tz)
+                chosen_line = departures[0].line
             else:
                 chosen_dep = latest_tram_dep
+                chosen_line = "T1"
 
         tram_arr = chosen_dep + timedelta(minutes=ride_min)
         leave_home = chosen_dep - timedelta(minutes=max(0, walk_to_stop_min))
@@ -536,7 +626,7 @@ class TransvillesT1Service:
 
         return TramTrip(
             direction="outbound",
-            line=sched.line,
+            line=chosen_line,
             departure_stop=sched.origin_stop,
             arrival_stop=sched.campus_stop,
             home_address=home_address,
@@ -560,7 +650,7 @@ class TransvillesT1Service:
         campus_walk_min: int = DEFAULT_CAMPUS_WALK_MINUTES,
         home_address: str = DEFAULT_HOME_ADDRESS,
     ) -> TramTrip:
-        """Trouve le premier tram T1 au départ de Campus Mont Houy après la fin du dernier cours."""
+        """Trouve le premier tram T1 ou T2 au départ de Campus Mont Houy après la fin du dernier cours."""
         sched = self.load_schedule()
         end_local = (
             last_course_end_dt.astimezone(self._tz)
@@ -575,16 +665,19 @@ class TransvillesT1Service:
         departures = sched.inbound.get(dtype, [])
 
         chosen_dep: datetime | None = None
-        for hhmm in departures:
-            h, m = divmod(_hhmm_to_minutes(hhmm), 60)
+        chosen_line: TramLine = "T1"
+        for dep in departures:
+            h, m = divmod(_hhmm_to_minutes(dep.time), 60)
             cand = datetime.combine(day, time(h, m), tzinfo=self._tz)
             if cand >= earliest_at_stop:
                 chosen_dep = cand
+                chosen_line = dep.line
                 break
 
         # Repli si fin de cours après le dernier tram du soir
         if chosen_dep is None:
             chosen_dep = earliest_at_stop + timedelta(minutes=10)
+            chosen_line = "T1"
 
         wait_min = max(0, int((chosen_dep - earliest_at_stop).total_seconds() // 60))
         tram_arr = chosen_dep + timedelta(minutes=ride_min)
@@ -592,7 +685,7 @@ class TransvillesT1Service:
 
         return TramTrip(
             direction="return",
-            line=sched.line,
+            line=chosen_line,
             departure_stop=sched.campus_stop,
             arrival_stop=sched.origin_stop,
             home_address=home_address,

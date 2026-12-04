@@ -51,6 +51,7 @@ def _make_sample_gtfs_zip() -> bytes:
             "stops.txt",
             "stop_id,stop_name\n"
             "ST_NUNG,Nungesser\n"
+            "ST_VOSGES,Vosges\n"
             "ST_MHOUY,Campus Mont Houy\n"
             "ST_OTHER,Gare de Valenciennes\n",
         )
@@ -69,7 +70,8 @@ def _make_sample_gtfs_zip() -> bytes:
             "R_T1,SVC_WK,TR_IN_1,1\n"
             "R_T1,SVC_SAT,TR_SAT_1,0\n"
             "R_T1,SVC_SUN,TR_SUN_1,0\n"
-            "R_T2,SVC_WK,TR_T2_IGN,0\n",
+            "R_T2,SVC_WK,TR_T2_UNIV,0\n"
+            "R_T2,SVC_WK,TR_T2_VOSGES,0\n",
         )
         zf.writestr(
             "stop_times.txt",
@@ -84,29 +86,41 @@ def _make_sample_gtfs_zip() -> bytes:
             "TR_SAT_1,07:45:00,07:45:00,ST_MHOUY,16\n"
             "TR_SUN_1,09:46:00,09:46:00,ST_NUNG,10\n"
             "TR_SUN_1,09:55:00,09:55:00,ST_MHOUY,16\n"
-            "TR_T2_IGN,08:00:00,08:00:00,ST_NUNG,1\n"
-            "TR_T2_IGN,08:09:00,08:09:00,ST_MHOUY,5\n",
+            # Rame T2 prolongée jusqu'à Famars Université (passe par Nungesser ET Campus Mont Houy)
+            "TR_T2_UNIV,07:50:00,07:50:00,ST_NUNG,10\n"
+            "TR_T2_UNIV,07:59:00,07:59:00,ST_MHOUY,16\n"
+            # Rame T2 limitée au terminus Vosges (ne dessert PAS Campus Mont Houy -> doit être ignorée)
+            "TR_T2_VOSGES,07:51:00,07:51:00,ST_NUNG,10\n"
+            "TR_T2_VOSGES,07:56:00,07:56:00,ST_VOSGES,14\n",
         )
     return buf.getvalue()
 
 
-def test_transvilles_t1_outbound_weekday_08h00(tmp_path: Path) -> None:
+def test_transvilles_t1_t2_outbound_weekday_08h00_picks_t2_renfort(tmp_path: Path) -> None:
     """Cours en semaine à 08:00 (tolérance 5 min → arrivée INSA <= 08:05) :
-    Tram T1 07:44 Nungesser → 07:53 Mont Houy, départ domicile 07:35, arrivée INSA 07:57."""
+    Le renfort Tram T2 07:49 Nungesser → 07:58 Mont Houy est plus optimal que le T1 de 07:44."""
     service = TransvillesT1Service(data_dir=tmp_path)
     # Vendredi 4 décembre 2026, 08:00
     trip = service.find_best_outbound_trip(_dt(2026, 12, 4, 8, 0))
 
     assert trip.direction == "outbound"
+    assert trip.line == "T2"
     assert trip.day_type == "weekday"
     assert trip.ride_minutes == 9
-    assert trip.leave_origin_dt == _dt(2026, 12, 4, 7, 35)
-    assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 44)
-    assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 53)
-    assert trip.arrive_destination_dt == _dt(2026, 12, 4, 7, 57)
+    assert trip.leave_origin_dt == _dt(2026, 12, 4, 7, 40)
+    assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 49)
+    assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 58)
+    assert trip.arrive_destination_dt == _dt(2026, 12, 4, 8, 2)
     assert trip.arrive_destination_dt <= _dt(2026, 12, 4, 8, 5)
-    assert trip.tram_label == "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)"
+    assert trip.tram_label == "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)"
     assert trip.total_minutes == 22
+
+    # Sans tolérance (grace_min=0 -> arrivée INSA <= 08:00 -> Nungesser <= 07:47) :
+    # le T2 de 07:49 arrive trop tard (08:02), donc le moteur sélectionne le T1 de 07:44 !
+    strict_trip = service.find_best_outbound_trip(_dt(2026, 12, 4, 8, 0), grace_min=0)
+    assert strict_trip.line == "T1"
+    assert strict_trip.tram_departure_dt == _dt(2026, 12, 4, 7, 44)
+    assert strict_trip.tram_label == "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)"
 
 
 def test_transvilles_t1_outbound_weekday_10h15(tmp_path: Path) -> None:
@@ -154,28 +168,30 @@ def test_transvilles_t1_outbound_weekend_saturday_and_sunday(tmp_path: Path) -> 
 
 
 def test_transvilles_t1_return_trip_weekday_and_sunday(tmp_path: Path) -> None:
-    """Retour depuis Campus Mont Houy vers 14 rue Jean Bernier (4 min marche + attente + 9 min T1 + 9 min marche)."""
+    """Retour depuis Campus Mont Houy vers 14 rue Jean Bernier (4 min marche + attente + 9 min tram + 9 min marche)."""
     service = TransvillesT1Service(data_dir=tmp_path)
 
-    # Semaine : dernier cours finit à 17:30 -> à l'arrêt 17:34 -> tram 17:42 -> Nungesser 17:51 -> domicile 18:00
+    # Semaine pointe 17:30 : à l'arrêt 17:34 -> renfort Tram T2 17:37 -> Nungesser 17:46 -> domicile 17:55 (3 min attente)
     wk_ret = service.find_best_return_trip(_dt(2026, 12, 4, 17, 30))
     assert wk_ret.direction == "return"
+    assert wk_ret.line == "T2"
     assert wk_ret.day_type == "weekday"
     assert wk_ret.leave_origin_dt == _dt(2026, 12, 4, 17, 30)
-    assert wk_ret.tram_departure_dt == _dt(2026, 12, 4, 17, 42)
-    assert wk_ret.tram_arrival_dt == _dt(2026, 12, 4, 17, 51)
-    assert wk_ret.arrive_destination_dt == _dt(2026, 12, 4, 18, 0)
-    assert wk_ret.wait_minutes == 8
-    assert wk_ret.tram_label == "Tram T1 (17:42 Mont Houy → 17:51 Nungesser)"
+    assert wk_ret.tram_departure_dt == _dt(2026, 12, 4, 17, 37)
+    assert wk_ret.tram_arrival_dt == _dt(2026, 12, 4, 17, 46)
+    assert wk_ret.arrive_destination_dt == _dt(2026, 12, 4, 17, 55)
+    assert wk_ret.wait_minutes == 3
+    assert wk_ret.tram_label == "Tram T2 (17:37 Mont Houy → 17:46 Nungesser)"
 
-    # Dimanche : sortie à 16:00 -> à l'arrêt 16:04 -> tram 16:12 -> Nungesser 16:21 -> domicile 16:30
+    # Dimanche : sortie à 16:00 -> à l'arrêt 16:04 -> tram T1 16:12 -> Nungesser 16:21 -> domicile 16:30
     sun_ret = service.find_best_return_trip(_dt(2026, 12, 6, 16, 0))
+    assert sun_ret.line == "T1"
     assert sun_ret.day_type == "sunday"
     assert sun_ret.tram_departure_dt == _dt(2026, 12, 6, 16, 12)
     assert sun_ret.arrive_destination_dt == _dt(2026, 12, 6, 16, 30)
 
 
-def test_parse_gtfs_zip_and_cache_update_and_offline_fallback(
+def test_parse_gtfs_zip_includes_t2_universite_and_ignores_t2_vosges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raw_zip = _make_sample_gtfs_zip()
@@ -183,10 +199,16 @@ def test_parse_gtfs_zip_and_cache_update_and_offline_fallback(
 
     assert parsed.source == "gtfs_transvilles"
     assert parsed.ride_minutes == 9
-    assert parsed.outbound["weekday"] == ["07:45", "10:05"]
-    assert parsed.outbound["saturday"] == ["07:36"]
-    assert parsed.outbound["sunday"] == ["09:46"]
-    assert parsed.inbound["weekday"] == ["17:41"]
+    assert parsed.lines == ["T1", "T2"]
+    # La rame T2 prolongée Université (07:50) est incluse, mais la rame T2 terminus Vosges (07:51) est ignorée !
+    assert [(d.time, d.line) for d in parsed.outbound["weekday"]] == [
+        ("07:45", "T1"),
+        ("07:50", "T2"),
+        ("10:05", "T1"),
+    ]
+    assert [(d.time, d.line) for d in parsed.outbound["saturday"]] == [("07:36", "T1")]
+    assert [(d.time, d.line) for d in parsed.outbound["sunday"]] == [("09:46", "T1")]
+    assert [(d.time, d.line) for d in parsed.inbound["weekday"]] == [("17:41", "T1")]
 
     # Mise à jour réseau simulée -> écriture dans cache/transvilles_t1_schedule.json
     def fake_get(url: str, **_kwargs):
@@ -208,12 +230,15 @@ def test_parse_gtfs_zip_and_cache_update_and_offline_fallback(
     assert service.cache_path.is_file()
     assert service.cache_path.name == "transvilles_t1_schedule.json"
 
-    # Rechargement depuis le cache JSON dans une nouvelle instance
+    # Rechargement depuis le cache JSON : pour un cours à 08:00, la rame T2 (07:50) bat la T1 (07:45)
+    # et la rame T2 Vosges (07:51) a bien été filtrée !
     reloaded_service = TransvillesT1Service(data_dir=tmp_path)
     trip = reloaded_service.find_best_outbound_trip(_dt(2026, 12, 4, 8, 0))
     assert trip.schedule_source == "gtfs_transvilles"
-    assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 45)
-    assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 54)
+    assert trip.line == "T2"
+    assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 50)
+    assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 59)
+    assert trip.tram_label == "Tram T2 (07:50 Nungesser → 07:59 Mont Houy)"
 
     # Repli propre sur la grille officielle intégrée en cas de panne réseau
     def failing_get(*_args, **_kwargs):
