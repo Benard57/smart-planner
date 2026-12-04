@@ -423,12 +423,13 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
     from src.models import GroceryItemInput, THEME_PRESETS
 
     cfg = AppConfig()
-    assert cfg.theme_preset == "midnight_indigo"
+    assert cfg.ui_theme == "night-bordeaux"
+    assert cfg.theme_preset == "night-bordeaux"
     assert set(THEME_PRESETS.keys()) == {
-        "midnight_indigo",
-        "rose_quartz",
-        "matcha_sage",
-        "sunset_coral",
+        "night-bordeaux",
+        "jungle-brass",
+        "botanical-cream",
+        "matcha-bone",
     }
     assert set(cfg.category_colors.keys()) == {
         "cours",
@@ -437,8 +438,14 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
         "trajet",
         "courses",
         "ia_proposal",
+        "routine",
         "soiree",
     }
+    # Migration douce des anciens noms de thèmes
+    assert AppConfig(theme_preset="midnight_indigo").ui_theme == "night-bordeaux"
+    assert AppConfig(theme_preset="rose_quartz").ui_theme == "botanical-cream"
+    assert AppConfig(theme_preset="matcha_sage").ui_theme == "matcha-bone"
+    assert AppConfig(theme_preset="sunset_coral").ui_theme == "jungle-brass"
     store_names = {s.name for s in cfg.favorite_stores}
     assert {"Otera", "Picard", "E.Leclerc Express", "Auchan", "Carrefour City", "Lidl"}.issubset(store_names)
 
@@ -453,8 +460,9 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
 
     manager = ConfigManager(data_dir=tmp_path / "appdata", env_path=tmp_path / "missing.env")
     loaded = manager.load()
-    loaded.theme_preset = "matcha_sage"
-    loaded.category_colors["courses"] = "#2dd4bf"
+    loaded.ui_theme = "matcha-bone"
+    loaded.theme_preset = "matcha-bone"
+    loaded.category_colors["courses"] = "#889063"
     loaded.grocery_items = [
         GroceryItemInput(name="Poulet", store="Otera", quantity="500g"),
         GroceryItemInput(name="Beurre", store="Auchan"),
@@ -462,8 +470,9 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
     manager.save(loaded)
 
     reloaded = manager.load(force_reload=True)
-    assert reloaded.theme_preset == "matcha_sage"
-    assert reloaded.category_colors["courses"] == "#2DD4BF"
+    assert reloaded.ui_theme == "matcha-bone"
+    assert reloaded.theme_preset == "matcha-bone"
+    assert reloaded.category_colors["courses"] == "#889063"
     assert len(reloaded.grocery_items) == 2
     assert reloaded.grocery_items[0].store == "Otera"
 

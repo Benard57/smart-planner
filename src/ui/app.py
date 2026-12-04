@@ -15,7 +15,7 @@ from src.ui.bridge import SmartPlannerBridge
 logger = logging.getLogger("smartplanner.app")
 
 WINDOW_TITLE = "SmartPlanner — Assistant planning"
-BG_COLOR = "#0F1117"
+BG_COLOR = "#0F0406"
 
 
 def get_web_index_path() -> Path:

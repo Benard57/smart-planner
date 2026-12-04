@@ -129,9 +129,19 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "chimie" not in html_text.lower()
     assert "sport" not in html_text.lower()
 
-    # Vérifier les tokens Midnight Slate et la grille 7 colonnes
-    assert "#0F1117" in css_text
-    assert "#7C6AF2" in css_text
+    # Vérifier la nouvelle typographie éditoriale et les 4 thèmes [data-theme="..."]
+    assert "Playfair+Display" in html_text
+    assert "Plus+Jakarta+Sans" in html_text
+    assert 'data-theme="night-bordeaux"' in html_text
+    assert "btn-apply-theme-colors" in parser.ids
+    assert '"Playfair Display"' in css_text
+    assert '"Plus Jakarta Sans"' in css_text
+    assert "#0F0406" in css_text
+    assert "#651926" in css_text
+    assert '[data-theme="jungle-brass"]' in css_text
+    assert '[data-theme="botanical-cream"]' in css_text
+    assert '[data-theme="matcha-bone"]' in css_text
+    assert "tabular-nums" in css_text
     assert "repeat(7" in css_text
 
     # Vérifier les appels bridge côté JS
@@ -470,23 +480,24 @@ def test_bridge_groceries_optimization_and_appearance_presets(tmp_path: Path) ->
     picard_preset = next(s for s in init_resp["data"]["store_presets"] if s["name"] == "Picard")
     assert "Chemin Vert" in picard_preset["area"]
     assert set(init_resp["data"]["theme_presets"].keys()) == {
-        "midnight_indigo",
-        "rose_quartz",
-        "matcha_sage",
-        "sunset_coral",
+        "night-bordeaux",
+        "jungle-brass",
+        "botanical-cream",
+        "matcha-bone",
     }
 
-    # Sauvegarde preset + couleur personnalisée
+    # Sauvegarde thème éditorial + couleur personnalisée
     save_resp = bridge.save_settings(
         {
-            "theme_preset": "rose_quartz",
-            "category_colors": {"courses": "#ff55aa"},
+            "ui_theme": "botanical-cream",
+            "category_colors": {"courses": "#a8b58a"},
         }
     )
     assert save_resp["ok"] is True
     reloaded = cfg_manager.load(force_reload=True)
-    assert reloaded.theme_preset == "rose_quartz"
-    assert reloaded.category_colors["courses"] == "#FF55AA"
+    assert reloaded.ui_theme == "botanical-cream"
+    assert reloaded.theme_preset == "botanical-cream"
+    assert reloaded.category_colors["courses"] == "#A8B58A"
 
     # Optimisation des courses via Gemini mocké
     now = datetime.now(PARIS).replace(hour=9, minute=0, second=0, microsecond=0)

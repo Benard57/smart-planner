@@ -33,7 +33,8 @@
     assistantSummary: "",
     dynamicRules: [],
     themePresets: {},
-    themePreset: "midnight_indigo",
+    uiTheme: "night-bordeaux",
+    themePreset: "night-bordeaux",
     categoryColors: {},
     favoriteStores: [],
     groceryItems: [],
@@ -999,7 +1000,8 @@
     $("input-gemini-key").value = cfg.gemini_api_key || "";
     $("settings-model-badge").textContent = cfg.gemini_model || "gemini-4-hydrogen";
 
-    state.themePreset = cfg.theme_preset || "midnight_indigo";
+    state.uiTheme = cfg.ui_theme || cfg.theme_preset || "night-bordeaux";
+    state.themePreset = state.uiTheme;
     state.categoryColors = { ...(cfg.category_colors || {}) };
     state.favoriteStores = Array.isArray(cfg.favorite_stores) ? cfg.favorite_stores : [];
     state.groceryItems = Array.isArray(cfg.grocery_items) ? cfg.grocery_items.map((g) => ({ ...g })) : [];
@@ -1032,7 +1034,7 @@
 
   function hexToRgb(hex) {
     const clean = String(hex || "").replace("#", "");
-    if (clean.length !== 6) return [124, 106, 242];
+    if (clean.length !== 6) return [101, 25, 38];
     return [
       parseInt(clean.slice(0, 2), 16),
       parseInt(clean.slice(2, 4), 16),
@@ -1048,6 +1050,14 @@
     return `rgb(${lr}, ${lg}, ${lb})`;
   }
 
+  function shadeHex(hex, factor = 0.32) {
+    const [r, g, b] = hexToRgb(hex);
+    const dr = Math.round(r * (1 - factor));
+    const dg = Math.round(g * (1 - factor));
+    const db = Math.round(b * (1 - factor));
+    return `rgb(${dr}, ${dg}, ${db})`;
+  }
+
   const CATEGORY_TO_CSS_PREFIX = {
     cours: "course",
     cours_particulier: "dynamic",
@@ -1055,36 +1065,45 @@
     trajet: "commute",
     courses: "courses",
     ia_proposal: "ai",
+    routine: "routine",
     soiree: "party",
   };
 
   function applyThemeAndColors(presetKey, categoryColors) {
     const root = document.documentElement;
-    const preset = (state.themePresets && state.themePresets[presetKey]) || null;
+    const validKey = (state.themePresets && state.themePresets[presetKey]) ? presetKey : "night-bordeaux";
+    const preset = (state.themePresets && state.themePresets[validKey]) || null;
+    const isLight = Boolean(preset && preset.mode === "light");
+
+    // Appliquer le thème complet via l'attribut CSS [data-theme="..."]
+    root.setAttribute("data-theme", validKey);
+
+    // Nettoyer les éventuels overrides inline d'accent hérités pour laisser [data-theme] piloter la palette
+    root.style.removeProperty("--accent");
+    root.style.removeProperty("--accent-hover");
+    root.style.removeProperty("--accent-soft");
+    root.style.removeProperty("--accent-text");
 
     if (preset) {
-      const [ar, ag, ab] = hexToRgb(preset.accent);
-      root.style.setProperty("--accent", preset.accent);
-      root.style.setProperty("--accent-hover", preset.accent_hover || preset.accent);
-      root.style.setProperty("--accent-soft", `rgba(${ar}, ${ag}, ${ab}, 0.16)`);
-      root.style.setProperty("--accent-text", tintHex(preset.accent, 0.52));
       const badge = $("settings-preset-badge");
-      if (badge) badge.textContent = preset.label || presetKey;
+      if (badge) badge.textContent = preset.label || validKey;
     }
 
     document.querySelectorAll("#theme-presets-grid .preset-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.preset === presetKey);
+      btn.classList.toggle("active", btn.dataset.preset === validKey);
     });
 
-    const colors = categoryColors || {};
+    const colors = categoryColors || (preset && preset.category_colors) || {};
     Object.entries(CATEGORY_TO_CSS_PREFIX).forEach(([catKey, cssPrefix]) => {
       const hex = colors[catKey];
       if (!hex) return;
       const [r, g, b] = hexToRgb(hex);
+      const bgAlpha = isLight ? 0.16 : 0.16;
+      const borderAlpha = isLight ? 0.42 : 0.38;
       root.style.setProperty(`--${cssPrefix}`, hex);
-      root.style.setProperty(`--${cssPrefix}-bg`, `rgba(${r}, ${g}, ${b}, 0.15)`);
-      root.style.setProperty(`--${cssPrefix}-border`, `rgba(${r}, ${g}, ${b}, 0.35)`);
-      root.style.setProperty(`--${cssPrefix}-text`, tintHex(hex, 0.55));
+      root.style.setProperty(`--${cssPrefix}-bg`, `rgba(${r}, ${g}, ${b}, ${bgAlpha})`);
+      root.style.setProperty(`--${cssPrefix}-border`, `rgba(${r}, ${g}, ${b}, ${borderAlpha})`);
+      root.style.setProperty(`--${cssPrefix}-text`, isLight ? shadeHex(hex, 0.34) : tintHex(hex, 0.56));
 
       const picker = document.querySelector(`.color-picker-input[data-cat-key="${catKey}"]`);
       if (picker && picker.value.toLowerCase() !== hex.toLowerCase()) {
@@ -1801,7 +1820,8 @@
           enabled: $("toggle-tram-enabled").checked,
         },
         dynamic_rules: state.dynamicRules,
-        theme_preset: state.themePreset,
+        ui_theme: state.uiTheme,
+        theme_preset: state.uiTheme,
         category_colors: state.categoryColors,
         grocery_items: state.groceryItems,
         user_identity: {
@@ -2276,24 +2296,42 @@
       renderAppointmentBanner();
     });
 
-    // Apparence & Couleurs (live preview)
-    $("theme-presets-grid").addEventListener("click", (ev) => {
+    // Apparence & Couleurs (application instantanée + sauvegarde directe)
+    $("theme-presets-grid").addEventListener("click", async (ev) => {
       const btn = ev.target.closest(".preset-btn");
       if (!btn) return;
       const presetKey = btn.dataset.preset;
       const preset = state.themePresets && state.themePresets[presetKey];
       if (!preset) return;
+      state.uiTheme = presetKey;
       state.themePreset = presetKey;
       state.categoryColors = { ...(preset.category_colors || {}) };
-      applyThemeAndColors(state.themePreset, state.categoryColors);
-      showToast(`Thème « ${preset.label} » appliqué (pense à enregistrer).`, "info", 2400);
+      applyThemeAndColors(state.uiTheme, state.categoryColors);
+      try {
+        const saved = await callApi("save_settings", {
+          ui_theme: state.uiTheme,
+          theme_preset: state.uiTheme,
+          category_colors: state.categoryColors,
+        });
+        if (saved && saved.config) state.config = saved.config;
+        showToast(`Palette « ${preset.label} » appliquée et enregistrée !`, "success", 2400);
+      } catch (err) {
+        showToast(`Palette « ${preset.label} » appliquée (erreur de sauvegarde : ${err.message}).`, "warn", 3500);
+      }
+    });
+    $("btn-apply-theme-colors").addEventListener("click", () => {
+      const preset = state.themePresets && state.themePresets[state.uiTheme];
+      if (!preset || !preset.category_colors) return;
+      state.categoryColors = { ...preset.category_colors };
+      applyThemeAndColors(state.uiTheme, state.categoryColors);
+      showToast(`Couleurs sémantiques du thème « ${preset.label} » restaurées.`, "info", 2400);
     });
     $("category-colors-grid").addEventListener("input", (ev) => {
       const picker = ev.target.closest(".color-picker-input");
       if (!picker) return;
       const key = picker.dataset.catKey;
       state.categoryColors = { ...state.categoryColors, [key]: picker.value.toUpperCase() };
-      applyThemeAndColors(state.themePreset, state.categoryColors);
+      applyThemeAndColors(state.uiTheme, state.categoryColors);
     });
   }
 

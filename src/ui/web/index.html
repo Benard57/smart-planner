@@ -1,9 +1,12 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="night-bordeaux">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SmartPlanner — Assistant planning</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,18 +16,12 @@
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
           <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="spGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#7C6AF2"/>
-                <stop offset="1" stop-color="#5643CC"/>
-              </linearGradient>
-            </defs>
-            <rect width="36" height="36" rx="10" fill="url(#spGrad)"/>
-            <rect x="7" y="9" width="22" height="19" rx="4" fill="#0F1117" fill-opacity="0.88" stroke="#F0F3F8" stroke-width="1.6"/>
-            <path d="M7 13.5H29" stroke="#F0F3F8" stroke-width="1.5"/>
-            <rect x="10.5" y="16.5" width="9" height="2.4" rx="1.2" fill="#3B82F6"/>
-            <rect x="10.5" y="21" width="7" height="2.4" rx="1.2" fill="#A855F7"/>
-            <path d="M24.5 16L25.6 19L28.5 20.1L25.6 21.2L24.5 24.2L23.4 21.2L20.5 20.1L23.4 19L24.5 16Z" fill="#10B981"/>
+            <rect width="36" height="36" rx="10" fill="var(--accent-primary)"/>
+            <rect x="7" y="9" width="22" height="19" rx="4" fill="var(--bg-app)" fill-opacity="0.82" stroke="var(--accent-on)" stroke-width="1.5"/>
+            <path d="M7 13.5H29" stroke="var(--accent-on)" stroke-width="1.4"/>
+            <rect x="10.5" y="16.5" width="9" height="2.4" rx="1.2" fill="var(--course)"/>
+            <rect x="10.5" y="21" width="7" height="2.4" rx="1.2" fill="var(--routine)"/>
+            <circle cx="24.5" cy="20" r="2.6" fill="var(--accent-on)"/>
           </svg>
         </div>
         <div class="brand-text">
@@ -495,6 +492,116 @@
         </header>
 
         <div class="settings-scroll">
+          <!-- Carte 0 : Direction artistique & Thème (en haut de Réglages) -->
+          <div class="card settings-card" id="card-appearance">
+            <div class="card-head-row">
+              <div>
+                <h2>Direction artistique &amp; Thème</h2>
+                <p class="card-desc">Choisis ta palette éditoriale en un clic (sombre ou claire) ou ajuste les couleurs sémantiques de ton planning.</p>
+              </div>
+              <span class="pill pill-accent" id="settings-preset-badge">Night Bordeaux</span>
+            </div>
+
+            <div class="field-block">
+              <label class="field-label">Palettes éditoriales (application instantanée)</label>
+              <div class="presets-grid palette-grid" id="theme-presets-grid">
+                <button class="preset-btn palette-card active" type="button" data-preset="night-bordeaux">
+                  <div class="palette-swatches">
+                    <span style="background:#0F0406;"></span>
+                    <span style="background:#1C0D11;"></span>
+                    <span style="background:#462831;"></span>
+                    <span style="background:#651926;"></span>
+                    <span style="background:#E2DDE3;"></span>
+                  </div>
+                  <div class="palette-meta">
+                    <span class="palette-name">Night Bordeaux</span>
+                    <span class="palette-mode">Sombre</span>
+                  </div>
+                </button>
+                <button class="preset-btn palette-card" type="button" data-preset="jungle-brass">
+                  <div class="palette-swatches">
+                    <span style="background:#0C1519;"></span>
+                    <span style="background:#162127;"></span>
+                    <span style="background:#3A3534;"></span>
+                    <span style="background:#CF9D7B;"></span>
+                    <span style="background:#724B39;"></span>
+                  </div>
+                  <div class="palette-meta">
+                    <span class="palette-name">Dark Jungle &amp; Brass</span>
+                    <span class="palette-mode">Sombre</span>
+                  </div>
+                </button>
+                <button class="preset-btn palette-card" type="button" data-preset="botanical-cream">
+                  <div class="palette-swatches">
+                    <span style="background:#FFF7E6;"></span>
+                    <span style="background:#FFFFFF;"></span>
+                    <span style="background:#F7C8D3;"></span>
+                    <span style="background:#B46A72;"></span>
+                    <span style="background:#A8B58A;"></span>
+                  </div>
+                  <div class="palette-meta">
+                    <span class="palette-name">Vanilla &amp; Rosewood</span>
+                    <span class="palette-mode">Clair</span>
+                  </div>
+                </button>
+                <button class="preset-btn palette-card" type="button" data-preset="matcha-bone">
+                  <div class="palette-swatches">
+                    <span style="background:#E5D7C4;"></span>
+                    <span style="background:#EFE5D6;"></span>
+                    <span style="background:#CFB899;"></span>
+                    <span style="background:#354024;"></span>
+                    <span style="background:#889063;"></span>
+                  </div>
+                  <div class="palette-meta">
+                    <span class="palette-name">Kombu &amp; Bone</span>
+                    <span class="palette-mode">Clair</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="card-head-row" style="align-items:center; margin-bottom:8px;">
+                <label class="field-label" style="margin:0;">Couleurs sémantiques du planning (personnalisables)</label>
+                <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Appliquer les couleurs du thème</button>
+              </div>
+              <div class="colors-grid" id="category-colors-grid">
+                <div class="color-field">
+                  <label for="color-cours">Cours</label>
+                  <input type="color" id="color-cours" class="color-picker-input" data-cat-key="cours" value="#A9B7C6" />
+                </div>
+                <div class="color-field">
+                  <label for="color-trajet">Trajet T1/T2</label>
+                  <input type="color" id="color-trajet" class="color-picker-input" data-cat-key="trajet" value="#95929C" />
+                </div>
+                <div class="color-field">
+                  <label for="color-ia_proposal">Tâches IA</label>
+                  <input type="color" id="color-ia_proposal" class="color-picker-input" data-cat-key="ia_proposal" value="#8C2436" />
+                </div>
+                <div class="color-field">
+                  <label for="color-routine">Routines</label>
+                  <input type="color" id="color-routine" class="color-picker-input" data-cat-key="routine" value="#A8B58A" />
+                </div>
+                <div class="color-field">
+                  <label for="color-cours_particulier">Récurrent</label>
+                  <input type="color" id="color-cours_particulier" class="color-picker-input" data-cat-key="cours_particulier" value="#CF9D7B" />
+                </div>
+                <div class="color-field">
+                  <label for="color-perso">Perso</label>
+                  <input type="color" id="color-perso" class="color-picker-input" data-cat-key="perso" value="#C49AA6" />
+                </div>
+                <div class="color-field">
+                  <label for="color-courses">Courses</label>
+                  <input type="color" id="color-courses" class="color-picker-input" data-cat-key="courses" value="#A8B58A" />
+                </div>
+                <div class="color-field">
+                  <label for="color-soiree">Soirée</label>
+                  <input type="color" id="color-soiree" class="color-picker-input" data-cat-key="soiree" value="#B46A72" />
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Carte 1 : Google Calendar -->
           <div class="card settings-card">
             <div class="card-head-row">
@@ -707,73 +814,6 @@
 
             <div class="dynamic-rules-list" id="dynamic-rules-list"></div>
             <p class="hint-text" id="dynamic-occurrences-summary"></p>
-          </div>
-
-          <!-- Carte 4 : Apparence & Couleurs -->
-          <div class="card settings-card" id="card-appearance">
-            <div class="card-head-row">
-              <div>
-                <h2>Apparence &amp; Couleurs</h2>
-                <p class="card-desc">Applique un thème en 1 clic ou personnalise la couleur de chaque catégorie d'événement en direct.</p>
-              </div>
-              <span class="pill pill-accent" id="settings-preset-badge">Midnight Indigo</span>
-            </div>
-
-            <div class="field-block">
-              <label class="field-label">Presets de thèmes (1 clic)</label>
-              <div class="presets-grid" id="theme-presets-grid">
-                <button class="preset-btn active" type="button" data-preset="midnight_indigo">
-                  <span class="preset-swatch" style="background:#7C6AF2;"></span>
-                  <span>Midnight Indigo</span>
-                </button>
-                <button class="preset-btn" type="button" data-preset="rose_quartz">
-                  <span class="preset-swatch" style="background:#E879A9;"></span>
-                  <span>Rose Quartz</span>
-                </button>
-                <button class="preset-btn" type="button" data-preset="matcha_sage">
-                  <span class="preset-swatch" style="background:#52B788;"></span>
-                  <span>Matcha Sage</span>
-                </button>
-                <button class="preset-btn" type="button" data-preset="sunset_coral">
-                  <span class="preset-swatch" style="background:#F9735B;"></span>
-                  <span>Sunset Coral</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="field-block">
-              <label class="field-label">Couleurs des catégories (aperçu en direct sur le planning)</label>
-              <div class="colors-grid" id="category-colors-grid">
-                <div class="color-field">
-                  <label for="color-cours">Cours</label>
-                  <input type="color" id="color-cours" class="color-picker-input" data-cat-key="cours" value="#3B82F6" />
-                </div>
-                <div class="color-field">
-                  <label for="color-cours_particulier">Cours particulier</label>
-                  <input type="color" id="color-cours_particulier" class="color-picker-input" data-cat-key="cours_particulier" value="#14B8A6" />
-                </div>
-                <div class="color-field">
-                  <label for="color-perso">Perso</label>
-                  <input type="color" id="color-perso" class="color-picker-input" data-cat-key="perso" value="#A855F7" />
-                </div>
-                <div class="color-field">
-                  <label for="color-trajet">Trajet</label>
-                  <input type="color" id="color-trajet" class="color-picker-input" data-cat-key="trajet" value="#F59E0B" />
-                </div>
-                <div class="color-field">
-                  <label for="color-courses">Courses</label>
-                  <input type="color" id="color-courses" class="color-picker-input" data-cat-key="courses" value="#06B6D4" />
-                </div>
-                <div class="color-field">
-                  <label for="color-ia_proposal">Proposition IA</label>
-                  <input type="color" id="color-ia_proposal" class="color-picker-input" data-cat-key="ia_proposal" value="#10B981" />
-                </div>
-                <div class="color-field">
-                  <label for="color-soiree">Soirée</label>
-                  <input type="color" id="color-soiree" class="color-picker-input" data-cat-key="soiree" value="#EC4899" />
-                </div>
-              </div>
-            </div>
           </div>
 
           <!-- Carte 4b : Coordonnées personnelles (pré-remplissage RDV) -->

@@ -33,63 +33,97 @@ def normalize_hex_color(value: str) -> str:
     return cleaned.upper()
 
 
+DEFAULT_UI_THEME = "night-bordeaux"
+
 DEFAULT_CATEGORY_COLORS: dict[str, str] = {
-    "cours": "#3B82F6",
-    "cours_particulier": "#14B8A6",
-    "perso": "#A855F7",
-    "trajet": "#F59E0B",
-    "courses": "#06B6D4",
-    "ia_proposal": "#10B981",
-    "soiree": "#EC4899",
+    "cours": "#A9B7C6",
+    "cours_particulier": "#CF9D7B",
+    "perso": "#C49AA6",
+    "trajet": "#95929C",
+    "courses": "#A8B58A",
+    "ia_proposal": "#8C2436",
+    "routine": "#A8B58A",
+    "soiree": "#B46A72",
+}
+
+LEGACY_THEME_MIGRATION: dict[str, str] = {
+    "midnight_indigo": "night-bordeaux",
+    "rose_quartz": "botanical-cream",
+    "matcha_sage": "matcha-bone",
+    "sunset_coral": "jungle-brass",
 }
 
 THEME_PRESETS: dict[str, dict[str, object]] = {
-    "midnight_indigo": {
-        "label": "Midnight Indigo",
-        "accent": "#7C6AF2",
-        "accent_hover": "#6855E0",
-        "category_colors": dict(DEFAULT_CATEGORY_COLORS),
-    },
-    "rose_quartz": {
-        "label": "Rose Quartz",
-        "accent": "#E879A9",
-        "accent_hover": "#D45D91",
+    "night-bordeaux": {
+        "label": "Night Bordeaux",
+        "subtitle": "Coffee Bean & Mauve",
+        "mode": "dark",
+        "accent": "#651926",
+        "accent_hover": "#8C2436",
+        "swatches": ["#0F0406", "#1C0D11", "#462831", "#651926", "#E2DDE3"],
         "category_colors": {
-            "cours": "#818CF8",
-            "cours_particulier": "#C084FC",
-            "perso": "#F472B6",
-            "trajet": "#FBBF24",
-            "courses": "#F9A8D4",
-            "ia_proposal": "#34D399",
-            "soiree": "#FB7185",
+            "cours": "#A9B7C6",
+            "cours_particulier": "#CF9D7B",
+            "perso": "#C49AA6",
+            "trajet": "#95929C",
+            "courses": "#A8B58A",
+            "ia_proposal": "#8C2436",
+            "routine": "#A8B58A",
+            "soiree": "#B46A72",
         },
     },
-    "matcha_sage": {
-        "label": "Matcha Sage",
-        "accent": "#52B788",
-        "accent_hover": "#40916C",
+    "jungle-brass": {
+        "label": "Dark Jungle & Brass",
+        "subtitle": "Jungle Green & Antique Brass",
+        "mode": "dark",
+        "accent": "#CF9D7B",
+        "accent_hover": "#DCAD8E",
+        "swatches": ["#0C1519", "#162127", "#3A3534", "#CF9D7B", "#724B39"],
         "category_colors": {
-            "cours": "#38BDF8",
-            "cours_particulier": "#52B788",
-            "perso": "#A78BFA",
-            "trajet": "#EAB308",
-            "courses": "#2DD4BF",
-            "ia_proposal": "#74C69D",
-            "soiree": "#F472B6",
+            "cours": "#9AB3BE",
+            "cours_particulier": "#B59F84",
+            "perso": "#C48B73",
+            "trajet": "#724B39",
+            "courses": "#889063",
+            "ia_proposal": "#CF9D7B",
+            "routine": "#889063",
+            "soiree": "#B46A72",
         },
     },
-    "sunset_coral": {
-        "label": "Sunset Coral",
-        "accent": "#F9735B",
-        "accent_hover": "#E05A43",
+    "botanical-cream": {
+        "label": "Vanilla & Rosewood",
+        "subtitle": "Vanilla Cream & Blush Petal",
+        "mode": "light",
+        "accent": "#B46A72",
+        "accent_hover": "#9B555D",
+        "swatches": ["#FFF7E6", "#FFFFFF", "#F7C8D3", "#B46A72", "#A8B58A"],
         "category_colors": {
-            "cours": "#60A5FA",
-            "cours_particulier": "#F59E0B",
-            "perso": "#FB7185",
-            "trajet": "#FBBF24",
-            "courses": "#34D399",
-            "ia_proposal": "#22D3EE",
-            "soiree": "#F43F5E",
+            "cours": "#5E7891",
+            "cours_particulier": "#8A6D53",
+            "perso": "#9D6B84",
+            "trajet": "#8C8994",
+            "courses": "#6E7F4F",
+            "ia_proposal": "#B46A72",
+            "routine": "#6E7F4F",
+            "soiree": "#C16E7B",
+        },
+    },
+    "matcha-bone": {
+        "label": "Kombu & Bone",
+        "subtitle": "Bone, Tan & Kombu Green",
+        "mode": "light",
+        "accent": "#354024",
+        "accent_hover": "#485732",
+        "swatches": ["#E5D7C4", "#EFE5D6", "#CFB899", "#354024", "#889063"],
+        "category_colors": {
+            "cours": "#5A6B78",
+            "cours_particulier": "#724B39",
+            "perso": "#8A5A4A",
+            "trajet": "#8F7E68",
+            "courses": "#687344",
+            "ia_proposal": "#354024",
+            "routine": "#687344",
+            "soiree": "#94565E",
         },
     },
 }
@@ -982,7 +1016,8 @@ class AppConfig(BaseModel):
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
     dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
-    theme_preset: str = "midnight_indigo"
+    ui_theme: str = DEFAULT_UI_THEME
+    theme_preset: str = DEFAULT_UI_THEME
     category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))
     favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)
     grocery_items: list[GroceryItemInput] = Field(default_factory=list)
@@ -990,11 +1025,26 @@ class AppConfig(BaseModel):
     user_identity: UserIdentity = Field(default_factory=UserIdentity)
     appointment_requests: list[AppointmentRequest] = Field(default_factory=list)
 
-    @field_validator("theme_preset")
+    @field_validator("ui_theme", "theme_preset", mode="before")
     @classmethod
-    def _validate_theme_preset(cls, value: str) -> str:
-        cleaned = value.strip() or "midnight_indigo"
-        return cleaned if cleaned in THEME_PRESETS else "midnight_indigo"
+    def _validate_theme_preset(cls, value: object) -> str:
+        cleaned = str(value or "").strip() or DEFAULT_UI_THEME
+        cleaned = LEGACY_THEME_MIGRATION.get(cleaned, cleaned)
+        return cleaned if cleaned in THEME_PRESETS else DEFAULT_UI_THEME
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_ui_theme_and_preset(cls, data: object) -> object:
+        if isinstance(data, dict):
+            copied = dict(data)
+            raw_ui = copied.get("ui_theme")
+            raw_preset = copied.get("theme_preset")
+            if raw_ui and not raw_preset:
+                copied["theme_preset"] = raw_ui
+            elif raw_preset and not raw_ui:
+                copied["ui_theme"] = raw_preset
+            return copied
+        return data
 
     @field_validator("category_colors")
     @classmethod

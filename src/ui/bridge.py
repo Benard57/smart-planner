@@ -1325,6 +1325,14 @@ class SmartPlannerBridge:
                         id_data = dict(merged_data.get("user_identity", {}))
                         id_data.update(val)
                         merged_data["user_identity"] = id_data
+                    elif key == "ui_theme":
+                        merged_data["ui_theme"] = val
+                        if "theme_preset" not in config_dict:
+                            merged_data["theme_preset"] = val
+                    elif key == "theme_preset":
+                        merged_data["theme_preset"] = val
+                        if "ui_theme" not in config_dict:
+                            merged_data["ui_theme"] = val
                     else:
                         merged_data[key] = val
 
