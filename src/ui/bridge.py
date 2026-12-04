@@ -37,9 +37,11 @@ from src.core.scheduler import (
 )
 from src.models import (
     AppConfig,
+    AppointmentRequest,
     CalendarEvent,
     ConstraintKind,
     EventSource,
+    ExternalAppointmentSlot,
     GoogleCalendarInfo,
     GroceryItemInput,
     MealPlanEntry,
@@ -50,6 +52,7 @@ from src.models import (
     TaskItem,
     ValidatedProposedEvent,
 )
+from src.services.appointment_service import AppointmentService
 from src.services.gemini_service import (
     GeminiSchedulerService,
     _norm_grocery_key,
@@ -152,6 +155,7 @@ class SmartPlannerBridge:
         google_service: GoogleCalendarService | None = None,
         gemini_service: GeminiSchedulerService | None = None,
         transvilles_service: TransvillesT1Service | None = None,
+        appointment_service: AppointmentService | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._window: Any | None = None
@@ -170,6 +174,10 @@ class SmartPlannerBridge:
             known_campuses=self._config.known_campuses,
         )
         self._transvilles_service = transvilles_service or TransvillesT1Service(
+            data_dir=data_dir,
+            timezone=self._config.timezone,
+        )
+        self._appointment_service = appointment_service or AppointmentService(
             data_dir=data_dir,
             timezone=self._config.timezone,
         )
@@ -1296,6 +1304,10 @@ class SmartPlannerBridge:
                         cc_data = dict(merged_data.get("category_colors", {}))
                         cc_data.update(val)
                         merged_data["category_colors"] = cc_data
+                    elif key == "user_identity" and isinstance(val, dict):
+                        id_data = dict(merged_data.get("user_identity", {}))
+                        id_data.update(val)
+                        merged_data["user_identity"] = id_data
                     else:
                         merged_data[key] = val
 
@@ -1334,3 +1346,174 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de restore_default_gemini_key")
             return _err(f"Impossible de restaurer la clé par défaut : {exc}")
+
+    # ------------------------------------------------------------------
+    # Prise de rendez-vous externe intelligente (Playwright + EDT)
+    # ------------------------------------------------------------------
+
+    def save_appointment_requests(self, requests_list: list[Any]) -> dict[str, Any]:
+        """Persiste les demandes de rendez-vous externes dans `config.json`."""
+        try:
+            if not isinstance(requests_list, list):
+                return _err("Liste de demandes de RDV invalide.")
+            validated = [AppointmentRequest.model_validate(item) for item in requests_list]
+            with self._lock:
+                updated_cfg = self._config.model_copy(update={"appointment_requests": validated})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "appointment_requests": [r.model_dump(mode="json") for r in self._config.appointment_requests],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de save_appointment_requests")
+            return _err(f"Impossible d'enregistrer les demandes de rendez-vous : {exc}")
+
+    def search_appointment_slots(
+        self,
+        request_id: str,
+        pasted_slots_text: str = "",
+    ) -> dict[str, Any]:
+        """Récupère les créneaux disponibles et retourne les meilleurs créneaux compatibles avec l'EDT."""
+        try:
+            rid = str(request_id or "").strip()
+            with self._lock:
+                req = next((r for r in self._config.appointment_requests if r.id == rid), None)
+                if req is None:
+                    return _err(f"Demande de rendez-vous introuvable : {rid}")
+
+                tz = self._config.get_zoneinfo()
+                now_local = datetime.now(tz)
+
+                # Collecter tous les événements sur la fenêtre cible du RDV
+                scheduler = self._build_scheduler()
+                events, _warnings = scheduler.collect_week_events(
+                    now=now_local,
+                    horizon_days=req.target_window_days + 1,
+                )
+
+                raw_slots, source = self._appointment_service.fetch_available_slots(
+                    req,
+                    pasted_slots_text=pasted_slots_text,
+                    now=now_local,
+                )
+                matches = self._appointment_service.match_best_slots(
+                    req,
+                    raw_slots,
+                    events=events,
+                    config=self._config,
+                    transvilles_service=self._transvilles_service,
+                    now=now_local,
+                )
+                serialized_matches = [m.model_dump(mode="json") for m in matches]
+                return _ok(
+                    {
+                        "request_id": req.id,
+                        "source": source,
+                        "raw_slot_count": len(raw_slots),
+                        "matches": serialized_matches,
+                        "best_match": serialized_matches[0] if serialized_matches else None,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de search_appointment_slots")
+            return _err(f"Erreur lors de la recherche de créneaux : {exc}")
+
+    def confirm_and_book_appointment(
+        self,
+        request_id: str,
+        slot_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Réserve le créneau via Playwright et ajoute immédiatement le RDV dans Google Calendar."""
+        try:
+            rid = str(request_id or "").strip()
+            if not isinstance(slot_data, dict):
+                return _err("Données du créneau de rendez-vous invalides.")
+
+            with self._lock:
+                req = next((r for r in self._config.appointment_requests if r.id == rid), None)
+                if req is None:
+                    return _err(f"Demande de rendez-vous introuvable : {rid}")
+
+                tz = self._config.get_zoneinfo()
+                start_raw = str(slot_data.get("start") or slot_data.get("start_iso") or "").strip()
+                end_raw = str(slot_data.get("end") or slot_data.get("end_iso") or "").strip()
+                start_dt = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
+                end_dt = (
+                    datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
+                    if end_raw
+                    else start_dt + timedelta(minutes=req.duration_minutes)
+                )
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=tz)
+                if end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=tz)
+
+                slot = ExternalAppointmentSlot(
+                    slot_id=str(slot_data.get("slot_id") or "").strip() or "slot",
+                    start=start_dt,
+                    end=end_dt,
+                    provider_name=str(slot_data.get("provider_name") or req.provider_name),
+                    booking_url=str(slot_data.get("booking_url") or req.booking_url),
+                )
+
+                booking = self._appointment_service.book_slot(
+                    req,
+                    slot,
+                    user_identity=self._config.user_identity,
+                )
+
+                calendar_event_id: str | None = None
+                if self._google_service.is_authenticated() and booking.status in (
+                    "booked",
+                    "paused_verification",
+                    "fallback_manual",
+                ):
+                    desc_parts = [f"Prestataire : {req.provider_name or 'Externe'}"]
+                    if req.booking_url:
+                        desc_parts.append(f"Lien : {req.booking_url}")
+                    if booking.status == "paused_verification":
+                        desc_parts.append("Note : Vérification SMS/paiement à finaliser sur le site.")
+                    cal_ev = ValidatedProposedEvent(
+                        title=req.title,
+                        description="\n".join(desc_parts),
+                        start=slot.start,
+                        end=slot.end,
+                        slot_id=slot.slot_id,
+                        original_task=req.title,
+                        rationale=booking.message,
+                        category="perso",
+                        selected=True,
+                    )
+                    created = self._google_service.create_event(
+                        cal_ev,
+                        calendar_id=self._config.google_target_calendar_id,
+                    )
+                    calendar_event_id = str(created.get("id", "")) if isinstance(created, dict) else None
+                    booking = booking.model_copy(update={"calendar_event_id": calendar_event_id})
+
+                new_status = (
+                    "booked"
+                    if booking.status == "booked"
+                    else ("paused_verification" if booking.status == "paused_verification" else req.status)
+                )
+                updated_reqs = [
+                    r.model_copy(update={"status": new_status}) if r.id == req.id else r
+                    for r in self._config.appointment_requests
+                ]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"appointment_requests": updated_reqs})
+                )
+                agenda = self._sync_events_internal()
+
+                return _ok(
+                    {
+                        "booking": booking.model_dump(mode="json"),
+                        "calendar_event_id": calendar_event_id,
+                        "appointment_requests": [r.model_dump(mode="json") for r in self._config.appointment_requests],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de confirm_and_book_appointment")
+            return _err(f"Impossible de confirmer le rendez-vous : {exc}")

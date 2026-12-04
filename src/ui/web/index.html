@@ -61,6 +61,14 @@
           <span>Courses &amp; Trajet</span>
         </button>
 
+        <button class="nav-item" data-view="appointments" id="nav-appointments" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="12 7 12 12 15.5 14"/>
+          </svg>
+          <span>Rendez-vous</span>
+        </button>
+
         <button class="nav-item" data-view="settings" id="nav-settings" type="button">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <line x1="4" y1="6" x2="20" y2="6"/>
@@ -97,6 +105,20 @@
 
     <!-- ==================== MAIN CONTENT ==================== -->
     <main class="main-content">
+      <!-- Bannière d'action prioritaire : Créneau optimal de RDV trouvé -->
+      <div class="appt-priority-banner hidden" id="appointment-alert-banner">
+        <div class="appt-banner-body">
+          <span class="pill pill-ai">RDV optimal</span>
+          <span id="appointment-banner-text"></span>
+        </div>
+        <div class="appt-banner-actions">
+          <button class="btn btn-primary btn-sm" id="btn-banner-book-appointment" type="button">
+            Confirmer et réserver automatiquement
+          </button>
+          <button class="icon-btn" id="btn-banner-dismiss-appointment" type="button" title="Fermer">✕</button>
+        </div>
+      </div>
+
       <!-- ========== VIEW 1 : TÂCHES & IA ========== -->
       <section class="view active" id="view-tasks">
         <header class="page-header">
@@ -753,6 +775,30 @@
             </div>
           </div>
 
+          <!-- Carte 4b : Coordonnées personnelles (pré-remplissage RDV) -->
+          <div class="card settings-card" id="card-user-identity">
+            <h2>Coordonnées pour prise de rendez-vous</h2>
+            <p class="card-desc">Utilisées localement pour pré-remplir automatiquement tes formulaires de réservation externe (Planity, Treatwell…).</p>
+            <div class="form-grid-4">
+              <div class="field">
+                <label for="input-id-firstname">Prénom</label>
+                <input type="text" id="input-id-firstname" class="input" placeholder="Prénom" />
+              </div>
+              <div class="field">
+                <label for="input-id-lastname">Nom</label>
+                <input type="text" id="input-id-lastname" class="input" placeholder="Nom" />
+              </div>
+              <div class="field">
+                <label for="input-id-phone">Téléphone</label>
+                <input type="tel" id="input-id-phone" class="input" placeholder="06 12 34 56 78" />
+              </div>
+              <div class="field">
+                <label for="input-id-email">Email</label>
+                <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
+              </div>
+            </div>
+          </div>
+
           <!-- Carte 5 : Assistant IA Gemini -->
           <div class="card settings-card">
             <div class="card-head-row">
@@ -778,6 +824,84 @@
             <span>Enregistrer les préférences</span>
           </button>
         </footer>
+      </section>
+
+      <!-- ========== VIEW 2c : RENDEZ-VOUS EXTERNES ========== -->
+      <section class="view" id="view-appointments">
+        <header class="page-header">
+          <div>
+            <h1>Rendez-vous externes intelligents</h1>
+            <p class="page-subtitle">Croise les créneaux disponibles (Planity, Treatwell ou créneaux collés) avec tes cours, trajets Transvilles et marges de confort.</p>
+          </div>
+        </header>
+
+        <div class="card composer-card" id="card-appointment-builder">
+          <div class="form-grid-4">
+            <div class="field">
+              <label for="appt-title-input">Intitulé du RDV</label>
+              <input type="text" id="appt-title-input" class="input" placeholder="Ex : RDV Épilation" />
+            </div>
+            <div class="field">
+              <label for="appt-provider-input">Prestataire / Institut</label>
+              <input type="text" id="appt-provider-input" class="input" placeholder="Ex : Institut Valenciennes" />
+            </div>
+            <div class="field">
+              <label for="appt-url-input">URL de réservation</label>
+              <input type="url" id="appt-url-input" class="input" placeholder="https://www.planity.com/..." />
+            </div>
+            <div class="field">
+              <label for="appt-duration-input">Durée (min)</label>
+              <input type="number" id="appt-duration-input" class="input" min="15" max="240" step="5" value="45" />
+            </div>
+          </div>
+
+          <div class="appt-constraints-row">
+            <div class="task-opt-group">
+              <label class="task-opt-label" for="appt-window-days">Fenêtre (jours)</label>
+              <input type="number" id="appt-window-days" class="input input-compact" min="1" max="60" value="14" />
+            </div>
+            <div class="task-opt-group">
+              <label class="task-opt-label" for="appt-min-gap">Marge après RDV (min)</label>
+              <input type="number" id="appt-min-gap" class="input input-compact" min="0" max="360" step="15" value="60" />
+            </div>
+            <div class="task-opt-group">
+              <label class="task-opt-label" for="appt-pref-start">Plage</label>
+              <input type="time" id="appt-pref-start" class="input input-compact" value="09:30" />
+              <span class="hint-text">→</span>
+              <input type="time" id="appt-pref-end" class="input input-compact" value="18:30" />
+            </div>
+            <label class="task-check-opt">
+              <input type="checkbox" id="appt-no-courses-day" checked />
+              <span>Journée sans cours uniquement</span>
+            </label>
+            <button class="btn btn-primary btn-sm" id="btn-add-appointment-req" type="button">+ Enregistrer la demande</button>
+          </div>
+
+          <div class="appt-paste-row">
+            <textarea
+              id="appt-pasted-slots"
+              class="input"
+              rows="2"
+              placeholder="Créneaux de secours (optionnel — colle ici des disponibilités ex. 09/12 14:30, 10/12 16:00 si le navigateur headless n'est pas installé)"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="split-grid">
+          <div class="card split-panel">
+            <div class="panel-header">
+              <h2>Demandes de rendez-vous</h2>
+            </div>
+            <div class="panel-scroll" id="appointments-requests-list"></div>
+          </div>
+
+          <div class="card split-panel">
+            <div class="panel-header">
+              <h2>Créneaux optimaux détectés</h2>
+            </div>
+            <div class="panel-scroll" id="appointments-matches-list"></div>
+          </div>
+        </div>
       </section>
     </main>
   </div>

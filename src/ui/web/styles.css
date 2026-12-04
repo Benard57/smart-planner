@@ -2091,3 +2091,76 @@ select.input {
   margin-left: auto;
   white-space: nowrap;
 }
+
+/* ==================== RENDEZ-VOUS EXTERNES & BANNIÈRE PRIORITAIRE ==================== */
+
+.appt-priority-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(124, 106, 242, 0.16));
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  border-radius: var(--radius-control);
+  flex-shrink: 0;
+}
+
+.appt-banner-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.appt-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.appt-constraints-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+
+.appt-paste-row {
+  margin-top: 10px;
+}
+
+.appt-paste-row textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.appt-req-card,
+.appt-match-card {
+  padding: 11px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.appt-match-card {
+  border-left: 3px solid var(--ai);
+}
+
+.appt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}

@@ -824,6 +824,102 @@ class WeeklyMealPlanProposal(BaseModel):
     summary: str = ""
 
 
+class UserIdentity(BaseModel):
+    """Coordonnées enregistrées dans Réglages pour le pré-remplissage de réservations externes."""
+
+    first_name: str = ""
+    last_name: str = ""
+    phone: str = ""
+    email: str = ""
+
+    @field_validator("first_name", "last_name", "phone", "email")
+    @classmethod
+    def _strip_identity(cls, value: str) -> str:
+        return value.strip()
+
+
+class AppointmentRequest(BaseModel):
+    """Demande de recherche et prise de rendez-vous externe avec contraintes EDT."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    title: str = Field(..., min_length=1)
+    provider_name: str = ""
+    service_label: str = ""
+    booking_url: str = ""
+    duration_minutes: Annotated[int, Field(ge=15, le=240)] = 45
+    target_window_days: Annotated[int, Field(ge=1, le=60)] = 14
+    user_identity: UserIdentity | None = None
+    no_courses_same_day: bool = True
+    min_gap_before_next_event_minutes: Annotated[int, Field(ge=0, le=360)] = 60
+    preferred_time_range: tuple[str, str] = ("09:30", "18:30")
+    status: Literal["pending", "matched", "booked", "paused_verification"] = "pending"
+
+    @field_validator("title", "provider_name", "service_label", "booking_url")
+    @classmethod
+    def _strip_appt_strings(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("title")
+    @classmethod
+    def _require_appt_title(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Le titre du rendez-vous ne peut pas être vide.")
+        return value
+
+    @field_validator("preferred_time_range", mode="before")
+    @classmethod
+    def _validate_preferred_range(cls, value: object) -> tuple[str, str]:
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            s = normalize_hhmm(str(value[0]))
+            e = normalize_hhmm(str(value[1]))
+            if parse_hhmm(e) <= parse_hhmm(s):
+                raise ValueError("La fin de preferred_time_range doit être postérieure au début.")
+            return (s, e)
+        raise ValueError("preferred_time_range doit être une paire (HH:MM, HH:MM).")
+
+
+class ExternalAppointmentSlot(BaseModel):
+    """Créneau disponible détecté sur un site de réservation externe (ou collé manuellement)."""
+
+    slot_id: str = Field(default_factory=lambda: uuid4().hex[:8])
+    start: datetime
+    end: datetime
+    provider_name: str = ""
+    booking_url: str = ""
+    raw_label: str = ""
+
+    @model_validator(mode="after")
+    def _validate_slot(self) -> ExternalAppointmentSlot:
+        if self.end <= self.start:
+            raise ValueError("La fin du créneau externe doit être postérieure au début.")
+        return self
+
+
+class AppointmentMatch(BaseModel):
+    """Créneau externe scoré et validé vis-à-vis de l'emploi du temps."""
+
+    request_id: str
+    request_title: str
+    provider_name: str = ""
+    booking_url: str = ""
+    slot: ExternalAppointmentSlot
+    score: float
+    free_after_minutes: int
+    is_course_free_day: bool
+    headline: str
+    rationale: str = ""
+
+
+class AppointmentBookingResult(BaseModel):
+    """Résultat d'une tentative de réservation automatique via Playwright."""
+
+    status: Literal["booked", "paused_verification", "fallback_manual", "failed"]
+    message: str
+    screenshot_path: str | None = None
+    calendar_event_id: str | None = None
+    booking_url: str = ""
+
+
 class GroceryAisleGroup(BaseModel):
     """Groupe d'articles triés par rayon à l'intérieur d'un magasin."""
 
@@ -891,6 +987,8 @@ class AppConfig(BaseModel):
     favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)
     grocery_items: list[GroceryItemInput] = Field(default_factory=list)
     meal_plan: list[MealPlanEntry] = Field(default_factory=list)
+    user_identity: UserIdentity = Field(default_factory=UserIdentity)
+    appointment_requests: list[AppointmentRequest] = Field(default_factory=list)
 
     @field_validator("theme_preset")
     @classmethod

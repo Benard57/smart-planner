@@ -43,6 +43,11 @@
     mealPreviewSummary: "",
     isGeneratingMealGroceries: false,
     isSuggestingMeals: false,
+    appointmentRequests: [],
+    appointmentMatches: [],
+    bannerAppointmentMatch: null,
+    isSearchingAppointments: false,
+    isBookingAppointment: false,
     voiceInboxExists: false,
     voiceInboxTasks: [],
     dismissedInboxIds: new Set(),
@@ -999,12 +1004,24 @@
     state.favoriteStores = Array.isArray(cfg.favorite_stores) ? cfg.favorite_stores : [];
     state.groceryItems = Array.isArray(cfg.grocery_items) ? cfg.grocery_items.map((g) => ({ ...g })) : [];
     state.mealPlan = Array.isArray(cfg.meal_plan) ? cfg.meal_plan.map((m) => ({ ...m })) : [];
+    state.appointmentRequests = Array.isArray(cfg.appointment_requests)
+      ? cfg.appointment_requests.map((r) => ({ ...r }))
+      : [];
+
+    const ident = cfg.user_identity || {};
+    if ($("input-id-firstname")) $("input-id-firstname").value = ident.first_name || "";
+    if ($("input-id-lastname")) $("input-id-lastname").value = ident.last_name || "";
+    if ($("input-id-phone")) $("input-id-phone").value = ident.phone || "";
+    if ($("input-id-email")) $("input-id-email").value = ident.email || "";
 
     applyThemeAndColors(state.themePreset, state.categoryColors);
     populateStoreSelect();
     renderMealsList();
     renderMealIngredientsPreview();
     renderGroceryList();
+    renderAppointmentRequests();
+    renderAppointmentMatches();
+    renderAppointmentBanner();
     renderSettingsGoogleStatus();
     renderIcsCacheStatus();
   }
@@ -1079,6 +1096,189 @@
   // =========================================================================
   // Vue : Courses & Trajet multi-magasins
   // =========================================================================
+
+  // =========================================================================
+  // Vue : Rendez-vous externes intelligents & Bannière prioritaire
+  // =========================================================================
+
+  function renderAppointmentBanner() {
+    const banner = $("appointment-alert-banner");
+    const txt = $("appointment-banner-text");
+    if (!banner || !txt) return;
+
+    const match = state.bannerAppointmentMatch;
+    if (!match) {
+      banner.classList.add("hidden");
+      return;
+    }
+    txt.textContent = match.headline || `Créneau optimal trouvé pour ${match.request_title}`;
+    banner.classList.remove("hidden");
+  }
+
+  function renderAppointmentRequests() {
+    const container = $("appointments-requests-list");
+    if (!container) return;
+    const reqs = state.appointmentRequests || [];
+    if (reqs.length === 0) {
+      container.innerHTML = `<div class="empty-state">Aucune demande de rendez-vous enregistrée.<br/>Ajoute par ex. « RDV Épilation » ci-dessus.</div>`;
+      return;
+    }
+    container.innerHTML = reqs
+      .map((r) => {
+        const range = Array.isArray(r.preferred_time_range) ? `${r.preferred_time_range[0]}–${r.preferred_time_range[1]}` : "09:30–18:30";
+        const statusBadge =
+          r.status === "booked"
+            ? `<span class="pill pill-ai">Réservé ✓</span>`
+            : r.status === "paused_verification"
+              ? `<span class="pill pill-commute">Vérif. requise</span>`
+              : `<span class="pill pill-accent">En recherche</span>`;
+        return `
+          <div class="appt-req-card">
+            <div class="appt-card-head">
+              <div>
+                <strong>${escapeHtml(r.title)}</strong>
+                ${r.provider_name ? `<span class="hint-text"> · ${escapeHtml(r.provider_name)}</span>` : ""}
+              </div>
+              ${statusBadge}
+            </div>
+            <div class="task-meta-badges">
+              <span class="task-meta-badge">⏱ ${r.duration_minutes} min</span>
+              <span class="task-meta-badge">Fenêtre ${r.target_window_days} j</span>
+              <span class="task-meta-badge">Plage ${escapeHtml(range)}</span>
+              ${r.no_courses_same_day ? `<span class="task-meta-badge">Jour sans cours</span>` : ""}
+              ${r.min_gap_before_next_event_minutes > 0 ? `<span class="task-meta-badge">Marge ${r.min_gap_before_next_event_minutes}m</span>` : ""}
+            </div>
+            <div class="btn-group">
+              <button class="btn btn-primary btn-sm" type="button" data-appt-search="${escapeHtml(r.id)}">Rechercher le créneau optimal</button>
+              <button class="icon-btn danger" type="button" data-appt-del="${escapeHtml(r.id)}" title="Supprimer">✕</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderAppointmentMatches() {
+    const container = $("appointments-matches-list");
+    if (!container) return;
+    const matches = state.appointmentMatches || [];
+    if (matches.length === 0) {
+      container.innerHTML = `<div class="empty-state">Lance une recherche sur l'une de tes demandes pour croiser les disponibilités avec ton EDT.</div>`;
+      return;
+    }
+    container.innerHTML = matches
+      .map(
+        (m, idx) => `
+          <div class="appt-match-card">
+            <div class="appt-card-head">
+              <strong>${escapeHtml(m.headline)}</strong>
+              <span class="pill pill-ai">Score ${m.score}</span>
+            </div>
+            <div class="hint-text">${escapeHtml(m.rationale || "")}</div>
+            <div>
+              <button class="btn btn-primary btn-sm" type="button" data-appt-book-idx="${idx}">
+                Confirmer et réserver automatiquement
+              </button>
+            </div>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  async function handleAddAppointmentRequest() {
+    const title = ($("appt-title-input").value || "").trim();
+    if (!title) {
+      showToast("Indique un intitulé de rendez-vous (ex : RDV Épilation).", "warn");
+      return;
+    }
+    const newReq = {
+      title,
+      provider_name: ($("appt-provider-input").value || "").trim(),
+      booking_url: ($("appt-url-input").value || "").trim(),
+      duration_minutes: parseInt($("appt-duration-input").value, 10) || 45,
+      target_window_days: parseInt($("appt-window-days").value, 10) || 14,
+      min_gap_before_next_event_minutes: parseInt($("appt-min-gap").value, 10) || 60,
+      preferred_time_range: [
+        $("appt-pref-start").value || "09:30",
+        $("appt-pref-end").value || "18:30",
+      ],
+      no_courses_same_day: Boolean($("appt-no-courses-day").checked),
+    };
+    const nextList = [...(state.appointmentRequests || []), newReq];
+    try {
+      const data = await callApi("save_appointment_requests", nextList);
+      state.appointmentRequests = data.appointment_requests || [];
+      $("appt-title-input").value = "";
+      renderAppointmentRequests();
+      showToast(`Demande « ${title} » enregistrée !`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handleDeleteAppointmentRequest(requestId) {
+    const nextList = (state.appointmentRequests || []).filter((r) => r.id !== requestId);
+    try {
+      const data = await callApi("save_appointment_requests", nextList);
+      state.appointmentRequests = data.appointment_requests || [];
+      if (state.bannerAppointmentMatch && state.bannerAppointmentMatch.request_id === requestId) {
+        state.bannerAppointmentMatch = null;
+        renderAppointmentBanner();
+      }
+      renderAppointmentRequests();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handleSearchAppointmentSlots(requestId) {
+    if (state.isSearchingAppointments) return;
+    state.isSearchingAppointments = true;
+    try {
+      const pasted = ($("appt-pasted-slots").value || "").trim();
+      const data = await callApi("search_appointment_slots", requestId, pasted);
+      state.appointmentMatches = Array.isArray(data.matches) ? data.matches : [];
+      if (data.best_match) {
+        state.bannerAppointmentMatch = data.best_match;
+        renderAppointmentBanner();
+        showToast(data.best_match.headline, "success", 6000);
+      } else if (data.source === "playwright_unavailable") {
+        showToast(
+          "Navigateur headless Playwright non installé — colle les créneaux disponibles dans le champ de secours.",
+          "warn",
+          6000
+        );
+      } else {
+        showToast("Aucun créneau ne respecte toutes tes contraintes EDT sur cette période.", "warn");
+      }
+      renderAppointmentMatches();
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isSearchingAppointments = false;
+    }
+  }
+
+  async function handleConfirmAndBookAppointment(match) {
+    if (!match || state.isBookingAppointment) return;
+    state.isBookingAppointment = true;
+    try {
+      const data = await callApi("confirm_and_book_appointment", match.request_id, match.slot);
+      if (data.appointment_requests) state.appointmentRequests = data.appointment_requests;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      state.bannerAppointmentMatch = null;
+      renderAppointmentBanner();
+      renderAppointmentRequests();
+      const booking = data.booking || {};
+      const toastType = booking.status === "booked" ? "success" : "warn";
+      showToast(booking.message || "Rendez-vous traité !", toastType, 7000);
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isBookingAppointment = false;
+    }
+  }
 
   // =========================================================================
   // Vue : Menu de la semaine & Courses multi-magasins
@@ -1604,6 +1804,12 @@
         theme_preset: state.themePreset,
         category_colors: state.categoryColors,
         grocery_items: state.groceryItems,
+        user_identity: {
+          first_name: ($("input-id-firstname") ? $("input-id-firstname").value : "").trim(),
+          last_name: ($("input-id-lastname") ? $("input-id-lastname").value : "").trim(),
+          phone: ($("input-id-phone") ? $("input-id-phone").value : "").trim(),
+          email: ($("input-id-email") ? $("input-id-email").value : "").trim(),
+        },
       };
 
       const data = await callApi("save_settings", payload);
@@ -2036,6 +2242,32 @@
     $("groceries-plan-container").addEventListener("click", (ev) => {
       const btn = ev.target.closest(".btn-confirm-grocery-slot");
       if (btn) handleConfirmGrocerySlot(parseInt(btn.dataset.slotIdx, 10));
+    });
+
+    // Vue Rendez-vous externes & bannière prioritaire
+    $("btn-add-appointment-req").addEventListener("click", handleAddAppointmentRequest);
+    $("appointments-requests-list").addEventListener("click", (ev) => {
+      const searchBtn = ev.target.closest("button[data-appt-search]");
+      if (searchBtn) {
+        handleSearchAppointmentSlots(searchBtn.dataset.apptSearch);
+        return;
+      }
+      const delBtn = ev.target.closest("button[data-appt-del]");
+      if (delBtn) handleDeleteAppointmentRequest(delBtn.dataset.apptDel);
+    });
+    $("appointments-matches-list").addEventListener("click", (ev) => {
+      const bookBtn = ev.target.closest("button[data-appt-book-idx]");
+      if (bookBtn) {
+        const match = state.appointmentMatches[parseInt(bookBtn.dataset.apptBookIdx, 10)];
+        handleConfirmAndBookAppointment(match);
+      }
+    });
+    $("btn-banner-book-appointment").addEventListener("click", () => {
+      handleConfirmAndBookAppointment(state.bannerAppointmentMatch);
+    });
+    $("btn-banner-dismiss-appointment").addEventListener("click", () => {
+      state.bannerAppointmentMatch = null;
+      renderAppointmentBanner();
     });
 
     // Apparence & Couleurs (live preview)

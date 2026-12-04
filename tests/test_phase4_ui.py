@@ -80,6 +80,10 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "btn-meals-to-groceries" in parser.ids
     assert "meal-ingredients-preview" in parser.ids
     assert "btn-confirm-meal-groceries" in parser.ids
+    assert "view-appointments" in parser.ids
+    assert "appointment-alert-banner" in parser.ids
+    assert "btn-banner-book-appointment" in parser.ids
+    assert "card-user-identity" in parser.ids
     assert "btn-confirm-proposals" in parser.ids
     assert "input-course-grace" in parser.ids
     assert "card-transit" in parser.ids
@@ -152,6 +156,9 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "generate_groceries_from_meals",
         "apply_meal_groceries",
         "suggest_weekly_meals",
+        "save_appointment_requests",
+        "search_appointment_slots",
+        "confirm_and_book_appointment",
     ):
         assert method in js_text
 

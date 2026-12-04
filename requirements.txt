@@ -18,6 +18,9 @@ python-dateutil>=2.9.0
 google-genai>=3.5.0
 pydantic>=2.9.0
 
+# Automatisation navigateur pour recherche / réservation de RDV externes
+playwright>=1.48.0
+
 # Base IANA indispensable pour zoneinfo sous Windows / PyInstaller
 tzdata>=2024.1
 

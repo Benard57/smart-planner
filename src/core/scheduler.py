@@ -1819,3 +1819,27 @@ class SmartScheduler:
             now=now,
             horizon_days=horizon_days,
         )
+
+    def match_appointment_request(
+        self,
+        request: object,
+        candidate_slots: Sequence[object],
+        *,
+        now: datetime | None = None,
+    ) -> list[object]:
+        """Croise les créneaux externes d'une `AppointmentRequest` avec l'EDT complet sur `target_window_days`."""
+        from src.services.appointment_service import AppointmentService
+
+        events, _warnings = self.collect_week_events(
+            now=now,
+            horizon_days=int(getattr(request, "target_window_days", 14)) + 1,
+        )
+        svc = AppointmentService(timezone=self._config.timezone)
+        return svc.match_best_slots(  # type: ignore[arg-type, return-value]
+            request,  # type: ignore[arg-type]
+            candidate_slots,  # type: ignore[arg-type]
+            events=events,
+            config=self._config,
+            transvilles_service=self._transvilles_service,
+            now=now,
+        )
