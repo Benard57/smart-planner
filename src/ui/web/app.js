@@ -1915,7 +1915,13 @@
     try {
       const agenda = await callApi("refresh_agenda");
       applyAgendaPayload(agenda);
-      if (agenda.warnings && agenda.warnings.length > 0) {
+      if (agenda.auto_imported_ics && agenda.auto_imported_ics.file_name) {
+        showToast(
+          `Emploi du temps mis à jour automatiquement (${agenda.auto_imported_ics.file_name})`,
+          "info",
+          3800
+        );
+      } else if (agenda.warnings && agenda.warnings.length > 0) {
         showToast(agenda.warnings[0], "warn");
       } else if (!silent) {
         showToast("Agenda actualisé !", "success", 2600);
@@ -2295,8 +2301,12 @@
     bindEvents();
     renderTasksList();
     renderProposalsList();
+    renderRoutinesPanel();
+    renderMealsList();
     renderGroceryList();
     renderGroceryPlan();
+    renderAppointmentRequests();
+    renderAppointmentMatches();
 
     try {
       const initData = await callApi("get_initial_state");
@@ -2309,6 +2319,13 @@
         applyAgendaPayload(initData.agenda);
       }
       populateSettingsForm(state.config);
+      if (initData.auto_imported_ics && initData.auto_imported_ics.file_name) {
+        showToast(
+          `Emploi du temps importé automatiquement (${initData.auto_imported_ics.file_name})`,
+          "info",
+          3800
+        );
+      }
     } catch (err) {
       showToast(err.message, "error", 6000);
     }

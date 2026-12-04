@@ -13,6 +13,7 @@ Fonctionnalités :
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -30,7 +31,7 @@ import requests
 from pydantic import BaseModel, Field
 
 from src.models import CalendarEvent, CourseType, DEFAULT_UPHF_CAMPUSES, EventSource
-from src.paths import get_ics_cache_path
+from src.paths import get_cache_dir, get_edt_watch_dirs, get_ics_cache_path
 
 logger = logging.getLogger("smartplanner.ics")
 
@@ -293,6 +294,121 @@ class ICSService:
     def cache_path(self) -> Path:
         """Chemin vers `%LOCALAPPDATA%\\SmartPlanner\\cache\\timetable.ics`."""
         return get_ics_cache_path(self._data_dir)
+
+    @property
+    def auto_import_state_path(self) -> Path:
+        """Fichier JSON enregistrant le dernier `.ics` auto-importé depuis `EDT/`."""
+        return get_cache_dir(self._data_dir) / "ics_auto_import_state.json"
+
+    def _load_auto_import_state(self) -> dict[str, object]:
+        if not self.auto_import_state_path.is_file():
+            return {}
+        try:
+            data = json.loads(self.auto_import_state_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_auto_import_state(self, state: dict[str, object]) -> None:
+        target = self.auto_import_state_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, target)
+
+    def auto_import_latest_downloaded_ics(
+        self,
+        *,
+        watch_dirs: Sequence[Path | str] | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        horizon_days: int = 7,
+    ) -> dict[str, object] | None:
+        """Détecte le fichier `.ics` UPHF le plus récent déposé dans `EDT/` (ou `~/EDT`).
+
+        S'il est plus récent que le dernier import enregistré, le copie en cache interne,
+        le parse immédiatement sans doublon et retourne ses métadonnées ; sinon retourne `None`.
+        """
+        dirs = (
+            [Path(d) for d in watch_dirs]
+            if watch_dirs is not None
+            else get_edt_watch_dirs()
+        )
+
+        candidates: list[tuple[float, int, Path]] = []
+        for directory in dirs:
+            if not directory.is_dir():
+                continue
+            try:
+                for entry in directory.iterdir():
+                    if not entry.is_file() or entry.suffix.lower() != ".ics":
+                        continue
+                    try:
+                        st = entry.stat()
+                        if st.st_size <= 0:
+                            continue
+                        # Vérification rapide d'en-tête iCalendar valide
+                        with open(entry, "rb") as fh:
+                            head = fh.read(512)
+                        if b"BEGIN:VCALENDAR" not in head:
+                            continue
+                        candidates.append((st.st_mtime, st.st_size, entry))
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+
+        if not candidates:
+            return None
+
+        # Sélectionner le fichier `.ics` le plus récent
+        candidates.sort(key=lambda item: (item[0], item[1], item[2].name), reverse=True)
+        newest_mtime, newest_size, newest_path = candidates[0]
+
+        prev_state = self._load_auto_import_state()
+        prev_mtime = float(prev_state.get("mtime") or 0.0)
+        prev_path = str(prev_state.get("source_path") or "")
+        prev_size = int(prev_state.get("size") or 0)
+
+        cache_exists = self.cache_path.is_file()
+        is_same_already_imported = (
+            cache_exists
+            and prev_path == str(newest_path.resolve())
+            and abs(newest_mtime - prev_mtime) < 1e-6
+            and newest_size == prev_size
+        )
+        if is_same_already_imported:
+            return None
+
+        # Si un import précédent existe déjà et que le fichier candidat n'est pas plus récent, ne pas réimporter
+        if cache_exists and prev_mtime > 0.0 and newest_mtime <= prev_mtime:
+            return None
+
+        result = self.import_local_ics_file(
+            newest_path,
+            start=start,
+            end=end,
+            horizon_days=horizon_days,
+        )
+        self._save_auto_import_state(
+            {
+                "source_path": str(newest_path.resolve()),
+                "file_name": newest_path.name,
+                "mtime": newest_mtime,
+                "size": newest_size,
+                "imported_at": datetime.now(self._tz).isoformat(timespec="seconds"),
+            }
+        )
+        logger.info(
+            "Auto-import .ics réussi depuis %s (%d séance(s)).",
+            newest_path,
+            len(result.events),
+        )
+        return {
+            "file_name": newest_path.name,
+            "source_path": str(newest_path.resolve()),
+            "imported_count": len(result.events),
+        }
 
     def _write_cache_atomic(self, raw_bytes: bytes) -> Path:
         target = self.cache_path

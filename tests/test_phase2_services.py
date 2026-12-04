@@ -279,6 +279,53 @@ def test_import_local_ics_file_copies_to_cache_and_parses(tmp_path: Path) -> Non
     assert len(cached.events) == 10
 
 
+def test_auto_import_latest_downloaded_ics_from_edt_folder(tmp_path: Path) -> None:
+    """Détecte un nouveau `.ics` dans `EDT/`, ignore le même fichier déjà importé,
+    puis importe automatiquement une version plus récente sans doublon."""
+    import os
+
+    edt_dir = tmp_path / "EDT"
+    edt_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = tmp_path / "appdata"
+    service = ICSService(data_dir=data_dir)
+
+    # Fichier invalide ignoré
+    (edt_dir / "not_a_calendar.ics").write_text("bonjour", encoding="utf-8")
+    assert service.auto_import_latest_downloaded_ics(watch_dirs=[edt_dir]) is None
+
+    # Premier export `.ics` valide déposé dans EDT/
+    first_ics = edt_dir / "Edt_Semaine1.ics"
+    first_ics.write_bytes(UPHF_SAMPLE_ICS)
+    os.utime(first_ics, (1700000100, 1700000100))
+
+    res1 = service.auto_import_latest_downloaded_ics(
+        watch_dirs=[edt_dir],
+        start=datetime(2026, 12, 4, 0, 0, tzinfo=PARIS),
+        end=datetime(2026, 12, 11, 0, 0, tzinfo=PARIS),
+    )
+    assert res1 is not None
+    assert res1["file_name"] == "Edt_Semaine1.ics"
+    assert res1["imported_count"] == 10
+    assert service.cache_path.is_file()
+
+    # Second appel sans nouveau fichier -> aucun ré-import redondant
+    assert service.auto_import_latest_downloaded_ics(watch_dirs=[edt_dir]) is None
+
+    # Nouveau fichier plus récent déposé dans EDT/ -> auto-importé
+    second_ics = edt_dir / "Edt_Semaine2.ics"
+    second_ics.write_bytes(UPHF_SAMPLE_ICS)
+    os.utime(second_ics, (1700000500, 1700000500))
+
+    res2 = service.auto_import_latest_downloaded_ics(
+        watch_dirs=[edt_dir],
+        start=datetime(2026, 12, 4, 0, 0, tzinfo=PARIS),
+        end=datetime(2026, 12, 11, 0, 0, tzinfo=PARIS),
+    )
+    assert res2 is not None
+    assert res2["file_name"] == "Edt_Semaine2.ics"
+    assert res2["imported_count"] == 10
+
+
 def test_fetch_url_and_offline_cache_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "appdata"
     service = ICSService(data_dir=data_dir)

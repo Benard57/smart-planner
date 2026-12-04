@@ -195,6 +195,18 @@ class SmartPlannerBridge:
         self._proposal_inbox_event_ids: dict[str, set[str]] = {}
         self._has_synced_once: bool = False
         self._week_offset: int = 0
+        self._last_auto_imported_ics: dict[str, Any] | None = None
+
+    def _check_auto_import_ics(self) -> dict[str, Any] | None:
+        """Détecte et importe automatiquement tout nouveau `.ics` déposé dans le dossier `EDT/`."""
+        try:
+            imported = self._ics_service.auto_import_latest_downloaded_ics()
+            self._last_auto_imported_ics = imported
+            return imported
+        except Exception as exc:
+            logger.warning("Auto-import .ics depuis EDT/ ignoré (%s).", exc)
+            self._last_auto_imported_ics = None
+            return None
 
     def _attach_window(self, window: Any) -> None:
         """Associe la fenêtre `pywebview` pour les dialogues natifs (ex: `create_file_dialog`)."""
@@ -479,7 +491,9 @@ class SmartPlannerBridge:
         try:
             with self._lock:
                 self._config = self._config_manager.load()
+                auto_imported = self._check_auto_import_ics()
                 agenda = self._sync_events_internal()
+                agenda["auto_imported_ics"] = auto_imported
                 return _ok(
                     {
                         "version": __version__,
@@ -494,6 +508,7 @@ class SmartPlannerBridge:
                         "personal_count": agenda["personal_count"],
                         "free_slot_count": agenda["free_slot_count"],
                         "ics_cache_active": agenda["ics_cache_active"],
+                        "auto_imported_ics": auto_imported,
                         "voice_inbox_exists": agenda["voice_inbox_exists"],
                         "voice_inbox_calendar_id": agenda["voice_inbox_calendar_id"],
                         "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
@@ -508,12 +523,14 @@ class SmartPlannerBridge:
             return _err(f"Impossible de charger l'état initial : {exc}")
 
     def refresh_agenda(self, week_offset: int | None = None) -> dict[str, Any]:
-        """Recharge le `.ics` (URL/cache) + Google Calendar et retourne le planning Lundi → Dimanche."""
+        """Recharge le `.ics` (auto-import `EDT/` + URL/cache) + Google Calendar et retourne le planning."""
         try:
             with self._lock:
                 if week_offset is not None:
                     self._week_offset = max(-12, min(24, int(week_offset)))
+                auto_imported = self._check_auto_import_ics()
                 agenda = self._sync_events_internal(week_offset=self._week_offset)
+                agenda["auto_imported_ics"] = auto_imported
                 return _ok(agenda)
         except Exception as exc:
             logger.exception("Erreur lors de refresh_agenda")

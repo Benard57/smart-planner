@@ -89,6 +89,28 @@ def get_ics_cache_path(data_dir: Path | None = None) -> Path:
     return get_cache_dir(data_dir) / "timetable.ics"
 
 
+def get_edt_watch_dirs(override_dirs: list[Path] | None = None) -> list[Path]:
+    """Retourne les dossiers `EDT` surveillés pour l'auto-import `.ics` (projet `EDT/` et `~/EDT`)."""
+    if override_dirs is not None:
+        return [Path(d) for d in override_dirs]
+
+    candidates: list[Path] = []
+    if is_frozen():
+        candidates.append(Path(sys.executable).resolve().parent / "EDT")
+    else:
+        candidates.append(Path(__file__).resolve().parent.parent / "EDT")
+    candidates.append(Path.home() / "EDT")
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        key = str(path.resolve()) if path.exists() else str(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
 def get_logs_dir(data_dir: Path | None = None) -> Path:
     """Dossier des journaux (`%LOCALAPPDATA%\\SmartPlanner\\logs`)."""
     logs_dir = get_app_data_dir(data_dir) / "logs"

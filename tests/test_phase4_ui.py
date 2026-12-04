@@ -700,3 +700,89 @@ def test_bridge_weekly_grid_monday_to_sunday_and_week_offset_navigation(tmp_path
     resp_home = bridge.set_week_offset(0)
     assert resp_home["ok"] is True
     assert resp_home["data"]["week_offset"] == 0
+
+
+def test_v1_full_ui_integrity_and_edt_auto_import_on_startup_and_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit V1 : vérifie zéro ID manquant/dupliqué, toutes les vues & APIs JS <-> Bridge,
+    et l'auto-import `.ics` au démarrage (`get_initial_state`) et sur `refresh_agenda`."""
+    import inspect
+    import os
+    import re
+
+    index_path = get_web_index_path()
+    html = index_path.read_text(encoding="utf-8")
+    js = (index_path.parent / "app.js").read_text(encoding="utf-8")
+
+    all_html_ids = re.findall(r'id="([^"]+)"', html)
+    html_ids = set(all_html_ids)
+    assert len(all_html_ids) == len(html_ids), "Des IDs HTML dupliqués ont été détectés !"
+
+    js_dom_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
+    assert js_dom_ids - html_ids == set()
+
+    nav_views = re.findall(r'data-view="([^"]+)"', html)
+    assert nav_views == ["tasks", "planning", "groceries", "appointments", "settings"]
+    assert all(f"view-{v}" in html_ids for v in nav_views)
+
+    api_calls = set(re.findall(r'callApi\("([^"]+)"', js))
+    bridge_methods = {
+        name
+        for name, _ in inspect.getmembers(SmartPlannerBridge, predicate=inspect.isfunction)
+        if not name.startswith("_")
+    }
+    assert api_calls - bridge_methods == set()
+
+    # Auto-import depuis le dossier EDT/ sur get_initial_state() puis refresh_agenda()
+    edt_dir = tmp_path / "EDT"
+    edt_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("src.services.ics_service.get_edt_watch_dirs", lambda *_a, **_kw: [edt_dir])
+
+    now = datetime.now(PARIS).replace(hour=9, minute=0, second=0, microsecond=0)
+    day_utc = (now + timedelta(days=1)).strftime("%Y%m%d")
+    sample_ics = (
+        f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+        f"UID:auto-edt-1\r\nDTSTART:{day_utc}T080000Z\r\nDTEND:{day_utc}T100000Z\r\n"
+        f"SUMMARY:CM : AUTOMATIQUE\r\nLOCATION:CLJ2-AMPHI\r\n"
+        f"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode("utf-8")
+
+    f1 = edt_dir / "UPHF_EDT_v1.ics"
+    f1.write_bytes(sample_ics)
+    os.utime(f1, (1700001000, 1700001000))
+
+    data_dir = tmp_path / "appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+    fake_google.list_calendars.return_value = []
+    fake_google.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+
+    # 1. Démarrage : get_initial_state() détecte et importe UPHF_EDT_v1.ics
+    init_resp = bridge.get_initial_state()
+    assert init_resp["ok"] is True
+    assert init_resp["data"]["auto_imported_ics"] is not None
+    assert init_resp["data"]["auto_imported_ics"]["file_name"] == "UPHF_EDT_v1.ics"
+
+    # 2. Refresh immédiat sans nouveau fichier : auto_imported_ics == None
+    ref1 = bridge.refresh_agenda()
+    assert ref1["ok"] is True
+    assert ref1["data"]["auto_imported_ics"] is None
+
+    # 3. Dépôt d'un fichier plus récent -> refresh_agenda() l'auto-importe
+    f2 = edt_dir / "UPHF_EDT_v2.ics"
+    f2.write_bytes(sample_ics)
+    os.utime(f2, (1700002000, 1700002000))
+
+    ref2 = bridge.refresh_agenda()
+    assert ref2["ok"] is True
+    assert ref2["data"]["auto_imported_ics"] is not None
+    assert ref2["data"]["auto_imported_ics"]["file_name"] == "UPHF_EDT_v2.ics"

@@ -27,6 +27,10 @@ env
 config.json
 src/_embedded_secrets.py
 
+# Emplois du temps personnels déposés dans EDT/
+EDT/*.ics
+*.ics
+
 # Journaux & fichiers temporaires
 *.log
 *.tmp
