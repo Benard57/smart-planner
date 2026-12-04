@@ -51,8 +51,8 @@ VOICE_INBOX_CALENDAR_DESCRIPTION = (
 )
 
 OAUTH_SUCCESS_MESSAGE = (
-    "Connexion à Google Calendar réussie ! "
-    "Vous pouvez fermer cet onglet et revenir sur SmartPlanner."
+    "Connexion Google Calendar réussie ! "
+    "Tu peux fermer cet onglet et revenir sur SmartPlanner."
 )
 
 

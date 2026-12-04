@@ -521,6 +521,15 @@ def test_google_calendar_oauth_saves_token_and_disconnects(
     assert service.token_path.is_file()
     assert service.is_authenticated() is True
 
+    # Vérifie que le message de confirmation OAuth en français est bien passé à run_local_server()
+    from src.services.google_calendar import OAUTH_SUCCESS_MESSAGE
+
+    fake_flow.run_local_server.assert_called_once()
+    call_kwargs = fake_flow.run_local_server.call_args.kwargs
+    assert call_kwargs["success_message"] == OAUTH_SUCCESS_MESSAGE
+    assert "SmartPlanner" in call_kwargs["success_message"]
+    assert "fermer cet onglet" in call_kwargs["success_message"].lower()
+
     service.disconnect()
     assert not service.token_path.exists()
     assert service.is_authenticated() is False
