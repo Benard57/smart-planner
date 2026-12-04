@@ -12,6 +12,7 @@ import itertools
 import logging
 import math
 import re
+import time
 import unicodedata
 from datetime import datetime
 from typing import Any, Sequence
@@ -39,6 +40,7 @@ logger = logging.getLogger("smartplanner.gemini")
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS = ("gemini-3.8-flash", "gemini-4-hydrogen")
+RETRY_503_DELAY_SECONDS = 2.5
 _DEPRECATED_MODEL_PREFIXES = ("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")
 _NON_TEXT_MODEL_KEYWORDS = (
     "tts",
@@ -87,7 +89,10 @@ RÈGLES IMPÉRATIVES :
    - marge minimale à conserver libre avant l'événement suivant.
 7. Utilise le format ISO 8601 complet AVEC le même décalage horaire que les créneaux fournis (ex: `2026-12-04T14:00:00+01:00`).
 8. Si une tâche est impossible à placer dans les créneaux disponibles (ou avant sa date limite), ne force pas un créneau invalide : ajoute-la dans `unscheduled_tasks` avec une explication claire en français.
-9. Rédige les champs `title`, `description`, `rationale` et `assistant_summary` en français naturel, concis et encourageant.
+9. Rédige les champs `title`, `description`, `rationale` et `assistant_summary` en français naturel, concis, chaleureux et humain.
+   INTERDICTION ABSOLUE : ne cite JAMAIS les identifiants techniques internes de créneaux (`S1`, `S2`, `S8`, `slot_id`...) dans `rationale`, `description`, `title` ou `assistant_summary` ! Utilise uniquement le langage naturel (« samedi après-midi », « dimanche matin », « lundi en fin de journée »). Réserve `S1`, `S2`... exclusivement au champ JSON `slot_id`.
+10. RÈGLE COMMERCES FERMÉS LE DIMANCHE : en France, toute tâche impliquant des achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est STRICTEMENT INTERDITE le dimanche. Place ces tâches uniquement du lundi au samedi entre 09:30 et 19:00.
+11. ÉQUILIBRE TRAVAIL / PLAISIR & HORIZON 14 JOURS : respecte le rythme hebdomadaire demandé (`relax`, `balanced` ou `productive`). Ne sature pas le week-end : fais déborder naturellement les tâches non urgentes sur la semaine suivante (J+7 à J+14).
 """
 
 
@@ -129,6 +134,30 @@ def _strip_markdown_fences(raw_text: str) -> str:
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
     return text.strip()
+
+
+_SLOT_JARGON_PARENS_RE = re.compile(
+    r"\s*\(\s*(?:(?:le\s+)?cr[eé]neau\s+|slot\s+|id\s*[:=]?\s*)?S\d+\s*\)",
+    re.IGNORECASE,
+)
+_SLOT_JARGON_PHRASE_RE = re.compile(
+    r"(?:dans\s+le\s+cr[eé]neau|sur\s+le\s+cr[eé]neau|le\s+cr[eé]neau|cr[eé]neau|slot)\s+S\d+\b",
+    re.IGNORECASE,
+)
+_SLOT_JARGON_CODE_RE = re.compile(r"\bS\d+\b")
+
+
+def sanitize_natural_text(text: str) -> str:
+    """Supprime tout jargon interne de créneau (`S1`, `S8`, `créneau S3`...) des textes affichés à l'utilisatrice."""
+    if not text:
+        return ""
+    cleaned = _SLOT_JARGON_PARENS_RE.sub("", text)
+    cleaned = _SLOT_JARGON_PHRASE_RE.sub("ce créneau libre", cleaned)
+    cleaned = _SLOT_JARGON_CODE_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    return cleaned.strip()
 
 
 class GeminiSchedulerService:
@@ -188,6 +217,15 @@ class GeminiSchedulerService:
             return inter_configured and not gen_configured
         except Exception:
             return False
+
+    @staticmethod
+    def _is_503_unavailable_error(exc: Exception) -> bool:
+        """Détecte une indisponibilité temporaire 503 UNAVAILABLE / modèle surchargé."""
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in ("503", "unavailable", "overloaded", "service unavailable")
+        )
 
     @staticmethod
     def _is_404_or_402_error(exc: Exception) -> bool:
@@ -310,31 +348,43 @@ class GeminiSchedulerService:
 
         if hasattr(client, "models") and hasattr(client.models, "generate_content"):
             for candidate_model in models_to_try:
-                try:
-                    response = client.models.generate_content(
-                        model=candidate_model,
-                        contents=prompt,
-                        config={
-                            "system_instruction": system_instruction,
-                            "temperature": temperature,
-                            "response_mime_type": "application/json",
-                            "response_schema": schema_cls,
-                        },
-                    )
-                    output_text = getattr(response, "text", None)
-                    if output_text and str(output_text).strip():
-                        return _strip_markdown_fences(str(output_text))
-                    last_exc = GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
-                except Exception as exc:
-                    last_exc = exc
-                    if self._is_404_or_402_error(exc):
-                        saw_404_or_402 = True
-                    logger.warning(
-                        "Échec generate_content sur %s (%s) — tentative modèle de secours.",
-                        candidate_model,
-                        exc,
-                    )
-                    continue
+                for attempt in range(2):
+                    try:
+                        response = client.models.generate_content(
+                            model=candidate_model,
+                            contents=prompt,
+                            config={
+                                "system_instruction": system_instruction,
+                                "temperature": temperature,
+                                "response_mime_type": "application/json",
+                                "response_schema": schema_cls,
+                            },
+                        )
+                        output_text = getattr(response, "text", None)
+                        if output_text and str(output_text).strip():
+                            return _strip_markdown_fences(str(output_text))
+                        last_exc = GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        if self._is_503_unavailable_error(exc) and attempt == 0:
+                            logger.warning(
+                                "503 UNAVAILABLE sur %s (%s) — nouvelle tentative dans %.1fs.",
+                                candidate_model,
+                                exc,
+                                RETRY_503_DELAY_SECONDS,
+                            )
+                            if RETRY_503_DELAY_SECONDS > 0:
+                                time.sleep(RETRY_503_DELAY_SECONDS)
+                            continue
+                        if self._is_404_or_402_error(exc):
+                            saw_404_or_402 = True
+                        logger.warning(
+                            "Échec generate_content sur %s (%s) — tentative modèle de secours.",
+                            candidate_model,
+                            exc,
+                        )
+                        break
 
             # 1b. Découverte dynamique via `client.models.list()` en cas de 404 (déprécié) ou 402 (Free Tier)
             if saw_404_or_402:
@@ -406,12 +456,34 @@ class GeminiSchedulerService:
         existing_events: Sequence[CalendarEvent] = (),
         break_minutes: int = 15,
         extra_context_notes: Sequence[str] = (),
+        work_intensity: str = "balanced",
     ) -> str:
-        """Construit un prompt structuré clair contenant contexte, créneaux libres et tâches."""
+        """Construit un prompt structuré clair contenant contexte, créneaux libres, rythme et tâches."""
         tz_label = str(now.tzinfo) if now.tzinfo else "Europe/Paris"
+        intensity = (work_intensity or "balanced").strip().lower()
+        intensity_guidelines = {
+            "relax": (
+                "Mode RELAX (Week-end préservé) : laisse le dimanche ENTIÈREMENT libre de travail et de corvées lourdes ; "
+                "limite le samedi à 1h30 maximum le matin uniquement ; reporte naturellement le surplus sur la semaine suivante (J+7 à J+14)."
+            ),
+            "balanced": (
+                "Mode ÉQUILIBRÉ (défaut) : limite le week-end à ~3h de tâches maximum au total, préserve au moins un après-midi "
+                "(samedi après-midi ou dimanche après-midi) entièrement libre pour le plaisir/repos, et déborde le reste sur la semaine suivante (J+7 à J+14)."
+            ),
+            "productive": (
+                "Mode SEMAINE PRODUCTIVE : autorise davantage de créneaux de révision et de travail le week-end tout en gardant des pauses."
+            ),
+        }.get(
+            intensity,
+            "Mode ÉQUILIBRÉ : limite le week-end à ~3h de tâches maximum et déborde sur la semaine suivante.",
+        )
+
         lines: list[str] = [
             f"Date et heure actuelles : {_format_french_day(now)} à {now.strftime('%H:%M')} (ISO: {now.isoformat()}, fuseau: {tz_label})",
             f"Pause minimale souhaitée entre deux tâches consécutives dans un même créneau : {break_minutes} minutes.",
+            f"Rythme hebdomadaire souhaité : {intensity_guidelines}",
+            "Règle commerces : toute tâche d'achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est INTERDITE le dimanche (magasins fermés en France) et doit être placée du lundi au samedi entre 09:30 et 19:00.",
+            "Langage naturel obligatoire : ne mentionne JAMAIS les codes internes `S1`, `S2`, `S8`... dans `rationale`, `description` ou `assistant_summary` (parle uniquement de jours et moments : « samedi matin », « lundi après-midi »).",
             "",
             "=== CRÉNEAUX LIBRES DISPONIBLES (seuls créneaux autorisés) ===",
         ]
@@ -520,6 +592,7 @@ class GeminiSchedulerService:
         break_minutes: int = 15,
         temperature: float = 0.1,
         extra_context_notes: Sequence[str] = (),
+        work_intensity: str = "balanced",
     ) -> ScheduleProposal:
         """Interroge Gemini en sortie JSON structurée pour placer les tâches dans `free_slots`."""
         cleaned_tasks = [
@@ -540,7 +613,7 @@ class GeminiSchedulerService:
                 unscheduled_tasks=[
                     {
                         "task": t.raw_text,
-                        "reason": "Aucun créneau libre disponible sur les 7 prochains jours.",
+                        "reason": "Aucun créneau libre disponible sur les 14 prochains jours.",
                     }
                     for t in cleaned_tasks
                 ],
@@ -554,6 +627,7 @@ class GeminiSchedulerService:
             existing_events=existing_events,
             break_minutes=break_minutes,
             extra_context_notes=extra_context_notes,
+            work_intensity=work_intensity,
         )
 
         cleaned_json = self._call_gemini_json(
@@ -569,6 +643,28 @@ class GeminiSchedulerService:
             raise GeminiResponseError(
                 f"La réponse de l'assistant IA n'a pas pu être interprétée : {exc}"
             ) from exc
+
+        # Nettoyage post-traitement : aucune fuite de code interne `S1`, `S8`... dans les textes naturels
+        sanitized_events = [
+            ev.model_copy(
+                update={
+                    "rationale": sanitize_natural_text(ev.rationale) or ev.rationale,
+                    "description": sanitize_natural_text(ev.description),
+                }
+            )
+            for ev in proposal.proposed_events
+        ]
+        sanitized_unscheduled = [
+            u.model_copy(update={"reason": sanitize_natural_text(u.reason) or u.reason})
+            for u in proposal.unscheduled_tasks
+        ]
+        proposal = proposal.model_copy(
+            update={
+                "proposed_events": sanitized_events,
+                "unscheduled_tasks": sanitized_unscheduled,
+                "assistant_summary": sanitize_natural_text(proposal.assistant_summary),
+            }
+        )
 
         logger.info(
             "Proposition IA générée (%s) : %d événement(s), %d tâche(s) non placée(s).",

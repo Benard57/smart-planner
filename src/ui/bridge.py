@@ -25,6 +25,7 @@ from src.config_manager import ConfigManager
 from src.core.scheduler import (
     SchedulingResult,
     SmartScheduler,
+    add_impromptu_event_and_reschedule,
     build_constraint_blocks,
     build_dynamic_rule_events,
     build_routine_events,
@@ -34,6 +35,7 @@ from src.core.scheduler import (
     format_french_week_label,
     generate_schedule_proposal,
     get_calendar_week_bounds,
+    postpone_proposed_event,
 )
 from src.models import (
     AppConfig,
@@ -377,6 +379,11 @@ class SmartPlannerBridge:
                 elif ev.source in (EventSource.AI_PROPOSAL, EventSource.DYNAMIC_RULE) and ev.description:
                     subtitle = ev.description
 
+                can_postpone = (
+                    not ev.is_all_day
+                    and not ev.is_course
+                    and ev.source != EventSource.CONSTRAINT
+                )
                 serialized_items.append(
                     {
                         "id": ev.id,
@@ -392,6 +399,8 @@ class SmartPlannerBridge:
                         "campus": ev.campus or "",
                         "subtitle": subtitle,
                         "is_extra_constraint": is_extra,
+                        "can_postpone": can_postpone,
+                        "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
                     }
                 )
 
@@ -782,6 +791,175 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de confirm_proposals")
             return _err(f"Erreur lors de l'ajout à Google Calendar : {exc}")
+
+    def set_work_intensity(self, intensity: str) -> dict[str, Any]:
+        """Enregistre le rythme hebdomadaire (`relax`, `balanced`, `productive`) dans `config.json`."""
+        try:
+            with self._lock:
+                updated = AppConfig.model_validate(
+                    {**self._config.model_dump(mode="python"), "work_intensity": intensity}
+                )
+                self._config = self._config_manager.save(updated)
+                return _ok(
+                    {
+                        "work_intensity": self._config.work_intensity,
+                        "config": self._config.model_dump(mode="json"),
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de set_work_intensity")
+            return _err(f"Impossible de modifier le rythme hebdomadaire : {exc}")
+
+    def postpone_task(
+        self,
+        item_id: str,
+        item_kind: str = "proposal",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Exclut un créneau manqué et replace automatiquement la tâche sur le prochain créneau libre compatible."""
+        try:
+            clean_id = str(item_id or "").strip()
+            kind = str(item_kind or "proposal").strip().lower()
+            extra = payload if isinstance(payload, dict) else {}
+
+            with self._lock:
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                title = ""
+                original_task = ""
+                duration_minutes = 60
+                missed_start: datetime | None = None
+                missed_end: datetime | None = None
+                category = "personnel"
+                other_proposals = list(self._proposals)
+
+                if kind == "proposal":
+                    target_prop = next((p for p in self._proposals if p.id == clean_id), None)
+                    if target_prop is None:
+                        return _err("Ce créneau proposé est introuvable.")
+                    title = target_prop.title
+                    original_task = target_prop.original_task or target_prop.title
+                    duration_minutes = target_prop.duration_minutes
+                    missed_start = target_prop.start
+                    missed_end = target_prop.end
+                    category = target_prop.category
+                    other_proposals = [p for p in self._proposals if p.id != clean_id]
+                else:
+                    target_ev = next((e for e in self._events if e.id == clean_id), None)
+                    if target_ev is not None:
+                        title = target_ev.title
+                        original_task = target_ev.title
+                        duration_minutes = target_ev.duration_minutes
+                        missed_start = target_ev.start
+                        missed_end = target_ev.end
+                    elif extra.get("title") and extra.get("start_iso") and extra.get("end_iso"):
+                        title = str(extra["title"]).strip()
+                        original_task = title
+                        missed_start = datetime.fromisoformat(str(extra["start_iso"]).replace("Z", "+00:00"))
+                        missed_end = datetime.fromisoformat(str(extra["end_iso"]).replace("Z", "+00:00"))
+                        duration_minutes = max(10, int((missed_end - missed_start).total_seconds() // 60))
+                    else:
+                        return _err("Événement à reporter introuvable dans le planning.")
+
+                rescheduled, message = postpone_proposed_event(
+                    title=title,
+                    original_task=original_task,
+                    duration_minutes=duration_minutes,
+                    missed_start=missed_start,
+                    missed_end=missed_end,
+                    existing_events=self._events,
+                    other_proposals=other_proposals,
+                    config=self._config,
+                    category=category,
+                    transvilles_service=self._transvilles_service,
+                )
+                if rescheduled is None:
+                    return _err(message)
+
+                next_proposals = sorted(
+                    other_proposals + [rescheduled],
+                    key=lambda p: (p.start, p.end, p.title),
+                )
+                self._proposals = next_proposals
+                agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "postponed_event": _serialize_proposal(rescheduled),
+                        "proposed_events": [_serialize_proposal(p) for p in self._proposals],
+                        "message": message,
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de postpone_task")
+            return _err(f"Erreur lors du report automatique : {exc}")
+
+    def add_impromptu_event(
+        self,
+        title: str,
+        start_iso: str = "",
+        end_iso: str = "",
+        is_party: bool | None = None,
+    ) -> dict[str, Any]:
+        """Ajoute une soirée ou un imprévu en priorité absolue et décale automatiquement les tâches IA en conflit."""
+        try:
+            clean_title = str(title or "").strip()
+            if not clean_title:
+                return _err("Indique un titre pour la soirée ou l'imprévu.")
+
+            with self._lock:
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                tz = self._config.get_zoneinfo()
+                start_dt = (
+                    datetime.fromisoformat(start_iso.strip().replace("Z", "+00:00"))
+                    if start_iso and start_iso.strip()
+                    else None
+                )
+                end_dt = (
+                    datetime.fromisoformat(end_iso.strip().replace("Z", "+00:00"))
+                    if end_iso and end_iso.strip()
+                    else None
+                )
+
+                new_event, updated_proposals, notices, unscheduled = add_impromptu_event_and_reschedule(
+                    title=clean_title,
+                    start=start_dt,
+                    end=end_dt,
+                    is_party=is_party,
+                    existing_events=self._events,
+                    existing_proposals=self._proposals,
+                    config=self._config,
+                    transvilles_service=self._transvilles_service,
+                )
+
+                self._events = sorted(
+                    list(self._events) + [new_event],
+                    key=lambda e: (e.start, e.end, e.title),
+                )
+                self._proposals = list(updated_proposals)
+                agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "event": {
+                            "id": new_event.id,
+                            "title": new_event.title,
+                            "start_iso": new_event.start.astimezone(tz).isoformat(),
+                            "end_iso": new_event.end.astimezone(tz).isoformat(),
+                        },
+                        "proposed_events": [_serialize_proposal(p) for p in self._proposals],
+                        "rescheduled_notices": notices,
+                        "unscheduled_tasks": [u.model_dump(mode="json") for u in unscheduled],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de add_impromptu_event")
+            return _err(f"Erreur lors de l'ajout de l'imprévu : {exc}")
 
     def sync_dynamic_rules(self, occurrence_ids: list[str] | None = None) -> dict[str, Any]:
         """Valide et synchronise les occurrences des tâches récurrentes dynamiques sur Google Calendar."""

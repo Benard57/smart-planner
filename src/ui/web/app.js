@@ -428,18 +428,27 @@
           ? `<div class="proposal-warning">Ajustement auto : ${escapeHtml(prop.warning)}</div>`
           : "";
         return `
-          <label class="proposal-card ${uncheckedCls}" data-prop-id="${escapeHtml(prop.id)}">
-            <input class="proposal-check" type="checkbox" data-prop-id="${escapeHtml(prop.id)}" ${checkedAttr} />
+          <div class="proposal-card ${uncheckedCls}" data-prop-id="${escapeHtml(prop.id)}">
+            <input class="proposal-check" type="checkbox" data-prop-id="${escapeHtml(prop.id)}" ${checkedAttr} aria-label="Sélectionner ${escapeHtml(prop.title)}" />
             <div class="proposal-body">
               <div class="proposal-top">
                 <span class="proposal-title">${escapeHtml(prop.title)}</span>
-                <span class="pill pill-ai">${escapeHtml(prop.duration_label)}</span>
+                <div class="proposal-top-actions">
+                  <span class="pill pill-ai">${escapeHtml(prop.duration_label)}</span>
+                  <button
+                    class="btn-postpone"
+                    type="button"
+                    data-action="postpone-proposal"
+                    data-prop-id="${escapeHtml(prop.id)}"
+                    title="Exclure ce créneau et replacer sur le prochain créneau libre compatible"
+                  >Reporter</button>
+                </div>
               </div>
               <div class="proposal-time">${escapeHtml(prop.day_label)} · ${escapeHtml(prop.time_range)}</div>
               <div class="proposal-rationale">${escapeHtml(prop.rationale)}</div>
               ${warnHtml}
             </div>
-          </label>
+          </div>
         `;
       })
       .join("");
@@ -679,13 +688,96 @@
     const subHtml = item.subtitle
       ? `<div class="event-sub">${escapeHtml(item.subtitle)}</div>`
       : "";
+    const postponeBtnHtml = item.can_postpone
+      ? `<button
+           class="btn-postpone btn-postpone-mini"
+           type="button"
+           data-action="postpone-event"
+           data-event-id="${escapeHtml(item.id)}"
+           data-item-kind="${escapeHtml(item.item_kind || "event")}"
+           data-title="${escapeHtml(item.title || item.display_title)}"
+           data-start-iso="${escapeHtml(item.start_iso || "")}"
+           data-end-iso="${escapeHtml(item.end_iso || "")}"
+           title="Reporter sur le prochain créneau libre compatible"
+         >Reporter</button>`
+      : "";
     return `
       <div class="event-pill cat-${escapeHtml(item.category)} ${extraCls}">
-        <div class="event-time">${escapeHtml(item.time_label)}</div>
+        <div class="event-pill-top">
+          <div class="event-time">${escapeHtml(item.time_label)}</div>
+          ${postponeBtnHtml}
+        </div>
         <div class="event-title">${escapeHtml(item.display_title)}</div>
         ${subHtml}
       </div>
     `;
+  }
+
+  function renderWorkIntensityPills() {
+    const current = state.workIntensity || "balanced";
+    document.querySelectorAll("#work-intensity-pills .intensity-pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.intensity === current);
+    });
+  }
+
+  async function handleSetWorkIntensity(intensity) {
+    try {
+      const data = await callApi("set_work_intensity", intensity);
+      state.workIntensity = data.work_intensity || intensity;
+      if (data.config) state.config = data.config;
+      renderWorkIntensityPills();
+      const labels = {
+        relax: "Mode Relax activé (week-end préservé, débordement semaine suivante)",
+        balanced: "Mode Équilibré activé (~3h max le week-end)",
+        productive: "Mode Semaine productive activé",
+      };
+      showToast(labels[state.workIntensity] || "Rythme mis à jour", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handlePostponeItem(itemId, itemKind, payload = null) {
+    try {
+      const data = await callApi("postpone_task", itemId, itemKind, payload);
+      if (Array.isArray(data.proposed_events)) {
+        state.proposals = data.proposed_events;
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderProposalsList();
+      showToast(data.message || "Tâche reportée sur le prochain créneau libre !", "success", 5000);
+    } catch (err) {
+      showToast(err.message, "error", 5500);
+    }
+  }
+
+  async function handleAddImpromptuEvent() {
+    const inp = $("impromptu-title-input");
+    const title = inp ? inp.value.trim() : "";
+    if (!title) {
+      showToast("Indique un titre (ex. Soirée anniversaire samedi).", "warn");
+      if (inp) inp.focus();
+      return;
+    }
+    try {
+      const data = await callApi("add_impromptu_event", title, "", "", null);
+      if (inp) inp.value = "";
+      if (Array.isArray(data.proposed_events)) {
+        state.proposals = data.proposed_events;
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderProposalsList();
+      const shifted = (data.rescheduled_notices || []).length;
+      showToast(
+        shifted > 0
+          ? `« ${title} » ajouté — ${shifted} tâche(s) en conflit décalée(s) automatiquement !`
+          : `« ${title} » ajouté au planning en priorité.`,
+        "success",
+        5500
+      );
+    } catch (err) {
+      showToast(err.message, "error", 5500);
+    }
   }
 
   // =========================================================================
@@ -1002,6 +1094,8 @@
 
     state.uiTheme = cfg.ui_theme || cfg.theme_preset || "night-bordeaux";
     state.themePreset = state.uiTheme;
+    state.workIntensity = cfg.work_intensity || "balanced";
+    renderWorkIntensityPills();
     state.categoryColors = { ...(cfg.category_colors || {}) };
     state.favoriteStores = Array.isArray(cfg.favorite_stores) ? cfg.favorite_stores : [];
     state.groceryItems = Array.isArray(cfg.grocery_items) ? cfg.grocery_items.map((g) => ({ ...g })) : [];
@@ -2095,7 +2189,7 @@
     $("btn-generate-ai").addEventListener("click", handleGenerateAi);
     $("btn-confirm-proposals").addEventListener("click", handleConfirmProposals);
 
-    // Délégation cases à cocher des propositions IA
+    // Délégation cases à cocher et bouton Reporter des propositions IA
     $("proposals-list-container").addEventListener("change", (ev) => {
       if (!ev.target.classList.contains("proposal-check")) return;
       const pid = ev.target.dataset.propId;
@@ -2106,6 +2200,20 @@
       if (card) card.classList.toggle("unchecked", !ev.target.checked);
       updateConfirmButton();
     });
+    $("proposals-list-container").addEventListener("click", (ev) => {
+      const btn = ev.target.closest('button[data-action="postpone-proposal"]');
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      handlePostponeItem(btn.dataset.propId, "proposal");
+    });
+
+    // Sélecteur de rythme hebdomadaire (Relax / Équilibré / Productive)
+    document.querySelectorAll("#work-intensity-pills .intensity-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        if (pill.dataset.intensity) handleSetWorkIntensity(pill.dataset.intensity);
+      });
+    });
 
     $("btn-toggle-all-proposals").addEventListener("click", () => {
       if (state.proposals.length === 0) return;
@@ -2114,7 +2222,7 @@
       renderProposalsList();
     });
 
-    // Vue Planning hebdomadaire (Lundi → Dimanche + navigation semaines)
+    // Vue Planning hebdomadaire (Lundi → Dimanche + navigation semaines + Reporter + Imprévu)
     $("toggle-extra-constraints").addEventListener("change", () => {
       renderWeekGrid();
     });
@@ -2122,6 +2230,28 @@
     $("btn-week-today").addEventListener("click", () => handleChangeWeek(0));
     $("btn-week-next").addEventListener("click", () => handleChangeWeek(state.weekOffset + 1));
     $("btn-planning-sync-dynamic").addEventListener("click", handleSyncDynamicRules);
+    if ($("btn-add-impromptu")) {
+      $("btn-add-impromptu").addEventListener("click", handleAddImpromptuEvent);
+    }
+    if ($("impromptu-title-input")) {
+      $("impromptu-title-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          handleAddImpromptuEvent();
+        }
+      });
+    }
+    $("week-grid").addEventListener("click", (ev) => {
+      const btn = ev.target.closest('button[data-action="postpone-event"]');
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      handlePostponeItem(btn.dataset.eventId, btn.dataset.itemKind || "event", {
+        title: btn.dataset.title || "",
+        start_iso: btn.dataset.startIso || "",
+        end_iso: btn.dataset.endIso || "",
+      });
+    });
 
     // Tracker Routines & Habitudes
     $("btn-add-routine").addEventListener("click", handleAddRoutine);

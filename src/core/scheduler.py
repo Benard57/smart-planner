@@ -43,7 +43,11 @@ from src.models import (
     ValidatedProposedEvent,
     parse_hhmm,
 )
-from src.services.gemini_service import GeminiSchedulerService, GeminiServiceError
+from src.services.gemini_service import (
+    GeminiSchedulerService,
+    GeminiServiceError,
+    sanitize_natural_text,
+)
 from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
@@ -1250,14 +1254,159 @@ def _match_task_for_proposal(
     return None
 
 
+_ERRAND_SHOP_KEYWORDS = (
+    "achat",
+    "acheter",
+    "magasin",
+    "boutique",
+    "courses",
+    "supermarche",
+    "shopping",
+    "cadeau",
+    "cadeaux",
+    "poste",
+    "colis",
+    "banque",
+    "mairie",
+    "prefecture",
+    "administration",
+    "administratif",
+    "pharmacie",
+    "coiffeur",
+    "auchan",
+    "leclerc",
+    "picard",
+    "otera",
+    "carrefour",
+    "lidl",
+    "fnac",
+    "decathlon",
+    "ikea",
+    "centre commercial",
+)
+_ERRAND_SHOP_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(k) for k in _ERRAND_SHOP_KEYWORDS) + r")"
+)
+
+_PARTY_SOCIAL_KEYWORDS = (
+    "soiree",
+    "sortie",
+    "anniversaire",
+    "diner",
+    "fete",
+    "tonus",
+    "afterwork",
+    "apero",
+    "boite de nuit",
+    "boite",
+    "club",
+    "pub",
+)
+_PARTY_SOCIAL_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(k) for k in _PARTY_SOCIAL_KEYWORDS) + r")\b"
+)
+
+SHOP_OPEN_TIME = time(9, 30)
+SHOP_CLOSE_TIME = time(19, 0)
+
+
+def is_errand_or_shop_task(raw_text: str) -> bool:
+    """Détecte une tâche impliquant commerces, achats, cadeaux, poste, banque ou administration en personne."""
+    norm = _normalize_text(raw_text or "")
+    return bool(_ERRAND_SHOP_RE.search(norm))
+
+
+def is_party_or_social_task(raw_text: str) -> bool:
+    """Détecte un événement festif/social (soirée, sortie, anniversaire, dîner...)."""
+    norm = _normalize_text(raw_text or "")
+    return bool(_PARTY_SOCIAL_RE.search(norm))
+
+
+class _WeekendBudgetTracker:
+    """Applique les limites de charge du week-end selon `work_intensity` (`relax`, `balanced`, `productive`)."""
+
+    def __init__(self, work_intensity: str = "balanced") -> None:
+        raw = (work_intensity or "balanced").strip().lower()
+        self.work_intensity = raw if raw in ("relax", "balanced", "productive") else "balanced"
+        self._weekend_minutes: dict[tuple[int, int], int] = {}
+        self._afternoon_days: dict[tuple[int, int], set[int]] = {}
+
+    @staticmethod
+    def _week_key(day: date) -> tuple[int, int]:
+        iso = day.isocalendar()
+        return (iso[0], iso[1])
+
+    @staticmethod
+    def _is_afternoon(start: datetime, end: datetime) -> bool:
+        return start.time() >= time(13, 30) or end.time() > time(14, 0)
+
+    def check(self, start: datetime, end: datetime) -> tuple[bool, str | None]:
+        weekday = start.weekday()
+        if weekday not in (5, 6):
+            return True, None
+
+        dur_min = max(0, int((end - start).total_seconds() // 60))
+        wk = self._week_key(start.date())
+        used_min = self._weekend_minutes.get(wk, 0)
+        afternoons = self._afternoon_days.get(wk, set())
+
+        if self.work_intensity == "relax":
+            if weekday == 6:
+                return False, "mode Relax : dimanche réservé au repos"
+            if end.time() > time(13, 0):
+                return False, "mode Relax : samedi après-midi préservé"
+            if used_min + dur_min > 90:
+                return False, "mode Relax : maximum 1h30 de tâches le samedi matin"
+            return True, None
+
+        if self.work_intensity == "balanced":
+            if used_min + dur_min > 180:
+                return False, "mode Équilibré : plafond de 3h atteint ce week-end (débordement semaine suivante)"
+            if self._is_afternoon(start, end):
+                other_weekend_day = 6 if weekday == 5 else 5
+                if other_weekend_day in afternoons:
+                    return False, "mode Équilibré : un après-midi du week-end reste préservé pour le temps libre"
+            return True, None
+
+        # Mode "productive" : plafond large (7h/week-end)
+        if used_min + dur_min > 420:
+            return False, "mode Productif : plafond week-end atteint"
+        return True, None
+
+    def record(self, start: datetime, end: datetime) -> None:
+        weekday = start.weekday()
+        if weekday not in (5, 6):
+            return
+        dur_min = max(0, int((end - start).total_seconds() // 60))
+        wk = self._week_key(start.date())
+        self._weekend_minutes[wk] = self._weekend_minutes.get(wk, 0) + dur_min
+        if self._is_afternoon(start, end):
+            self._afternoon_days.setdefault(wk, set()).add(weekday)
+
+
 def _is_interval_allowed_for_task(
     start: datetime,
     end: datetime,
     task: TaskInput | None,
     course_day_windows: dict[date, tuple[datetime, datetime]],
     busy_intervals: Sequence[tuple[datetime, datetime]],
+    *,
+    task_text_override: str = "",
+    weekend_tracker: _WeekendBudgetTracker | None = None,
 ) -> tuple[bool, str | None]:
-    """Vérifie les contraintes explicites de `task` sur l'intervalle `[start, end]`."""
+    """Vérifie les contraintes explicites de `task`, les horaires commerces et l'équilibre week-end."""
+    check_text = task.raw_text if task is not None else task_text_override
+    if check_text and is_errand_or_shop_task(check_text):
+        if start.weekday() == 6:
+            return False, "les commerces et services sont fermés le dimanche"
+        if start.time() < SHOP_OPEN_TIME or end.time() > SHOP_CLOSE_TIME:
+            return False, "horaires d'ouverture des commerces (lundi au samedi 09h30–19h00)"
+
+    if weekend_tracker is not None and not (check_text and is_party_or_social_task(check_text)):
+        wk_ok, wk_reason = weekend_tracker.check(start, end)
+        if not wk_ok:
+            return False, wk_reason
+
     if task is None:
         return True, None
 
@@ -1294,16 +1443,21 @@ def _find_nearest_relocation(
     original_slot_starts: dict[str, datetime],
     max_relocation_hours: int = MAX_AUTO_RELOCATION_HOURS,
     task: TaskInput | None = None,
+    task_text_override: str = "",
     course_day_windows: dict[date, tuple[datetime, datetime]] | None = None,
     busy_intervals: Sequence[tuple[datetime, datetime]] = (),
     avoid_dates: set[date] | None = None,
+    weekend_tracker: _WeekendBudgetTracker | None = None,
+    min_start: datetime | None = None,
 ) -> tuple[str, datetime, datetime] | None:
-    """Trouve le créneau libre valide le plus proche pouvant accueillir `duration` en respectant les contraintes."""
+    """Trouve le créneau libre valide le plus proche pouvant accueillir `duration` en respectant toutes les contraintes."""
     break_delta = timedelta(minutes=max(0, break_minutes))
     max_drift_seconds = max_relocation_hours * 3600
     c_windows = course_day_windows or {}
     used_dates = avoid_dates or set()
     buffer_delta = timedelta(minutes=task.buffer_before_next_event_min) if task else timedelta(0)
+    check_text = task.raw_text if task is not None else task_text_override
+    is_shop = bool(check_text and is_errand_or_shop_task(check_text))
 
     best_key: tuple[int, int, float, int] | None = None
     best_fit: tuple[str, datetime, datetime] | None = None
@@ -1312,8 +1466,23 @@ def _find_nearest_relocation(
         if (sub_e - sub_s) < duration:
             continue
 
-        # Si une marge avant l'événement suivant est exigée, réduire la borne supérieure du sous-intervalle
+        # Respecter une borne minimale (ex. report strictement après le créneau manqué)
+        effective_sub_s = max(sub_s, min_start) if min_start is not None else sub_s
         effective_sub_e = sub_e
+
+        # Si tâche de type achats/commerces : exclure le dimanche et borner à 09h30–19h00
+        if is_shop:
+            if effective_sub_s.weekday() == 6:
+                continue
+            day_open = datetime.combine(effective_sub_s.date(), SHOP_OPEN_TIME, tzinfo=effective_sub_s.tzinfo)
+            day_close = datetime.combine(effective_sub_s.date(), SHOP_CLOSE_TIME, tzinfo=effective_sub_s.tzinfo)
+            effective_sub_s = max(effective_sub_s, day_open)
+            effective_sub_e = min(effective_sub_e, day_close)
+
+        if (effective_sub_e - effective_sub_s) < duration:
+            continue
+
+        # Si une marge avant l'événement suivant est exigée, réduire la borne supérieure du sous-intervalle
         if buffer_delta > timedelta(0):
             for b_start, _b_end in busy_intervals:
                 if b_start >= sub_e:
@@ -1322,21 +1491,16 @@ def _find_nearest_relocation(
                         effective_sub_e = capped_e
                     break
 
-        if (effective_sub_e - sub_s) < duration:
+        if (effective_sub_e - effective_sub_s) < duration:
             continue
 
-        # Si ce sous-intervalle démarre juste après un créneau déjà alloué (donc > début du FreeSlot),
-        # on applique la pause inter-tâches si l'espace le permet.
-        effective_sub_s = sub_s
+        # Pause inter-tâches si ce sous-intervalle démarre juste après un créneau déjà alloué
         orig_start = original_slot_starts.get(sid)
-        if orig_start is not None and sub_s > orig_start:
-            if (effective_sub_e - (sub_s + break_delta)) >= duration:
-                effective_sub_s = sub_s + break_delta
+        if orig_start is not None and sub_s > orig_start and effective_sub_s == sub_s:
+            if (effective_sub_e - (effective_sub_s + break_delta)) >= duration:
+                effective_sub_s = effective_sub_s + break_delta
 
         latest_start = effective_sub_e - duration
-        if latest_start < effective_sub_s:
-            effective_sub_s = sub_s
-            latest_start = effective_sub_e - duration
         if latest_start < effective_sub_s:
             continue
 
@@ -1344,23 +1508,38 @@ def _find_nearest_relocation(
         cand_end = cand_start + duration
 
         allowed, _reason = _is_interval_allowed_for_task(
-            cand_start, cand_end, task, c_windows, busy_intervals
+            cand_start,
+            cand_end,
+            task,
+            c_windows,
+            busy_intervals,
+            task_text_override=task_text_override,
+            weekend_tracker=weekend_tracker,
         )
         if not allowed:
-            # Essayer le début du sous-intervalle (utile si le matin avant un cours est valide)
+            # Essayer le début du sous-intervalle (utile pour samedi matin en mode Relax ou matin avant un cours)
             cand_start = effective_sub_s
             cand_end = cand_start + duration
             allowed, _reason = _is_interval_allowed_for_task(
-                cand_start, cand_end, task, c_windows, busy_intervals
+                cand_start,
+                cand_end,
+                task,
+                c_windows,
+                busy_intervals,
+                task_text_override=task_text_override,
+                weekend_tracker=weekend_tracker,
             )
             if not allowed:
                 continue
 
         distance_sec = abs((cand_start - desired_start).total_seconds())
         same_day = cand_start.date() == desired_start.date()
-        # Quand une tâche a des contraintes fortes ou un découpage multi-jours, on élargit la recherche sur tout l'horizon
+        # Quand une tâche a des contraintes fortes, commerces, découpage ou rythme week-end, élargir sur tout l'horizon
         has_strong_rules = bool(
             used_dates
+            or is_shop
+            or min_start is not None
+            or (weekend_tracker is not None and weekend_tracker.work_intensity in ("relax", "balanced"))
             or (
                 task is not None
                 and (task.free_days_only or task.avoid_after_courses or task.buffer_before_next_event_min > 0)
@@ -1391,15 +1570,19 @@ def validate_and_repair_proposal(
     tasks: Sequence[TaskInput | str] = (),
     existing_events: Sequence[CalendarEvent] = (),
     constraint_blocks: Sequence[CalendarEvent] = (),
+    work_intensity: str = "balanced",
 ) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str]]:
     """Vérifie et corrige de manière déterministe chaque proposition renvoyée par Gemini.
 
     Garantit mathématiquement :
     - chaque `ValidatedProposedEvent` tient intégralement dans un `FreeSlot` valide,
     - aucun chevauchement entre deux événements proposés,
-    - durée cohérente (`15 min` à `8h`),
-    - respect strict des règles avancées des tâches (`max_session_minutes` avec découpage
-      multi-jours automatique, `avoid_after_courses`, `free_days_only`, `buffer_before_next_event_min`).
+    - durée cohérente (`10 min` à `8h`),
+    - respect strict des règles avancées des tâches (`max_session_minutes`, `avoid_after_courses`,
+      `free_days_only`, `buffer_before_next_event_min`),
+    - interdiction des commerces/achats le dimanche (lun–sam 09h30–19h00),
+    - respect du rythme hebdomadaire (`relax`, `balanced`, `productive`) et débordement sur 14 jours,
+    - nettoyage de tout code technique `S1`, `S8`... dans les textes naturels.
     """
     normalized_tasks: list[TaskInput] = [
         t if isinstance(t, TaskInput) else TaskInput(raw_text=str(t))
@@ -1407,6 +1590,7 @@ def validate_and_repair_proposal(
         if (t.raw_text.strip() if isinstance(t, TaskInput) else str(t).strip())
     ]
     course_day_windows = _build_course_day_windows(existing_events, tz)
+    weekend_tracker = _WeekendBudgetTracker(work_intensity)
 
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in existing_events:
@@ -1424,7 +1608,10 @@ def validate_and_repair_proposal(
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
 
     validated: list[ValidatedProposedEvent] = []
-    unscheduled: list[UnscheduledTask] = list(proposal.unscheduled_tasks)
+    unscheduled: list[UnscheduledTask] = [
+        u.model_copy(update={"reason": sanitize_natural_text(u.reason) or u.reason})
+        for u in proposal.unscheduled_tasks
+    ]
     guardrail_notes: list[str] = []
     task_used_dates: dict[str, set[date]] = {}
 
@@ -1439,6 +1626,9 @@ def validate_and_repair_proposal(
             continue
 
         matched_task = _match_task_for_proposal(raw_ev, normalized_tasks)
+        task_text = raw_ev.original_task or raw_ev.title
+        clean_rationale = sanitize_natural_text(raw_ev.rationale) or raw_ev.rationale
+        clean_description = sanitize_natural_text(raw_ev.description)
         duration = end_dt - start_dt
         duration_min = int(duration.total_seconds() // 60)
 
@@ -1481,7 +1671,13 @@ def validate_and_repair_proposal(
             chunk_dur_min = int(chunk_dur.total_seconds() // 60)
 
             allowed, violation_reason = _is_interval_allowed_for_task(
-                desired_chunk_start, chunk_end, matched_task, course_day_windows, busy_intervals
+                desired_chunk_start,
+                chunk_end,
+                matched_task,
+                course_day_windows,
+                busy_intervals,
+                task_text_override=task_text,
+                weekend_tracker=weekend_tracker,
             )
             avoid_days_now = set(used_days_for_task) if (is_split_series or matched_task and matched_task.max_session_minutes) else set()
             day_conflict = bool(avoid_days_now and desired_chunk_start.date() in avoid_days_now)
@@ -1494,15 +1690,17 @@ def validate_and_repair_proposal(
             if matched_sid is not None:
                 remaining = _carve_from_remaining(remaining, desired_chunk_start, chunk_end)
                 used_days_for_task.add(desired_chunk_start.date())
+                if not is_party_or_social_task(task_text):
+                    weekend_tracker.record(desired_chunk_start, chunk_end)
                 validated.append(
                     ValidatedProposedEvent(
                         title=chunk_title,
-                        description=raw_ev.description,
+                        description=clean_description,
                         start=desired_chunk_start,
                         end=chunk_end,
                         slot_id=matched_sid,
                         original_task=raw_ev.original_task,
-                        rationale=raw_ev.rationale,
+                        rationale=clean_rationale,
                         category=raw_ev.category,
                         selected=True,
                         warning=None,
@@ -1519,14 +1717,18 @@ def validate_and_repair_proposal(
                 original_slot_starts=original_slot_starts,
                 max_relocation_hours=max_relocation_hours,
                 task=matched_task,
+                task_text_override=task_text,
                 course_day_windows=course_day_windows,
                 busy_intervals=busy_intervals,
                 avoid_dates=avoid_days_now,
+                weekend_tracker=weekend_tracker,
             )
             if relocated is not None:
                 new_sid, new_start, new_end = relocated
                 remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days_for_task.add(new_start.date())
+                if not is_party_or_social_task(task_text):
+                    weekend_tracker.record(new_start, new_end)
                 if is_split_series:
                     warning_msg = (
                         f"Session découpée automatiquement (max {matched_task.max_session_minutes} min/bloc) "
@@ -1547,12 +1749,12 @@ def validate_and_repair_proposal(
                 validated.append(
                     ValidatedProposedEvent(
                         title=chunk_title,
-                        description=raw_ev.description,
+                        description=clean_description,
                         start=new_start,
                         end=new_end,
                         slot_id=new_sid,
                         original_task=raw_ev.original_task,
-                        rationale=raw_ev.rationale,
+                        rationale=clean_rationale,
                         category=raw_ev.category,
                         selected=True,
                         warning=warning_msg,
@@ -1712,15 +1914,16 @@ def _fallback_deterministic_schedule(
     existing_events: Sequence[CalendarEvent] = (),
     constraint_blocks: Sequence[CalendarEvent] = (),
     error_reason: str = "",
+    work_intensity: str = "balanced",
 ) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str], str]:
     """Place les tâches de manière 100 % déterministe dans les créneaux libres si Gemini est indisponible.
 
     Respecte strictement :
-    - `duration_minutes` (ou durée extraite du texte, par défaut 60 min),
+    - `duration_minutes` (ou durée estimée par mots-clés réalistes en mode Auto),
     - `max_session_minutes` (découpage automatique sur plusieurs jours distincts),
-    - `avoid_after_courses` (jamais après une journée de cours),
-    - `free_days_only` (uniquement les jours sans aucun cours),
-    - `buffer_before_next_event_min` (marge avant l'événement suivant),
+    - `avoid_after_courses`, `free_days_only`, `buffer_before_next_event_min`,
+    - l'interdiction des commerces/achats le dimanche (lun–sam 09h30–19h00),
+    - l'équilibre Travail / Plaisir & Week-end (`relax`, `balanced`, `productive`) avec débordement sur 14 jours,
     - les trajets Transvilles T1/T2, repas, sommeil et pauses déjà soustraits dans `free_slots`.
     """
     if not tasks:
@@ -1737,6 +1940,7 @@ def _fallback_deterministic_schedule(
         return [], unscheduled, [], "Aucun créneau libre n'a été trouvé sur la période demandée."
 
     course_day_windows = _build_course_day_windows(existing_events, tz)
+    weekend_tracker = _WeekendBudgetTracker(work_intensity)
 
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in existing_events:
@@ -1760,6 +1964,7 @@ def _fallback_deterministic_schedule(
         key=lambda t: (
             0 if t.free_days_only else 1,
             0 if t.avoid_after_courses else 1,
+            0 if is_errand_or_shop_task(t.raw_text) else 1,
             _COGNITIVE_ORDER.get(t.cognitive_load, 1),
             -(t.duration_minutes or _estimate_auto_duration(t.raw_text)),
         ),
@@ -1800,22 +2005,25 @@ def _fallback_deterministic_schedule(
                 course_day_windows=course_day_windows,
                 busy_intervals=busy_intervals,
                 avoid_dates=set(used_days) if total_chunks > 1 else set(),
+                weekend_tracker=weekend_tracker,
             )
             if relocated is not None:
                 sid, new_start, new_end = relocated
                 remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days.add(new_start.date())
+                weekend_tracker.record(new_start, new_end)
+                day_desc = format_french_day_label(new_start)
                 validated.append(
                     ValidatedProposedEvent(
                         title=chunk_title,
-                        description=f"Planifié automatiquement par le moteur local SmartPlanner ({c_min} min).",
+                        description=f"Planifié automatiquement par SmartPlanner ({c_min} min).",
                         start=new_start,
                         end=new_end,
                         slot_id=sid,
                         original_task=task.raw_text,
                         rationale=(
-                            "Créneau libre sélectionné localement dans le respect de ton EDT, "
-                            "des trajets Transvilles et des contraintes de la tâche."
+                            f"Placé {day_desc.lower()} ({new_start.strftime('%H:%M')}–{new_end.strftime('%H:%M')}) "
+                            "en respectant tes cours, les horaires d'ouverture et ton équilibre de la semaine."
                         ),
                         category=category,
                         selected=True,
@@ -1828,6 +2036,8 @@ def _fallback_deterministic_schedule(
                     constraint_bits.append("jour sans cours uniquement")
                 if task.avoid_after_courses:
                     constraint_bits.append("éviter après une journée de cours")
+                if is_errand_or_shop_task(task.raw_text):
+                    constraint_bits.append("commerces ouverts lun–sam 09h30–19h00")
                 if task.buffer_before_next_event_min > 0:
                     constraint_bits.append(f"marge de {task.buffer_before_next_event_min} min avant l'événement suivant")
                 details = f" ({', '.join(constraint_bits)})" if constraint_bits else ""
@@ -1850,10 +2060,400 @@ def _fallback_deterministic_schedule(
 
     summary = (
         f"Mode local déterministe activé ({cause}) : "
-        f"{len(validated)} créneau(x) placé(s) en respectant tes cours, trajets Transvilles et contraintes"
+        f"{len(validated)} créneau(x) placé(s) en respectant tes cours, trajets Transvilles et ton équilibre"
         + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
     )
-    return validated, unscheduled, guardrail_notes, summary
+    return validated, unscheduled, guardrail_notes, sanitize_natural_text(summary)
+
+
+_WEEKDAY_NAME_TO_INDEX = {
+    "lundi": 0,
+    "mardi": 1,
+    "mercredi": 2,
+    "jeudi": 3,
+    "vendredi": 4,
+    "samedi": 5,
+    "dimanche": 6,
+}
+_EXPLICIT_TIME_RE = re.compile(r"\b(\d{1,2})\s*[h:]\s*(\d{2})?\b", re.IGNORECASE)
+
+
+def _infer_impromptu_event_window(
+    title: str,
+    *,
+    now: datetime,
+    tz: ZoneInfo,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    is_party: bool | None = None,
+) -> tuple[datetime, datetime, bool]:
+    """Détermine `(start, end, is_party_flag)` pour une soirée ou un imprévu prioritaire."""
+    party_flag = is_party_or_social_task(title) if is_party is None else bool(is_party)
+    norm = _normalize_text(title)
+
+    if start is not None:
+        ev_start = start.astimezone(tz) if start.tzinfo else start.replace(tzinfo=tz)
+    else:
+        target_day = now.date()
+        if "apres-demain" in norm or "apres demain" in norm:
+            target_day = now.date() + timedelta(days=2)
+        elif "demain" in norm:
+            target_day = now.date() + timedelta(days=1)
+        elif "ce soir" in norm or "aujourd" in norm:
+            target_day = now.date()
+        else:
+            for name, wd in _WEEKDAY_NAME_TO_INDEX.items():
+                if re.search(rf"\b{name}\b", norm):
+                    delta = (wd - now.weekday()) % 7
+                    target_day = now.date() + timedelta(days=delta)
+                    break
+
+        start_hour, start_min = (20, 0) if party_flag else (18, 0)
+        m_time = _EXPLICIT_TIME_RE.search(norm)
+        if m_time:
+            h_val = int(m_time.group(1))
+            m_val = int(m_time.group(2) or 0)
+            if 0 <= h_val <= 23 and 0 <= m_val <= 59:
+                start_hour, start_min = h_val, m_val
+
+        ev_start = datetime.combine(target_day, time(start_hour, start_min), tzinfo=tz)
+        if ev_start < now and target_day == now.date():
+            ev_start = round_up_15_minutes(now, tz)
+
+    if end is not None:
+        ev_end = end.astimezone(tz) if end.tzinfo else end.replace(tzinfo=tz)
+        if ev_end <= ev_start:
+            ev_end = ev_start + timedelta(hours=3)
+    elif party_flag:
+        # Vendredi ou samedi soir -> jusqu'à 02:00 ; semaine -> jusqu'à 01:00
+        end_hour = 2 if ev_start.weekday() in (4, 5) else 1
+        next_day = ev_start.date() + timedelta(days=1)
+        ev_end = datetime.combine(next_day, time(end_hour, 0), tzinfo=tz)
+        if ev_end <= ev_start:
+            ev_end = ev_start + timedelta(hours=4)
+    else:
+        ev_end = ev_start + timedelta(hours=2)
+
+    return ev_start, ev_end, party_flag
+
+
+def add_impromptu_event_and_reschedule(
+    *,
+    title: str,
+    existing_events: Sequence[CalendarEvent],
+    existing_proposals: Sequence[ValidatedProposedEvent],
+    config: AppConfig,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    is_party: bool | None = None,
+    transvilles_service: TransvillesT1Service | None = None,
+    now: datetime | None = None,
+) -> tuple[CalendarEvent, list[ValidatedProposedEvent], list[str], list[UnscheduledTask]]:
+    """Ajoute une soirée / un imprévu en priorité absolue et décale automatiquement les tâches IA en conflit.
+
+    Gère également le tampon « lendemain de soirée » (matinée suivante bloquée jusqu'à 11h00) :
+    toute tâche IA planifiée sur la soirée OU sur la matinée de récupération est automatiquement
+    déplacée vers le prochain créneau libre compatible.
+    """
+    tz = config.get_zoneinfo()
+    current_now = (
+        now.astimezone(tz)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
+    )
+    ev_start, ev_end, party_flag = _infer_impromptu_event_window(
+        title,
+        now=current_now,
+        tz=tz,
+        start=start,
+        end=end,
+        is_party=is_party,
+    )
+
+    new_event = CalendarEvent(
+        title=title.strip() or "Soirée / Imprévu",
+        start=ev_start,
+        end=ev_end,
+        source=EventSource.GOOGLE_PERSONAL,
+        description=(
+            "Soirée / événement social prioritaire ajouté dans SmartPlanner "
+            "(matinée suivante préservée automatiquement)."
+            if party_flag
+            else "Imprévu prioritaire ajouté dans SmartPlanner."
+        ),
+        is_smartplanner_created=True,
+    )
+
+    days = max(14, config.scheduling.horizon_days)
+    window_start = min(round_up_15_minutes(current_now, tz), ev_start)
+    window_end = max(window_start + timedelta(days=days), ev_end + timedelta(days=7))
+
+    updated_events = list(existing_events) + [new_event]
+    dynamic_events = build_dynamic_rule_events(
+        events=updated_events,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+    )
+    effective_events = updated_events + dynamic_events
+    constraint_blocks = build_constraint_blocks(
+        events=effective_events,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+        transvilles_service=transvilles_service,
+    )
+    routine_events = build_routine_events(
+        events=effective_events,
+        constraint_blocks=constraint_blocks,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+    )
+    all_fixed_events = effective_events + routine_events
+
+    # Intervalles nouvellement bloqués : la soirée elle-même + tous les blocs de contraintes (ex. repos lendemain)
+    blocking_intervals: list[tuple[datetime, datetime]] = [(ev_start, ev_end)]
+    for blk in constraint_blocks:
+        blocking_intervals.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
+
+    kept: list[ValidatedProposedEvent] = []
+    conflicting: list[ValidatedProposedEvent] = []
+    for prop in existing_proposals:
+        p_s = prop.start.astimezone(tz)
+        p_e = prop.end.astimezone(tz)
+        has_conflict = any(not (p_e <= b_s or p_s >= b_e) for b_s, b_e in blocking_intervals)
+        if has_conflict:
+            conflicting.append(prop)
+        else:
+            kept.append(prop)
+
+    if not conflicting:
+        return new_event, list(existing_proposals), [], []
+
+    free_slots = compute_free_slots(
+        events=all_fixed_events,
+        constraint_blocks=constraint_blocks,
+        window_start=round_up_15_minutes(current_now, tz),
+        window_end=window_end,
+        tz=tz,
+        min_slot_minutes=config.scheduling.min_free_slot_minutes,
+        round_start=False,
+    )
+    remaining: list[tuple[str, datetime, datetime]] = [
+        (slot.slot_id, slot.start.astimezone(tz), slot.end.astimezone(tz))
+        for slot in free_slots
+    ]
+    original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
+    weekend_tracker = _WeekendBudgetTracker(config.work_intensity)
+
+    # Réserver les propositions non conflictuelles déjà en place
+    for prop in kept:
+        p_s = prop.start.astimezone(tz)
+        p_e = prop.end.astimezone(tz)
+        remaining = _carve_from_remaining(remaining, p_s, p_e)
+        weekend_tracker.record(p_s, p_e)
+
+    course_day_windows = _build_course_day_windows(all_fixed_events, tz)
+    raw_busy: list[tuple[datetime, datetime]] = []
+    for ev in all_fixed_events:
+        if ev.is_holiday or ev.is_all_day:
+            continue
+        raw_busy.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
+    for blk in constraint_blocks:
+        raw_busy.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
+    busy_intervals = sorted(raw_busy, key=lambda pair: (pair[0], pair[1]))
+
+    rescheduled_notices: list[str] = []
+    unscheduled: list[UnscheduledTask] = []
+    final_proposals = list(kept)
+
+    for prop in conflicting:
+        dur = prop.end - prop.start
+        min_after = max(round_up_15_minutes(current_now, tz), prop.start.astimezone(tz))
+        relocated = _find_nearest_relocation(
+            remaining,
+            min_after,
+            dur,
+            break_minutes=config.scheduling.default_break_between_tasks_minutes,
+            original_slot_starts=original_slot_starts,
+            max_relocation_hours=24 * 14,
+            task_text_override=prop.original_task or prop.title,
+            course_day_windows=course_day_windows,
+            busy_intervals=busy_intervals,
+            weekend_tracker=weekend_tracker,
+            min_start=round_up_15_minutes(current_now, tz),
+        )
+        if relocated is not None:
+            new_sid, new_s, new_e = relocated
+            remaining = _carve_from_remaining(remaining, new_s, new_e)
+            weekend_tracker.record(new_s, new_e)
+            day_label = format_french_day_label(new_s)
+            notice = (
+                f"« {prop.title} » décalé automatiquement au {day_label.lower()} "
+                f"({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')}) suite à « {new_event.title} »."
+            )
+            rescheduled_notices.append(notice)
+            final_proposals.append(
+                prop.model_copy(
+                    update={
+                        "start": new_s,
+                        "end": new_e,
+                        "slot_id": new_sid,
+                        "rationale": sanitize_natural_text(
+                            f"Décalé automatiquement au {day_label.lower()} pour laisser place à « {new_event.title} »."
+                        ),
+                        "warning": notice,
+                    }
+                )
+            )
+        else:
+            unscheduled.append(
+                UnscheduledTask(
+                    task=prop.original_task or prop.title,
+                    reason=(
+                        f"En conflit avec « {new_event.title} » et aucun autre créneau libre compatible "
+                        "n'a été trouvé sur les 14 prochains jours."
+                    ),
+                )
+            )
+
+    final_proposals.sort(key=lambda p: (p.start, p.end, p.title))
+    return new_event, final_proposals, rescheduled_notices, unscheduled
+
+
+def postpone_proposed_event(
+    *,
+    title: str,
+    original_task: str,
+    duration_minutes: int,
+    missed_start: datetime,
+    missed_end: datetime,
+    existing_events: Sequence[CalendarEvent],
+    other_proposals: Sequence[ValidatedProposedEvent],
+    config: AppConfig,
+    category: str = "personnel",
+    task_constraints: TaskInput | None = None,
+    transvilles_service: TransvillesT1Service | None = None,
+    now: datetime | None = None,
+) -> tuple[ValidatedProposedEvent | None, str]:
+    """Exclut un créneau manqué et replace automatiquement la tâche sur le prochain créneau libre compatible."""
+    tz = config.get_zoneinfo()
+    current_now = (
+        now.astimezone(tz)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
+    )
+    m_start = missed_start.astimezone(tz) if missed_start.tzinfo else missed_start.replace(tzinfo=tz)
+    m_end = missed_end.astimezone(tz) if missed_end.tzinfo else missed_end.replace(tzinfo=tz)
+
+    search_after = round_up_15_minutes(max(current_now, m_end), tz)
+    days = max(14, config.scheduling.horizon_days)
+    window_start = min(round_up_15_minutes(current_now, tz), m_start)
+    window_end = search_after + timedelta(days=days)
+
+    # Bloquer explicitement le créneau manqué pour qu'il ne soit jamais reproposé
+    missed_blocker = CalendarEvent(
+        id=f"postponed-missed-{m_start.strftime('%Y%m%d%H%M')}",
+        title="Créneau manqué (reporté)",
+        start=m_start,
+        end=m_end,
+        source=EventSource.CONSTRAINT,
+    )
+    dynamic_events = build_dynamic_rule_events(
+        events=existing_events,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+    )
+    effective_events = list(existing_events) + dynamic_events
+    constraint_blocks = build_constraint_blocks(
+        events=effective_events,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+        transvilles_service=transvilles_service,
+    )
+    routine_events = build_routine_events(
+        events=effective_events,
+        constraint_blocks=constraint_blocks,
+        window_start=window_start,
+        window_end=window_end,
+        config=config,
+    )
+    all_fixed = effective_events + routine_events
+
+    free_slots = compute_free_slots(
+        events=all_fixed,
+        constraint_blocks=list(constraint_blocks) + [missed_blocker],
+        window_start=search_after,
+        window_end=window_end,
+        tz=tz,
+        min_slot_minutes=min(config.scheduling.min_free_slot_minutes, max(10, duration_minutes)),
+        round_start=False,
+    )
+    remaining: list[tuple[str, datetime, datetime]] = [
+        (slot.slot_id, slot.start.astimezone(tz), slot.end.astimezone(tz))
+        for slot in free_slots
+    ]
+    original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
+    weekend_tracker = _WeekendBudgetTracker(config.work_intensity)
+
+    for prop in other_proposals:
+        p_s = prop.start.astimezone(tz)
+        p_e = prop.end.astimezone(tz)
+        remaining = _carve_from_remaining(remaining, p_s, p_e)
+        weekend_tracker.record(p_s, p_e)
+
+    course_day_windows = _build_course_day_windows(all_fixed, tz)
+    raw_busy: list[tuple[datetime, datetime]] = []
+    for ev in all_fixed:
+        if ev.is_holiday or ev.is_all_day:
+            continue
+        raw_busy.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
+    for blk in constraint_blocks:
+        raw_busy.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
+    busy_intervals = sorted(raw_busy, key=lambda pair: (pair[0], pair[1]))
+
+    safe_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, int(duration_minutes)))
+    relocated = _find_nearest_relocation(
+        remaining,
+        search_after,
+        timedelta(minutes=safe_dur),
+        break_minutes=config.scheduling.default_break_between_tasks_minutes,
+        original_slot_starts=original_slot_starts,
+        max_relocation_hours=24 * 14,
+        task=task_constraints,
+        task_text_override=original_task or title,
+        course_day_windows=course_day_windows,
+        busy_intervals=busy_intervals,
+        weekend_tracker=weekend_tracker,
+        min_start=search_after,
+    )
+    if relocated is None:
+        return None, f"Aucun prochain créneau libre de {safe_dur} min trouvé sur les {days} prochains jours pour « {title} »."
+
+    sid, new_s, new_e = relocated
+    missed_label = format_french_day_label(m_start).lower()
+    new_label = format_french_day_label(new_s).lower()
+    rescheduled = ValidatedProposedEvent(
+        title=title.strip(),
+        description=f"Reporté automatiquement après le créneau manqué du {missed_label} ({m_start.strftime('%H:%M')}–{m_end.strftime('%H:%M')}).",
+        start=new_s,
+        end=new_e,
+        slot_id=sid,
+        original_task=original_task or title,
+        rationale=sanitize_natural_text(
+            f"Reporté en priorité sur le prochain créneau libre compatible : {new_label} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')})."
+        ),
+        category=category or _infer_task_category(title),
+        selected=True,
+        warning=None,
+    )
+    return (
+        rescheduled,
+        f"« {title} » reporté au {new_label} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')}).",
+    )
 
 
 def generate_schedule_proposal(
@@ -1866,7 +2466,7 @@ def generate_schedule_proposal(
     now: datetime | None = None,
     horizon_days: int | None = None,
 ) -> SchedulingResult:
-    """Pipeline complet : contraintes -> routines -> `FreeSlot` -> Gemini (ou repli local) -> guardrails."""
+    """Pipeline complet : soirées prioritaires -> contraintes -> routines -> `FreeSlot` -> Gemini (ou repli local) -> guardrails."""
     tz = config.get_zoneinfo()
     current_now = (
         now.astimezone(tz)
@@ -1884,13 +2484,51 @@ def generate_schedule_proposal(
         if (t.raw_text.strip() if isinstance(t, TaskInput) else str(t).strip())
     ]
 
+    # Séparer les soirées / événements sociaux prioritaires pour les bloquer en 1er (jusqu'à 01h/02h + matinée suivante)
+    party_tasks = [t for t in normalized_tasks if is_party_or_social_task(t.raw_text)]
+    regular_tasks = [t for t in normalized_tasks if not is_party_or_social_task(t.raw_text)]
+
+    priority_party_events: list[CalendarEvent] = []
+    priority_party_proposals: list[ValidatedProposedEvent] = []
+    for pt in party_tasks:
+        p_start, p_end, _flag = _infer_impromptu_event_window(
+            pt.raw_text,
+            now=current_now,
+            tz=tz,
+            is_party=True,
+        )
+        priority_party_events.append(
+            CalendarEvent(
+                title=pt.raw_text.strip(),
+                start=p_start,
+                end=p_end,
+                source=EventSource.GOOGLE_PERSONAL,
+                is_smartplanner_created=True,
+            )
+        )
+        day_lbl = format_french_day_label(p_start).lower()
+        priority_party_proposals.append(
+            ValidatedProposedEvent(
+                title=pt.raw_text.strip(),
+                description="Soirée / sortie bloquée en priorité absolue (matinée suivante préservée automatiquement).",
+                start=p_start,
+                end=p_end,
+                slot_id="PRIORITY",
+                original_task=pt.raw_text,
+                rationale=f"Soirée placée en priorité {day_lbl} ({p_start.strftime('%H:%M')}–{p_end.strftime('%H:%M')}) ; matinée suivante protégée.",
+                category="personnel",
+                selected=True,
+                warning=None,
+            )
+        )
+
     dynamic_events = build_dynamic_rule_events(
         events=events,
         window_start=window_start,
         window_end=window_end,
         config=config,
     )
-    effective_events = list(events) + dynamic_events
+    effective_events = list(events) + dynamic_events + priority_party_events
 
     constraint_blocks = build_constraint_blocks(
         events=effective_events,
@@ -1924,39 +2562,56 @@ def generate_schedule_proposal(
         round_start=False,  # déjà arrondi
     )
 
-    try:
-        raw_proposal = gemini_service.propose_schedule(
-            now=current_now,
-            tasks=normalized_tasks,
-            free_slots=free_slots,
-            existing_events=events_with_routines,
-            break_minutes=config.scheduling.default_break_between_tasks_minutes,
-            extra_context_notes=party_notes,
+    if not regular_tasks and priority_party_proposals:
+        validated = sorted(priority_party_proposals, key=lambda e: (e.start, e.end, e.title))
+        unscheduled: list[UnscheduledTask] = []
+        guardrail_notes: list[str] = []
+        assistant_summary = (
+            f"{len(validated)} soirée(s) bloquée(s) en priorité avec protection automatique du lendemain matin."
         )
-        validated, unscheduled, guardrail_notes = validate_and_repair_proposal(
-            proposal=raw_proposal,
-            free_slots=free_slots,
-            tz=tz,
-            break_minutes=config.scheduling.default_break_between_tasks_minutes,
-            tasks=normalized_tasks,
-            existing_events=events_with_routines,
-            constraint_blocks=constraint_blocks,
-        )
-        assistant_summary = raw_proposal.assistant_summary
-    except GeminiServiceError as exc:
-        logger.warning(
-            "Gemini indisponible pendant la planification (%s) — bascule automatique sur le moteur local déterministe.",
-            exc,
-        )
-        validated, unscheduled, guardrail_notes, assistant_summary = _fallback_deterministic_schedule(
-            tasks=normalized_tasks,
-            free_slots=free_slots,
-            tz=tz,
-            break_minutes=config.scheduling.default_break_between_tasks_minutes,
-            existing_events=events_with_routines,
-            constraint_blocks=constraint_blocks,
-            error_reason=str(exc),
-        )
+    else:
+        try:
+            raw_proposal = gemini_service.propose_schedule(
+                now=current_now,
+                tasks=regular_tasks,
+                free_slots=free_slots,
+                existing_events=events_with_routines,
+                break_minutes=config.scheduling.default_break_between_tasks_minutes,
+                extra_context_notes=party_notes,
+                work_intensity=config.work_intensity,
+            )
+            validated, unscheduled, guardrail_notes = validate_and_repair_proposal(
+                proposal=raw_proposal,
+                free_slots=free_slots,
+                tz=tz,
+                break_minutes=config.scheduling.default_break_between_tasks_minutes,
+                tasks=regular_tasks,
+                existing_events=events_with_routines,
+                constraint_blocks=constraint_blocks,
+                work_intensity=config.work_intensity,
+            )
+            assistant_summary = sanitize_natural_text(raw_proposal.assistant_summary)
+        except GeminiServiceError as exc:
+            logger.warning(
+                "Gemini indisponible pendant la planification (%s) — bascule automatique sur le moteur local déterministe.",
+                exc,
+            )
+            validated, unscheduled, guardrail_notes, assistant_summary = _fallback_deterministic_schedule(
+                tasks=regular_tasks,
+                free_slots=free_slots,
+                tz=tz,
+                break_minutes=config.scheduling.default_break_between_tasks_minutes,
+                existing_events=events_with_routines,
+                constraint_blocks=constraint_blocks,
+                error_reason=str(exc),
+                work_intensity=config.work_intensity,
+            )
+
+        if priority_party_proposals:
+            validated = sorted(
+                list(priority_party_proposals) + list(validated),
+                key=lambda e: (e.start, e.end, e.title),
+            )
 
     return SchedulingResult(
         window_start=window_start,

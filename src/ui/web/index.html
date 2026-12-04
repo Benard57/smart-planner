@@ -211,6 +211,21 @@
             </label>
           </div>
 
+          <div class="intensity-bar" id="work-intensity-bar">
+            <span class="task-opt-label">Rythme (14 j)</span>
+            <div class="intensity-pills" id="work-intensity-pills" role="group" aria-label="Rythme hebdomadaire">
+              <button class="intensity-pill" type="button" data-intensity="relax" title="Dimanche libre · Samedi matin 1h30 max · Débordement semaine 2">
+                Relax · Week-end préservé
+              </button>
+              <button class="intensity-pill active" type="button" data-intensity="balanced" title="3h max le week-end · Un après-midi libre · Débordement semaine 2">
+                Équilibré
+              </button>
+              <button class="intensity-pill" type="button" data-intensity="productive" title="Davantage de créneaux de révision autorisés le week-end">
+                Semaine productive
+              </button>
+            </div>
+          </div>
+
           <div class="composer-footer">
             <div class="examples-bar">
               <span class="examples-label">Exemples :</span>
@@ -287,6 +302,15 @@
           <button class="btn btn-dynamic-soft btn-sm hidden" id="btn-planning-sync-dynamic" type="button">
             Synchroniser récurrents Google
           </button>
+          <div class="impromptu-inline-bar">
+            <input
+              type="text"
+              id="impromptu-title-input"
+              class="input input-compact impromptu-input"
+              placeholder="Imprévu / Soirée (ex. Soirée samedi)"
+            />
+            <button class="btn btn-secondary btn-sm" id="btn-add-impromptu" type="button">+ Soirée / Imprévu</button>
+          </div>
         </div>
 
         <div class="offline-banner hidden" id="planning-offline-banner">

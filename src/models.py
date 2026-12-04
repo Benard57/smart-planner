@@ -642,7 +642,7 @@ class ConstraintsConfig(BaseModel):
 class SchedulingConfig(BaseModel):
     """Paramètres généraux du moteur de planification."""
 
-    horizon_days: Annotated[int, Field(ge=1, le=14)] = 7
+    horizon_days: Annotated[int, Field(ge=1, le=28)] = 14
     min_free_slot_minutes: Annotated[int, Field(ge=15, le=180)] = 15
     default_break_between_tasks_minutes: Annotated[int, Field(ge=0, le=60)] = 15
 
@@ -1014,6 +1014,7 @@ class AppConfig(BaseModel):
     constraints: ConstraintsConfig = Field(default_factory=ConstraintsConfig)
     transport: TransportConfig = Field(default_factory=TransportConfig)
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
+    work_intensity: Literal["relax", "balanced", "productive"] = "balanced"
     dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
     ui_theme: str = DEFAULT_UI_THEME
@@ -1024,6 +1025,24 @@ class AppConfig(BaseModel):
     meal_plan: list[MealPlanEntry] = Field(default_factory=list)
     user_identity: UserIdentity = Field(default_factory=UserIdentity)
     appointment_requests: list[AppointmentRequest] = Field(default_factory=list)
+
+    @field_validator("work_intensity", mode="before")
+    @classmethod
+    def _validate_work_intensity(cls, value: object) -> str:
+        raw = str(value or "").strip().lower()
+        mapping = {
+            "relax": "relax",
+            "cool": "relax",
+            "detente": "relax",
+            "détente": "relax",
+            "balanced": "balanced",
+            "equilibre": "balanced",
+            "équilibré": "balanced",
+            "productive": "productive",
+            "productif": "productive",
+            "intense": "productive",
+        }
+        return mapping.get(raw, "balanced")
 
     @field_validator("ui_theme", "theme_preset", mode="before")
     @classmethod

@@ -1,0 +1,387 @@
+"""Tests unitaires : règles de vie réelles, horizon 14j, équilibre week-end, soirées, report 1-clic et retry 503."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from src.config_manager import ConfigManager
+from src.core.scheduler import (
+    add_impromptu_event_and_reschedule,
+    generate_schedule_proposal,
+    is_errand_or_shop_task,
+    postpone_proposed_event,
+)
+from src.models import (
+    AppConfig,
+    CalendarEvent,
+    ConstraintsConfig,
+    EventSource,
+    FreeSlot,
+    TaskItem,
+    TransportConfig,
+    ValidatedProposedEvent,
+)
+from src.services import gemini_service as gemini_module
+from src.services.gemini_service import (
+    GeminiResponseError,
+    GeminiSchedulerService,
+    sanitize_natural_text,
+)
+from src.services.google_calendar import GoogleCalendarService
+from src.services.ics_service import ICSService
+from src.ui.bridge import SmartPlannerBridge
+
+PARIS = ZoneInfo("Europe/Paris")
+
+
+def _dt(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=PARIS)
+
+
+def test_sunday_closed_shops_rule_blocks_sunday_and_enforces_opening_hours() -> None:
+    """Les tâches d'achats/cadeaux/poste/banque sont interdites le dimanche et placées lun–sam 09h30–19h00."""
+    assert is_errand_or_shop_task("Acheter des cadeaux d'anniversaire") is True
+    assert is_errand_or_shop_task("Passer à la poste déposer un colis") is True
+    assert is_errand_or_shop_task("Faire les courses au supermarché") is True
+    assert is_errand_or_shop_task("Réviser les probabilités") is False
+
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+        work_intensity="productive",
+    )
+
+    # Dimanche 6 déc 2026 à 09h00 : même si Gemini propose dimanche 14h00–15h00, le guardrail déplace au lundi >= 09h30
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(
+            {
+                "proposed_events": [
+                    {
+                        "title": "Acheter cadeaux de Noël",
+                        "description": "En centre-ville.",
+                        "start_iso": "2026-12-06T14:00:00+01:00",
+                        "end_iso": "2026-12-06T15:00:00+01:00",
+                        "slot_id": "S2",
+                        "original_task": "Acheter cadeaux de Noël",
+                        "rationale": "Placé dimanche après-midi (créneau S2).",
+                        "category": "courses",
+                    }
+                ],
+                "unscheduled_tasks": [],
+                "assistant_summary": "Courses planifiées sur S2.",
+            },
+            ensure_ascii=False,
+        )
+    )
+    gemini = GeminiSchedulerService(api_key="AIza-test", client=fake_client)
+    res_ai = generate_schedule_proposal(
+        tasks=[TaskItem(title="Acheter cadeaux de Noël", duration_minutes=60)],
+        events=[],
+        config=cfg,
+        gemini_service=gemini,
+        now=_dt(2026, 12, 6, 9, 0),  # Dimanche 6 déc
+        horizon_days=4,
+    )
+    assert len(res_ai.proposed_events) == 1
+    ev_ai = res_ai.proposed_events[0]
+    assert ev_ai.start.weekday() != 6  # jamais le dimanche !
+    assert ev_ai.start.time() >= time(9, 30)
+    assert ev_ai.end.time() <= time(19, 0)
+
+    # Même règle en mode local déterministe (dimanche exclu -> lundi 09:30+)
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
+    res_local = generate_schedule_proposal(
+        tasks=[TaskItem(title="Passer à la banque", duration_minutes=30)],
+        events=[],
+        config=cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 6, 9, 0),  # Dimanche 6 déc
+        horizon_days=4,
+    )
+    assert len(res_local.proposed_events) == 1
+    ev_loc = res_local.proposed_events[0]
+    assert ev_loc.start.weekday() != 6
+    assert ev_loc.start.time() >= time(9, 30)
+    assert ev_loc.end.time() <= time(19, 0)
+
+
+def test_no_internal_slot_codes_in_rationales_or_summary() -> None:
+    """Aucun identifiant interne `S1`, `S2`, `S8`... ne doit fuiter dans `rationale`, `description` ou `summary`."""
+    cleaned = sanitize_natural_text("Placé samedi après-midi dans le créneau S8 (S12) pour avancer sereinement.")
+    assert not re.search(r"\bS\d+\b", cleaned)
+    assert "samedi après-midi" in cleaned
+
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(
+            {
+                "proposed_events": [
+                    {
+                        "title": "Réviser l'optique",
+                        "description": "Chapitre 4 dans le créneau S1.",
+                        "start_iso": "2026-12-05T10:00:00+01:00",
+                        "end_iso": "2026-12-05T11:00:00+01:00",
+                        "slot_id": "S1",
+                        "original_task": "Réviser l'optique",
+                        "rationale": "Placé samedi matin (créneau S1) car c'est calme.",
+                        "category": "etudes",
+                    }
+                ],
+                "unscheduled_tasks": [],
+                "assistant_summary": "Ta révision est calée sur le créneau S1 samedi matin.",
+            },
+            ensure_ascii=False,
+        )
+    )
+    service = GeminiSchedulerService(api_key="AIza-test", client=fake_client)
+    slot = FreeSlot(
+        slot_id="S1",
+        start=_dt(2026, 12, 5, 9, 0),
+        end=_dt(2026, 12, 5, 12, 0),
+        day_label="Samedi 05/12",
+    )
+    proposal = service.propose_schedule(
+        now=_dt(2026, 12, 5, 8, 0),
+        tasks=["Réviser l'optique"],
+        free_slots=[slot],
+    )
+    assert not re.search(r"\bS\d+\b", proposal.assistant_summary)
+    assert not re.search(r"\bS\d+\b", proposal.proposed_events[0].rationale)
+    assert not re.search(r"\bS\d+\b", proposal.proposed_events[0].description)
+    # Le slot_id technique reste bien préservé pour le guardrail interne
+    assert proposal.proposed_events[0].slot_id == "S1"
+
+
+def test_balanced_and_relax_modes_preserve_weekend_and_spill_to_week_2() -> None:
+    """Horizon par défaut 14 jours : le mode `balanced` plafonne le week-end à 3h et déborde sur la semaine 2 ;
+    le mode `relax` laisse le dimanche entièrement libre et limite le samedi à 1h30 le matin."""
+    base_cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+    )
+    assert base_cfg.scheduling.horizon_days == 14
+    assert base_cfg.work_intensity == "balanced"
+
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
+
+    # 6 tâches d'1h démarrant le samedi 5 déc 2026 à 09h00
+    tasks = [TaskItem(title=f"Réviser chapitre {i}", duration_minutes=60) for i in range(1, 7)]
+
+    # 1. Mode Équilibré (balanced) : max 180 min sur le week-end + débordement lundi 7 déc+
+    res_bal = generate_schedule_proposal(
+        tasks=tasks,
+        events=[],
+        config=base_cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 5, 9, 0),  # Samedi 5 déc
+    )
+    assert len(res_bal.proposed_events) == 6
+    weekend_bal_min = sum(
+        ev.duration_minutes for ev in res_bal.proposed_events if ev.start.date().isoformat() in ("2026-12-05", "2026-12-06")
+    )
+    week2_bal = [ev for ev in res_bal.proposed_events if ev.start.date().isoformat() >= "2026-12-07"]
+    assert weekend_bal_min <= 180
+    assert len(week2_bal) >= 3  # le surplus a bien débordé sur la semaine suivante !
+
+    # 2. Mode Relax : dimanche 0 tâche, samedi matin max 90 min (fin <= 13:00), le reste en semaine 2
+    relax_cfg = base_cfg.model_copy(update={"work_intensity": "relax"})
+    res_rel = generate_schedule_proposal(
+        tasks=tasks,
+        events=[],
+        config=relax_cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 5, 9, 0),
+    )
+    assert len(res_rel.proposed_events) == 6
+    sunday_tasks = [ev for ev in res_rel.proposed_events if ev.start.weekday() == 6]
+    saturday_tasks = [ev for ev in res_rel.proposed_events if ev.start.weekday() == 5]
+    assert sunday_tasks == []
+    assert sum(ev.duration_minutes for ev in saturday_tasks) <= 90
+    assert all(ev.end.time() <= time(13, 0) for ev in saturday_tasks)
+
+
+def test_party_event_blocks_evening_and_auto_reschedules_conflicting_proposals() -> None:
+    """L'ajout d'une soirée samedi décale automatiquement les tâches IA en conflit (samedi soir ET dimanche matin)."""
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+        work_intensity="productive",
+    )
+
+    existing_proposals = [
+        ValidatedProposedEvent(
+            title="Réviser algèbre",
+            start=_dt(2026, 12, 5, 20, 30),  # Samedi soir -> en conflit direct avec la soirée
+            end=_dt(2026, 12, 5, 21, 30),
+            slot_id="S1",
+            original_task="Réviser algèbre",
+            rationale="Samedi soir.",
+        ),
+        ValidatedProposedEvent(
+            title="Exercices physique",
+            start=_dt(2026, 12, 6, 9, 0),  # Dimanche matin -> en conflit avec le repos lendemain de soirée (jusqu'à 11h)
+            end=_dt(2026, 12, 6, 10, 0),
+            slot_id="S2",
+            original_task="Exercices physique",
+            rationale="Dimanche matin.",
+        ),
+        ValidatedProposedEvent(
+            title="Lecture calme",
+            start=_dt(2026, 12, 5, 14, 0),  # Samedi après-midi -> aucun conflit, doit rester intacte
+            end=_dt(2026, 12, 5, 15, 0),
+            slot_id="S0",
+            original_task="Lecture calme",
+            rationale="Samedi après-midi.",
+        ),
+    ]
+
+    party_ev, updated_props, notices, unscheduled = add_impromptu_event_and_reschedule(
+        title="Soirée anniversaire samedi",
+        existing_events=[],
+        existing_proposals=existing_proposals,
+        config=cfg,
+        now=_dt(2026, 12, 5, 10, 0),
+    )
+
+    assert unscheduled == []
+    assert party_ev.start == _dt(2026, 12, 5, 20, 0)
+    assert party_ev.end == _dt(2026, 12, 6, 2, 0)  # Samedi soir bloqué jusqu'à 02:00 !
+    assert len(notices) == 2
+    assert len(updated_props) == 3
+
+    by_title = {p.title: p for p in updated_props}
+    # La tâche sans conflit n'a pas bougé
+    assert by_title["Lecture calme"].start == _dt(2026, 12, 5, 14, 0)
+    # Aucune tâche ne chevauche la soirée (sam 20h -> dim 02h) ni le repos lendemain matin (dim 02h -> 11h)
+    protected_start = _dt(2026, 12, 5, 20, 0)
+    protected_end = _dt(2026, 12, 6, 11, 0)
+    for prop in updated_props:
+        assert prop.end <= protected_start or prop.start >= protected_end
+    # La tâche initialement prévue dimanche matin (09h) a bien été décalée après 11h00
+    assert by_title["Exercices physique"].start >= protected_end
+    assert not any(re.search(r"\bS\d+\b", p.rationale) for p in updated_props)
+
+
+def test_postpone_task_excludes_missed_slot_and_reschedules_in_one_click(tmp_path: Path) -> None:
+    """L'action `postpone_task()` (bouton « Reporter ») exclut le créneau manqué et replace la tâche ensuite."""
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+    )
+
+    # 1. Test unitaire direct de postpone_proposed_event (ex. Séance lumière pulsée manquée samedi 10h00–10h45)
+    rescheduled, msg = postpone_proposed_event(
+        title="Séance lumière pulsée",
+        original_task="Séance lumière pulsée",
+        duration_minutes=45,
+        missed_start=_dt(2026, 12, 5, 10, 0),
+        missed_end=_dt(2026, 12, 5, 10, 45),
+        existing_events=[],
+        other_proposals=[],
+        config=cfg,
+        now=_dt(2026, 12, 5, 10, 15),
+    )
+    assert rescheduled is not None
+    assert rescheduled.start >= _dt(2026, 12, 5, 10, 45)
+    assert rescheduled.duration_minutes == 45
+    assert "lumière pulsée" in msg.lower()
+    assert not re.search(r"\bS\d+\b", rescheduled.rationale)
+
+    # 2. Test via SmartPlannerBridge.postpone_task() + set_work_intensity()
+    data_dir = tmp_path / "appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+    fake_google.list_calendars.return_value = []
+    fake_google.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+    )
+    bridge._has_synced_once = True  # noqa: SLF001
+
+    wi_resp = bridge.set_work_intensity("relax")
+    assert wi_resp["ok"] is True
+    assert wi_resp["data"]["work_intensity"] == "relax"
+    assert cfg_manager.load(force_reload=True).work_intensity == "relax"
+
+    missed_prop = ValidatedProposedEvent(
+        id="prop-lumiere",
+        title="Séance lumière pulsée",
+        start=_dt(2026, 12, 5, 10, 0),
+        end=_dt(2026, 12, 5, 10, 45),
+        slot_id="S1",
+        original_task="Séance lumière pulsée",
+        rationale="Samedi matin.",
+    )
+    bridge._proposals = [missed_prop]  # noqa: SLF001
+
+    resp = bridge.postpone_task("prop-lumiere", "proposal")
+    assert resp["ok"] is True
+    postponed = resp["data"]["postponed_event"]
+    assert postponed["title"] == "Séance lumière pulsée"
+    assert postponed["duration_minutes"] == 45
+    assert datetime.fromisoformat(postponed["start_iso"]) >= _dt(2026, 12, 5, 10, 45)
+
+
+def test_gemini_503_unavailable_retries_once_before_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Une erreur 503 UNAVAILABLE déclenche 1 retry automatique sur le même modèle avant de basculer."""
+    monkeypatch.setattr(gemini_module, "RETRY_503_DELAY_SECONDS", 0.0)
+
+    fake_payload = {
+        "proposed_events": [
+            {
+                "title": "Ficher le cours",
+                "description": "Synthèse rapide.",
+                "start_iso": "2026-12-05T10:00:00+01:00",
+                "end_iso": "2026-12-05T11:00:00+01:00",
+                "slot_id": "S1",
+                "original_task": "Ficher le cours",
+                "rationale": "Samedi matin au calme.",
+                "category": "etudes",
+            }
+        ],
+        "unscheduled_tasks": [],
+        "assistant_summary": "Fiches placées samedi matin.",
+    }
+
+    calls: list[str] = []
+
+    class Flaky503Models:
+        def generate_content(self, *, model: str, contents: str, config: dict):
+            calls.append(model)
+            if len(calls) == 1:
+                raise RuntimeError("503 UNAVAILABLE: The model is overloaded. Please try again later.")
+            return SimpleNamespace(text=json.dumps(fake_payload, ensure_ascii=False))
+
+    service = GeminiSchedulerService(
+        api_key="AIza-test",
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(models=Flaky503Models()),
+    )
+    slot = FreeSlot(
+        slot_id="S1",
+        start=_dt(2026, 12, 5, 9, 0),
+        end=_dt(2026, 12, 5, 12, 0),
+        day_label="Samedi 05/12",
+    )
+    proposal = service.propose_schedule(
+        now=_dt(2026, 12, 5, 8, 0),
+        tasks=["Ficher le cours"],
+        free_slots=[slot],
+    )
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+    assert len(proposal.proposed_events) == 1
