@@ -91,9 +91,12 @@ RÈGLES IMPÉRATIVES :
 8. Si une tâche est impossible à placer dans les créneaux disponibles (ou avant sa date limite), ne force pas un créneau invalide : ajoute-la dans `unscheduled_tasks` avec une explication claire en français.
 9. Rédige les champs `title`, `description`, `rationale` et `assistant_summary` en français naturel, concis, chaleureux et humain.
    INTERDICTION ABSOLUE : ne cite JAMAIS les identifiants techniques internes de créneaux (`S1`, `S2`, `S8`, `slot_id`...) dans `rationale`, `description`, `title` ou `assistant_summary` ! Utilise uniquement le langage naturel (« samedi après-midi », « dimanche matin », « lundi en fin de journée »). Réserve `S1`, `S2`... exclusivement au champ JSON `slot_id`.
-10. RÈGLE COMMERCES FERMÉS LE DIMANCHE : en France, toute tâche impliquant des achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est STRICTEMENT INTERDITE le dimanche. Place ces tâches uniquement du lundi au samedi entre 09:30 et 19:00.
-11. ÉQUILIBRE TRAVAIL / PLAISIR & HORIZON 14 JOURS : respecte le rythme hebdomadaire demandé (`relax`, `balanced` ou `productive`). Ne sature pas le week-end : fais déborder naturellement les tâches non urgentes sur la semaine suivante (J+7 à J+14).
-12. PRIORITÉ ÉCHÉANCES SCOLAIRES (« AVANT LUNDI ») : toute tâche scolaire contenant `rattraper`, `cours`, `réviser`, `tp`, `td`, `présentation`, `devoir` ou `partiel` a une priorité haute et une échéance implicite avant le prochain lundi 08:00. Place ces tâches scolaires en priorité pendant le week-end en cours (avant lundi matin), en repoussant si nécessaire les tâches sans échéance (CV, ménage, cadeaux, rangement...) à partir de lundi ou mardi.
+10. RÈGLE COMMERCES FERMÉS LE DIMANCHE : en France, toute tâche impliquant des achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est STRICTEMENT INTERDITE le dimanche. Place ces tâches en priorité le samedi après-midi (13:30–19:00) ou en semaine (16:00–19:00), toujours entre 09:30 et 19:00.
+11. ÉQUILIBRE TRAVAIL / PLAISIR & RYTHME WEEK-END (14 JOURS) :
+    - Soins personnels & détente (épilation, lumière pulsée, sourcils, soin, masque, relax) = temps personnel bien-être hors plafond de travail : place-les en priorité le week-end en fin d'après-midi ou soirée (18:30–22:00, samedi soir ou dimanche soir).
+    - Études, rattrapages de cours, présentations, TP, TD, révisions & CV : privilégie le dimanche au calme (10:00–12:30 et 14:00–18:30) avant lundi matin avec des pauses entre les blocs, au lieu de tout repousser à mardi/mercredi.
+    - Respecte le rythme hebdomadaire (`relax`, `balanced` jusqu'à 4h30 de travail/courses sur le week-end en gardant une demi-journée libre, ou `productive`) et fais déborder le surplus sur la semaine suivante (J+7 à J+14).
+12. PRIORITÉ ÉCHÉANCES SCOLAIRES (« AVANT LUNDI ») : toute tâche scolaire contenant `rattraper`, `cours`, `réviser`, `tp`, `td`, `présentation`, `devoir` ou `partiel` a une priorité haute et une échéance implicite avant le prochain lundi 08:00. Place ces tâches scolaires en priorité pendant le week-end en cours (notamment le dimanche au calme), en repoussant si nécessaire les tâches sans échéance à partir de lundi ou mardi.
 """
 
 
@@ -474,19 +477,20 @@ class GeminiSchedulerService:
         intensity = (work_intensity or "balanced").strip().lower()
         intensity_guidelines = {
             "relax": (
-                "Mode RELAX (Week-end préservé) : laisse le dimanche ENTIÈREMENT libre de travail et de corvées lourdes ; "
-                "limite le samedi à 1h30 maximum le matin uniquement ; reporte naturellement le surplus sur la semaine suivante (J+7 à J+14)."
+                "Mode RELAX (Week-end préservé) : dimanche sans travail lourd (les soins personnels/détente le dimanche soir restent autorisés) ; "
+                "courses/achats autorisés samedi après-midi (13:30–19:00) et tâches légères samedi matin (1h30 max) ; reporte le surplus sur la semaine suivante."
             ),
             "balanced": (
-                "Mode ÉQUILIBRÉ (défaut) : limite le week-end à ~3h de tâches maximum au total, préserve au moins un après-midi "
-                "(samedi après-midi ou dimanche après-midi) entièrement libre pour le plaisir/repos, et déborde le reste sur la semaine suivante (J+7 à J+14)."
+                "Mode ÉQUILIBRÉ (défaut) : jusqu'à 4h30 de travail/courses sur l'ensemble du week-end "
+                "(ex. courses/cadeaux samedi après-midi 13:30–19:00 + 1 à 2 blocs d'études/présentation dimanche 10:00–12:30 ou 14:00–18:30), "
+                "soins personnels/détente en soirée (18:30–22:00) hors plafond, en préservant au moins une demi-journée libre."
             ),
             "productive": (
                 "Mode SEMAINE PRODUCTIVE : autorise davantage de créneaux de révision et de travail le week-end tout en gardant des pauses."
             ),
         }.get(
             intensity,
-            "Mode ÉQUILIBRÉ : limite le week-end à ~3h de tâches maximum et déborde sur la semaine suivante.",
+            "Mode ÉQUILIBRÉ : jusqu'à 4h30 de travail/courses sur le week-end, soins personnels en soirée hors plafond et débordement semaine suivante.",
         )
 
         lines: list[str] = [

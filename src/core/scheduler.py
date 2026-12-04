@@ -1310,6 +1310,29 @@ _COURSEWORK_PRIORITY_RE = re.compile(
     r"\b(?:rattraper|rattrapage|cours|revis\w*|tp|td|presentation|devoir\w*|partiel\w*)\b"
 )
 
+_SELF_CARE_KEYWORDS = (
+    "epilation",
+    "epiler",
+    "lumiere pulsee",
+    "sourcil",
+    "sourcils",
+    "soin",
+    "soins",
+    "masque",
+    "relax",
+    "manucure",
+    "pedicure",
+    "skincare",
+    "gommage",
+    "detente",
+    "massage",
+    "bain",
+)
+_SELF_CARE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(k) for k in _SELF_CARE_KEYWORDS) + r")\b"
+)
+_CV_RE = re.compile(r"\bcv\b")
+
 SHOP_OPEN_TIME = time(9, 30)
 SHOP_CLOSE_TIME = time(19, 0)
 
@@ -1332,6 +1355,18 @@ def is_coursework_priority_task(raw_text: str) -> bool:
     return bool(_COURSEWORK_PRIORITY_RE.search(norm))
 
 
+def is_self_care_task(raw_text: str) -> bool:
+    """Détecte un soin personnel ou moment détente (hors plafond de travail, privilégié le week-end en soirée)."""
+    norm = _normalize_text(raw_text or "")
+    return bool(_SELF_CARE_RE.search(norm))
+
+
+def is_study_or_cv_task(raw_text: str) -> bool:
+    """Détecte une tâche d'études, rattrapage de cours, présentation, TP, TD, révision ou CV."""
+    norm = _normalize_text(raw_text or "")
+    return bool(_COURSEWORK_PRIORITY_RE.search(norm) or _CV_RE.search(norm))
+
+
 def _next_monday_8am(ref: datetime, tz: ZoneInfo) -> datetime:
     """Retourne le prochain lundi à 08h00 strictement après `ref`."""
     local = ref.astimezone(tz) if ref.tzinfo else ref.replace(tzinfo=tz)
@@ -1344,13 +1379,23 @@ def _next_monday_8am(ref: datetime, tz: ZoneInfo) -> datetime:
 
 
 class _WeekendBudgetTracker:
-    """Applique les limites de charge du week-end selon `work_intensity` (`relax`, `balanced`, `productive`)."""
+    """Applique les limites de charge du week-end selon `work_intensity` (`relax`, `balanced`, `productive`).
+
+    - Les soins personnels / détente (`is_self_care_task`) et soirées (`is_party_or_social_task`)
+      ne consomment PAS le plafond de travail/courses.
+    - `balanced` : jusqu'à 4h30 (`270 min`) de travail/courses sur le week-end, en préservant au moins
+      une demi-journée libre (samedi matin ou dimanche matin).
+    - `relax` : dimanche sans travail lourd (soins le dimanche soir autorisés), courses autorisées samedi
+      après-midi (`13:30–19:00`) et tâches légères samedi matin (`<= 90 min`).
+    - `productive` : jusqu'à 8h (`480 min`) sur le week-end.
+    """
 
     def __init__(self, work_intensity: str = "balanced") -> None:
         raw = (work_intensity or "balanced").strip().lower()
         self.work_intensity = raw if raw in ("relax", "balanced", "productive") else "balanced"
         self._weekend_minutes: dict[tuple[int, int], int] = {}
-        self._afternoon_days: dict[tuple[int, int], set[int]] = {}
+        self._sat_morning_work_minutes: dict[tuple[int, int], int] = {}
+        self._morning_days: dict[tuple[int, int], set[int]] = {}
 
     @staticmethod
     def _week_key(day: date) -> tuple[int, int]:
@@ -1358,51 +1403,114 @@ class _WeekendBudgetTracker:
         return (iso[0], iso[1])
 
     @staticmethod
-    def _is_afternoon(start: datetime, end: datetime) -> bool:
-        return start.time() >= time(13, 30) or end.time() > time(14, 0)
+    def _is_morning(start: datetime, end: datetime) -> bool:
+        return start.time() < time(12, 30)
 
-    def check(self, start: datetime, end: datetime) -> tuple[bool, str | None]:
+    def check(self, start: datetime, end: datetime, task_text: str = "") -> tuple[bool, str | None]:
         weekday = start.weekday()
         if weekday not in (5, 6):
+            return True, None
+        if task_text and (is_self_care_task(task_text) or is_party_or_social_task(task_text)):
             return True, None
 
         dur_min = max(0, int((end - start).total_seconds() // 60))
         wk = self._week_key(start.date())
         used_min = self._weekend_minutes.get(wk, 0)
-        afternoons = self._afternoon_days.get(wk, set())
+        mornings = self._morning_days.get(wk, set())
 
         if self.work_intensity == "relax":
             if weekday == 6:
-                return False, "mode Relax : dimanche réservé au repos"
+                return False, "mode Relax : dimanche préservé du travail lourd"
+            # Samedi : courses/achats autorisés samedi après-midi (13:30–19:00)
+            if task_text and is_errand_or_shop_task(task_text):
+                if used_min + dur_min > 180:
+                    return False, "mode Relax : plafond week-end atteint"
+                return True, None
             if end.time() > time(13, 0):
-                return False, "mode Relax : samedi après-midi préservé"
-            if used_min + dur_min > 90:
+                return False, "mode Relax : samedi après-midi préservé hors courses"
+            sat_am_used = self._sat_morning_work_minutes.get(wk, 0)
+            if sat_am_used + dur_min > 90:
                 return False, "mode Relax : maximum 1h30 de tâches le samedi matin"
             return True, None
 
         if self.work_intensity == "balanced":
-            if used_min + dur_min > 180:
-                return False, "mode Équilibré : plafond de 3h atteint ce week-end (débordement semaine suivante)"
-            if self._is_afternoon(start, end):
+            if used_min + dur_min > 270:
+                return False, "mode Équilibré : plafond de 4h30 atteint ce week-end (débordement semaine suivante)"
+            if self._is_morning(start, end):
                 other_weekend_day = 6 if weekday == 5 else 5
-                if other_weekend_day in afternoons:
-                    return False, "mode Équilibré : un après-midi du week-end reste préservé pour le temps libre"
+                if other_weekend_day in mornings:
+                    return False, "mode Équilibré : une matinée du week-end reste préservée pour le repos"
             return True, None
 
-        # Mode "productive" : plafond large (7h/week-end)
-        if used_min + dur_min > 420:
+        # Mode "productive" : plafond large (8h/week-end)
+        if used_min + dur_min > 480:
             return False, "mode Productif : plafond week-end atteint"
         return True, None
 
-    def record(self, start: datetime, end: datetime) -> None:
+    def record(self, start: datetime, end: datetime, task_text: str = "") -> None:
         weekday = start.weekday()
         if weekday not in (5, 6):
+            return
+        if task_text and (is_self_care_task(task_text) or is_party_or_social_task(task_text)):
             return
         dur_min = max(0, int((end - start).total_seconds() // 60))
         wk = self._week_key(start.date())
         self._weekend_minutes[wk] = self._weekend_minutes.get(wk, 0) + dur_min
-        if self._is_afternoon(start, end):
-            self._afternoon_days.setdefault(wk, set()).add(weekday)
+        if weekday == 5 and end.time() <= time(13, 0) and not (task_text and is_errand_or_shop_task(task_text)):
+            self._sat_morning_work_minutes[wk] = self._sat_morning_work_minutes.get(wk, 0) + dur_min
+        if self._is_morning(start, end):
+            self._morning_days.setdefault(wk, set()).add(weekday)
+
+
+def _slot_preference_penalty(start: datetime, end: datetime, task_text: str) -> int:
+    """Retourne une pénalité de préférence horaire (0 = idéal, 1 = acceptable, 2 = sous-optimal)."""
+    if not task_text:
+        return 0
+    wd = start.weekday()
+    st = start.time()
+    et = end.time()
+
+    if is_self_care_task(task_text):
+        if wd in (5, 6) and st >= time(18, 30) and et <= time(22, 30):
+            return 0
+        if st >= time(18, 30) and et <= time(22, 30):
+            return 1
+        return 2
+
+    if is_errand_or_shop_task(task_text):
+        if wd == 5 and st >= time(13, 30) and et <= time(19, 0):
+            return 0
+        if wd < 5 and st >= time(16, 0) and et <= time(19, 0):
+            return 0
+        return 1
+
+    if is_study_or_cv_task(task_text):
+        if wd == 6 and ((st >= time(10, 0) and et <= time(12, 30)) or (st >= time(14, 0) and et <= time(18, 30))):
+            return 0
+        if wd < 5 and time(9, 0) <= st and et <= time(19, 30):
+            return 1
+        if wd == 5 and time(9, 30) <= st and et <= time(18, 30):
+            return 1
+        return 2
+
+    return 0
+
+
+def _build_clean_relocation_rationale(
+    new_start: datetime,
+    new_end: datetime,
+    task_text: str,
+) -> str:
+    """Construit un motif naturel en français correspondant exactement au nouveau jour/horaire réel."""
+    day_lbl = format_french_day_label(new_start).lower()
+    span = f"{new_start.strftime('%H:%M')}–{new_end.strftime('%H:%M')}"
+    if is_self_care_task(task_text):
+        return f"Moment détente placé {day_lbl} ({span}) pour profiter de ta soirée au calme."
+    if is_errand_or_shop_task(task_text):
+        return f"Placé {day_lbl} ({span}) pendant les horaires d'ouverture des commerces."
+    if is_study_or_cv_task(task_text):
+        return f"Session de travail placée au calme {day_lbl} ({span}) pour avancer sereinement."
+    return f"Placé {day_lbl} ({span}) sur un créneau libre adapté à ton rythme de la semaine."
 
 
 def _is_interval_allowed_for_task(
@@ -1423,8 +1531,8 @@ def _is_interval_allowed_for_task(
         if start.time() < SHOP_OPEN_TIME or end.time() > SHOP_CLOSE_TIME:
             return False, "horaires d'ouverture des commerces (lundi au samedi 09h30–19h00)"
 
-    if weekend_tracker is not None and not (check_text and is_party_or_social_task(check_text)):
-        wk_ok, wk_reason = weekend_tracker.check(start, end)
+    if weekend_tracker is not None:
+        wk_ok, wk_reason = weekend_tracker.check(start, end, task_text=check_text)
         if not wk_ok:
             return False, wk_reason
 
@@ -1470,6 +1578,7 @@ def _find_nearest_relocation(
     avoid_dates: set[date] | None = None,
     weekend_tracker: _WeekendBudgetTracker | None = None,
     min_start: datetime | None = None,
+    use_smart_preferences: bool = False,
 ) -> tuple[str, datetime, datetime] | None:
     """Trouve le créneau libre valide le plus proche pouvant accueillir `duration` en respectant toutes les contraintes."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -1479,8 +1588,10 @@ def _find_nearest_relocation(
     buffer_delta = timedelta(minutes=task.buffer_before_next_event_min) if task else timedelta(0)
     check_text = task.raw_text if task is not None else task_text_override
     is_shop = bool(check_text and is_errand_or_shop_task(check_text))
+    is_self_care = bool(check_text and is_self_care_task(check_text))
+    is_study = bool(check_text and is_study_or_cv_task(check_text))
 
-    best_key: tuple[int, int, float, int] | None = None
+    best_key: tuple[int, int, int, float, int] | None = None
     best_fit: tuple[str, datetime, datetime] | None = None
 
     for sid, sub_s, sub_e in remaining:
@@ -1525,21 +1636,28 @@ def _find_nearest_relocation(
         if latest_start < effective_sub_s:
             continue
 
-        cand_start = min(max(desired_start, effective_sub_s), latest_start)
-        cand_end = cand_start + duration
+        # Construire les heures candidates dans ce sous-intervalle (début souhaité, début dispo, ancres intelligentes)
+        candidate_starts: list[datetime] = [
+            min(max(desired_start, effective_sub_s), latest_start),
+            effective_sub_s,
+        ]
+        if use_smart_preferences:
+            tz_local = effective_sub_s.tzinfo
+            day_d = effective_sub_s.date()
+            wd = day_d.weekday()
+            anchor_times: list[time] = []
+            if is_self_care:
+                anchor_times = [time(18, 30), time(20, 30)]
+            elif is_shop:
+                anchor_times = [time(13, 30)] if wd == 5 else [time(16, 0)]
+            elif is_study and wd == 6:
+                anchor_times = [time(10, 0), time(14, 0)]
+            for anchor_t in anchor_times:
+                anchor_dt = datetime.combine(day_d, anchor_t, tzinfo=tz_local)
+                if effective_sub_s <= anchor_dt <= latest_start and anchor_dt not in candidate_starts:
+                    candidate_starts.append(anchor_dt)
 
-        allowed, _reason = _is_interval_allowed_for_task(
-            cand_start,
-            cand_end,
-            task,
-            c_windows,
-            busy_intervals,
-            task_text_override=task_text_override,
-            weekend_tracker=weekend_tracker,
-        )
-        if not allowed:
-            # Essayer le début du sous-intervalle (utile pour samedi matin en mode Relax ou matin avant un cours)
-            cand_start = effective_sub_s
+        for cand_start in candidate_starts:
             cand_end = cand_start + duration
             allowed, _reason = _is_interval_allowed_for_task(
                 cand_start,
@@ -1553,30 +1671,32 @@ def _find_nearest_relocation(
             if not allowed:
                 continue
 
-        distance_sec = abs((cand_start - desired_start).total_seconds())
-        same_day = cand_start.date() == desired_start.date()
-        # Quand une tâche a des contraintes fortes, commerces, découpage ou rythme week-end, élargir sur tout l'horizon
-        has_strong_rules = bool(
-            used_dates
-            or is_shop
-            or min_start is not None
-            or (weekend_tracker is not None and weekend_tracker.work_intensity in ("relax", "balanced"))
-            or (
-                task is not None
-                and (task.free_days_only or task.avoid_after_courses or task.buffer_before_next_event_min > 0)
+            distance_sec = abs((cand_start - desired_start).total_seconds())
+            same_day = cand_start.date() == desired_start.date()
+            has_strong_rules = bool(
+                used_dates
+                or is_shop
+                or is_self_care
+                or use_smart_preferences
+                or min_start is not None
+                or (weekend_tracker is not None and weekend_tracker.work_intensity in ("relax", "balanced"))
+                or (
+                    task is not None
+                    and (task.free_days_only or task.avoid_after_courses or task.buffer_before_next_event_min > 0)
+                )
             )
-        )
-        if not has_strong_rules and not same_day and distance_sec > max_drift_seconds:
-            continue
+            if not has_strong_rules and not same_day and distance_sec > max_drift_seconds:
+                continue
 
-        day_already_used = 1 if cand_start.date() in used_dates else 0
-        is_later = 1 if cand_start > desired_start else 0
-        same_day_rank = 0 if (same_day and not used_dates) else 1
-        rank_key = (day_already_used, same_day_rank, distance_sec, is_later)
+            day_already_used = 1 if cand_start.date() in used_dates else 0
+            pref_penalty = _slot_preference_penalty(cand_start, cand_end, check_text) if use_smart_preferences else 0
+            is_later = 1 if cand_start > desired_start else 0
+            same_day_rank = 0 if (same_day and not used_dates and not use_smart_preferences) else 1
+            rank_key = (day_already_used, pref_penalty, same_day_rank, distance_sec, is_later)
 
-        if best_key is None or rank_key < best_key:
-            best_key = rank_key
-            best_fit = (sid, cand_start, cand_end)
+            if best_key is None or rank_key < best_key:
+                best_key = rank_key
+                best_fit = (sid, cand_start, cand_end)
 
     return best_fit
 
@@ -1711,8 +1831,7 @@ def validate_and_repair_proposal(
             if matched_sid is not None:
                 remaining = _carve_from_remaining(remaining, desired_chunk_start, chunk_end)
                 used_days_for_task.add(desired_chunk_start.date())
-                if not is_party_or_social_task(task_text):
-                    weekend_tracker.record(desired_chunk_start, chunk_end)
+                weekend_tracker.record(desired_chunk_start, chunk_end, task_text=task_text)
                 validated.append(
                     ValidatedProposedEvent(
                         title=chunk_title,
@@ -1743,29 +1862,30 @@ def validate_and_repair_proposal(
                 busy_intervals=busy_intervals,
                 avoid_dates=avoid_days_now,
                 weekend_tracker=weekend_tracker,
+                use_smart_preferences=bool(not allowed),
             )
             if relocated is not None:
                 new_sid, new_start, new_end = relocated
                 remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days_for_task.add(new_start.date())
-                if not is_party_or_social_task(task_text):
-                    weekend_tracker.record(new_start, new_end)
+                weekend_tracker.record(new_start, new_end, task_text=task_text)
+
+                # Toujours mettre à jour `rationale` en français naturel correspondant au NOUVEAU jour/horaire réel
+                updated_rationale = _build_clean_relocation_rationale(new_start, new_end, task_text)
                 if is_split_series:
                     warning_msg = (
                         f"Session découpée automatiquement (max {matched_task.max_session_minutes} min/bloc) "
                         f"et placée le {new_start.strftime('%d/%m %H:%M')}–{new_end.strftime('%H:%M')}."
                     )
                 elif not allowed and violation_reason:
-                    warning_msg = (
-                        f"Créneau déplacé ({desired_chunk_start.strftime('%d/%m %H:%M')} "
-                        f"→ {new_start.strftime('%d/%m %H:%M')}–{new_end.strftime('%H:%M')}) : {violation_reason}."
-                    )
+                    # Placement guidé par une règle métier (commerces / rythme week-end) : motif propre sans bandeau technique
+                    warning_msg = None
+                    guardrail_notes.append(f"« {chunk_title} » : {updated_rationale}")
                 else:
                     warning_msg = (
-                        f"Créneau recalé automatiquement ({desired_chunk_start.strftime('%H:%M')}–{chunk_end.strftime('%H:%M')} "
-                        f"→ {new_start.strftime('%d/%m %H:%M')}–{new_end.strftime('%H:%M')}) pour éviter tout conflit."
+                        f"Créneau recalé ({new_start.strftime('%d/%m %H:%M')}–{new_end.strftime('%H:%M')}) "
+                        "pour éviter un chevauchement."
                     )
-                if not is_split_series:
                     guardrail_notes.append(f"« {chunk_title} » : {warning_msg}")
                 validated.append(
                     ValidatedProposedEvent(
@@ -1775,7 +1895,7 @@ def validate_and_repair_proposal(
                         end=new_end,
                         slot_id=new_sid,
                         original_task=raw_ev.original_task,
-                        rationale=clean_rationale,
+                        rationale=updated_rationale,
                         category=raw_ev.category,
                         selected=True,
                         warning=warning_msg,
@@ -2028,13 +2148,13 @@ def _fallback_deterministic_schedule(
                 busy_intervals=busy_intervals,
                 avoid_dates=set(used_days) if total_chunks > 1 else set(),
                 weekend_tracker=weekend_tracker,
+                use_smart_preferences=True,
             )
             if relocated is not None:
                 sid, new_start, new_end = relocated
                 remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days.add(new_start.date())
-                weekend_tracker.record(new_start, new_end)
-                day_desc = format_french_day_label(new_start)
+                weekend_tracker.record(new_start, new_end, task_text=task.raw_text)
                 validated.append(
                     ValidatedProposedEvent(
                         title=chunk_title,
@@ -2043,10 +2163,7 @@ def _fallback_deterministic_schedule(
                         end=new_end,
                         slot_id=sid,
                         original_task=task.raw_text,
-                        rationale=(
-                            f"Placé {day_desc.lower()} ({new_start.strftime('%H:%M')}–{new_end.strftime('%H:%M')}) "
-                            "en respectant tes cours, les horaires d'ouverture et ton équilibre de la semaine."
-                        ),
+                        rationale=_build_clean_relocation_rationale(new_start, new_end, task.raw_text),
                         category=category,
                         selected=True,
                         warning=None,

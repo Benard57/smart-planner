@@ -178,7 +178,7 @@ def test_balanced_and_relax_modes_preserve_weekend_and_spill_to_week_2() -> None
     # 6 tâches d'1h démarrant le samedi 5 déc 2026 à 09h00
     tasks = [TaskItem(title=f"Réviser chapitre {i}", duration_minutes=60) for i in range(1, 7)]
 
-    # 1. Mode Équilibré (balanced) : max 180 min sur le week-end + débordement lundi 7 déc+
+    # 1. Mode Équilibré (balanced) : max 270 min (4h30) sur le week-end + débordement lundi 7 déc+
     res_bal = generate_schedule_proposal(
         tasks=tasks,
         events=[],
@@ -191,8 +191,8 @@ def test_balanced_and_relax_modes_preserve_weekend_and_spill_to_week_2() -> None
         ev.duration_minutes for ev in res_bal.proposed_events if ev.start.date().isoformat() in ("2026-12-05", "2026-12-06")
     )
     week2_bal = [ev for ev in res_bal.proposed_events if ev.start.date().isoformat() >= "2026-12-07"]
-    assert weekend_bal_min <= 180
-    assert len(week2_bal) >= 3  # le surplus a bien débordé sur la semaine suivante !
+    assert weekend_bal_min <= 270
+    assert len(week2_bal) >= 2  # le surplus au-delà de 4h30 déborde bien sur la semaine suivante !
 
     # 2. Mode Relax : dimanche 0 tâche, samedi matin max 90 min (fin <= 13:00), le reste en semaine 2
     relax_cfg = base_cfg.model_copy(update={"work_intensity": "relax"})
@@ -476,8 +476,9 @@ def test_coursework_before_monday_priority_beats_non_urgent_tasks_on_weekend() -
     )
     assert "avant le prochain lundi 08:00" in prompt
 
-    # 2. En mode local (balanced = 3h max le week-end), même si CV et ménage sont listés EN PREMIER,
-    #    le rattrapage de cours (2h) et le TP (1h) passent en priorité avant lundi 08h00 et repoussent CV/ménage en semaine 2 !
+    # 2. En mode local (balanced = 4h30 max le week-end), même si les tâches ménagères sont listées EN PREMIER,
+    #    les rattrapages de cours (2h) + TP (1h) + présentation (1h30) = 4h30 passent en priorité avant lundi 08h00
+    #    et repoussent les tâches sans échéance (rangement, tri papiers) en semaine 2 !
     cfg = AppConfig(
         transport=TransportConfig(enabled=False),
         constraints=ConstraintsConfig(commute_minutes=0),
@@ -487,10 +488,11 @@ def test_coursework_before_monday_priority_beats_non_urgent_tasks_on_weekend() -
     failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
 
     tasks = [
-        TaskItem(title="Mettre à jour mon CV", duration_minutes=60),
         TaskItem(title="Ranger l'appartement", duration_minutes=60),
+        TaskItem(title="Trier mes anciens dossiers", duration_minutes=60),
         TaskItem(title="Rattraper cours de physique", duration_minutes=120),
         TaskItem(title="Préparer TP d'optique", duration_minutes=60),
+        TaskItem(title="Préparer présentation d'anglais", duration_minutes=90),
     ]
     res = generate_schedule_proposal(
         tasks=tasks,
@@ -502,9 +504,111 @@ def test_coursework_before_monday_priority_beats_non_urgent_tasks_on_weekend() -
     by_title = {ev.title: ev for ev in res.proposed_events}
     monday_8am = _dt(2026, 12, 7, 8, 0)
 
-    # Les 2 tâches scolaires (2h + 1h = 3h) sont placées sur le week-end AVANT lundi 08h00
+    # Les 3 tâches scolaires (2h + 1h + 1h30 = 4h30) sont placées sur le week-end AVANT lundi 08h00
     assert by_title["Rattraper cours de physique"].end <= monday_8am
     assert by_title["Préparer TP d'optique"].end <= monday_8am
-    # Les tâches sans échéance (CV et rangement) débordent naturellement à partir du lundi 7 déc !
-    assert by_title["Mettre à jour mon CV"].start.date() >= monday_8am.date()
+    assert by_title["Préparer présentation d'anglais"].end <= monday_8am
+    # Les tâches sans échéance débordent naturellement à partir du lundi 7 déc !
     assert by_title["Ranger l'appartement"].start.date() >= monday_8am.date()
+    assert by_title["Trier mes anciens dossiers"].start.date() >= monday_8am.date()
+
+
+def test_weekend_smart_allocation_shops_saturday_self_care_evening_study_sunday_and_clean_rationale() -> None:
+    """Vérifie la répartition réaliste du week-end :
+    - courses/cadeaux samedi après-midi (13:30–19:00),
+    - épilation/soins le week-end en soirée (18:30–22:00) hors plafond de travail,
+    - rattrapages de cours et présentations le dimanche au calme avant lundi,
+    - aucun texte technique `Ajustement auto: Créneau déplacé` dans `rationale`."""
+    from src.core.scheduler import is_self_care_task
+
+    assert is_self_care_task("Séance épilation lumière pulsée") is True
+    assert is_self_care_task("Faire un masque détente") is True
+    assert is_self_care_task("Réviser la chimie") is False
+
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+        work_intensity="balanced",
+    )
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
+
+    # Mix réaliste sur un week-end (début samedi 5 déc 09h00) :
+    # - Cadeaux/courses (1h30) -> samedi après-midi 13:30–19:00
+    # - Rattraper cours (1h30) + Préparer présentation (1h30) -> dimanche au calme (total travail+courses = 4h30)
+    # - Épilation lumière pulsée (45 min) -> week-end en soirée (18:30–22:00), HORS plafond 4h30 !
+    tasks = [
+        TaskItem(title="Acheter cadeaux et faire les courses", duration_minutes=90),
+        TaskItem(title="Séance épilation lumière pulsée", duration_minutes=45),
+        TaskItem(title="Rattraper cours d'électromagnétisme", duration_minutes=90),
+        TaskItem(title="Préparer présentation de projet", duration_minutes=90),
+    ]
+    res = generate_schedule_proposal(
+        tasks=tasks,
+        events=[],
+        config=cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 5, 9, 0),  # Samedi 5 déc
+    )
+    by_title = {ev.title: ev for ev in res.proposed_events}
+    monday_8am = _dt(2026, 12, 7, 8, 0)
+
+    # 1. Courses / cadeaux : samedi après-midi pendant les horaires d'ouverture (13:30–19:00)
+    shops = by_title["Acheter cadeaux et faire les courses"]
+    assert shops.start.weekday() == 5
+    assert shops.start.time() >= time(13, 30)
+    assert shops.end.time() <= time(19, 0)
+
+    # 2. Soin personnel : week-end en soirée (18:30–22:30) sans bloquer les cours du dimanche
+    care = by_title["Séance épilation lumière pulsée"]
+    assert care.start.weekday() in (5, 6)
+    assert care.start.time() >= time(18, 30)
+    assert care.end.time() <= time(22, 30)
+
+    # 3. Rattrapage de cours & présentation : placés le dimanche avant lundi matin
+    rattrapage = by_title["Rattraper cours d'électromagnétisme"]
+    pres = by_title["Préparer présentation de projet"]
+    assert rattrapage.start.weekday() == 6 and rattrapage.end <= monday_8am
+    assert pres.start.weekday() == 6 and pres.end <= monday_8am
+
+    # 4. Vérifier que le guardrail sur une proposition Gemini déplacée produit un motif propre
+    #    sans `Ajustement auto` ni `Créneau déplacé` ni code `S\d+`
+    fake_client = MagicMock()
+    fake_client.interactions.create.return_value = SimpleNamespace(
+        output_text=json.dumps(
+            {
+                "proposed_events": [
+                    {
+                        "title": "Acheter cadeaux de Noël",
+                        "description": "Magasins du centre.",
+                        "start_iso": "2026-12-06T14:00:00+01:00",  # Dimanche -> interdit, déplacé samedi aprèm
+                        "end_iso": "2026-12-06T15:00:00+01:00",
+                        "slot_id": "S4",
+                        "original_task": "Acheter cadeaux de Noël",
+                        "rationale": "Placé dimanche après-midi (S4).",
+                        "category": "courses",
+                    }
+                ],
+                "unscheduled_tasks": [],
+                "assistant_summary": "Courses planifiées.",
+            },
+            ensure_ascii=False,
+        )
+    )
+    gemini = GeminiSchedulerService(api_key="AIza-test", client=fake_client)
+    res_moved = generate_schedule_proposal(
+        tasks=[TaskItem(title="Acheter cadeaux de Noël", duration_minutes=60)],
+        events=[],
+        config=cfg,
+        gemini_service=gemini,
+        now=_dt(2026, 12, 5, 9, 0),  # Samedi 5 déc
+    )
+    assert len(res_moved.proposed_events) == 1
+    moved_ev = res_moved.proposed_events[0]
+    assert moved_ev.start.weekday() == 5  # déplacé samedi après-midi
+    assert moved_ev.start.time() >= time(13, 30)
+    assert moved_ev.warning is None  # pas de bandeau technique contradictoire
+    assert "ajustement auto" not in moved_ev.rationale.lower()
+    assert "créneau déplacé" not in moved_ev.rationale.lower()
+    assert "samedi" in moved_ev.rationale.lower()
+    assert not re.search(r"\bS\d+\b", moved_ev.rationale)
