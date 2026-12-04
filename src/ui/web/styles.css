@@ -1361,6 +1361,37 @@ select.input {
   color: var(--accent);
 }
 
+.composer-generate-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-danger-soft {
+  border: 1px solid rgba(220, 76, 100, 0.45);
+  background: rgba(220, 76, 100, 0.12);
+  color: var(--danger, #e05a6d);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 8px 13px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.btn-danger-soft:hover {
+  background: rgba(220, 76, 100, 0.2);
+  border-color: rgba(220, 76, 100, 0.7);
+}
+
+.task-meta-badge.weekday {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .btn-postpone {
   border: 1px solid var(--border);
   background: transparent;

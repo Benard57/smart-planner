@@ -337,9 +337,9 @@ def test_postpone_task_excludes_missed_slot_and_reschedules_in_one_click(tmp_pat
     assert datetime.fromisoformat(postponed["start_iso"]) >= _dt(2026, 12, 5, 10, 45)
 
 
-def test_gemini_503_unavailable_retries_once_before_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Une erreur 503 UNAVAILABLE déclenche 1 retry automatique sur le même modèle avant de basculer."""
-    monkeypatch.setattr(gemini_module, "RETRY_503_DELAY_SECONDS", 0.0)
+def test_gemini_503_unavailable_switches_immediately_without_blocking_retry() -> None:
+    """Une erreur 503 UNAVAILABLE sur le 1er modèle passe immédiatement au 2e modèle sans attendre 2.5s."""
+    import time as _time
 
     fake_payload = {
         "proposed_events": [
@@ -363,8 +363,8 @@ def test_gemini_503_unavailable_retries_once_before_fallback(monkeypatch: pytest
     class Flaky503Models:
         def generate_content(self, *, model: str, contents: str, config: dict):
             calls.append(model)
-            if len(calls) == 1:
-                raise RuntimeError("503 UNAVAILABLE: The model is overloaded. Please try again later.")
+            if model == "gemini-3.5-flash-lite":
+                raise RuntimeError("503 UNAVAILABLE: The model is overloaded.")
             return SimpleNamespace(text=json.dumps(fake_payload, ensure_ascii=False))
 
     service = GeminiSchedulerService(
@@ -378,12 +378,14 @@ def test_gemini_503_unavailable_retries_once_before_fallback(monkeypatch: pytest
         end=_dt(2026, 12, 5, 12, 0),
         day_label="Samedi 05/12",
     )
+    t0 = _time.monotonic()
     proposal = service.propose_schedule(
         now=_dt(2026, 12, 5, 8, 0),
         tasks=["Ficher le cours"],
         free_slots=[slot],
     )
-    assert calls == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+    assert (_time.monotonic() - t0) < 1.0
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     assert len(proposal.proposed_events) == 1
 
 
@@ -612,3 +614,67 @@ def test_weekend_smart_allocation_shops_saturday_self_care_evening_study_sunday_
     assert "créneau déplacé" not in moved_ev.rationale.lower()
     assert "samedi" in moved_ev.rationale.lower()
     assert not re.search(r"\bS\d+\b", moved_ev.rationale)
+
+
+def test_preferred_weekday_forces_exact_day_and_cancel_generation_switches_to_fast_local(tmp_path: Path) -> None:
+    """Vérifie le placement prioritaire sur `preferred_weekday` (Mercredi / Dimanche) et l'interruption via `cancel_generation()`."""
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+        work_intensity="relax",  # Même en mode Relax, un dimanche explicitement choisi est respecté !
+    )
+
+    # 1. Placement forcé sur Mercredi (2) et Dimanche (6) en priorité devant une tâche Auto
+    tasks = [
+        TaskItem(title="Ranger mes notes", duration_minutes=60),  # Auto
+        TaskItem(title="Réviser optique", duration_minutes=90, preferred_weekday=2),  # Mercredi
+        TaskItem(title="Rattraper cours d'analyse", duration_minutes=90, preferred_weekday=6),  # Dimanche
+    ]
+    res = generate_schedule_proposal(
+        tasks=tasks,
+        events=[],
+        config=cfg,
+        force_local=True,
+        now=_dt(2026, 12, 5, 9, 0),  # Samedi 5 déc
+    )
+    by_title = {ev.title: ev for ev in res.proposed_events}
+    assert by_title["Réviser optique"].start.weekday() == 2  # Mercredi
+    assert by_title["Rattraper cours d'analyse"].start.weekday() == 6  # Dimanche (choix explicite respecté même en Relax !)
+    assert "instantané" in res.assistant_summary.lower()
+
+    # 2. Vérifier que le prompt Gemini annote bien le jour souhaité impératif
+    svc = GeminiSchedulerService(api_key="AIza-test", client=MagicMock())
+    prompt = svc.build_prompt(
+        now=_dt(2026, 12, 5, 9, 0),
+        tasks=[TaskItem(title="Réviser optique", duration_minutes=60, preferred_weekday=2)],
+        free_slots=[FreeSlot(slot_id="S1", start=_dt(2026, 12, 9, 10, 0), end=_dt(2026, 12, 9, 12, 0))],
+    )
+    assert "JOUR SOUHAITÉ IMPÉRATIF : Mercredi" in prompt
+
+    # 3. Interruption via SmartPlannerBridge.cancel_generation() + generate_proposal_local()
+    data_dir = tmp_path / "appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+    fake_google.list_calendars.return_value = []
+    fake_google.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+    )
+    bridge._has_synced_once = True  # noqa: SLF001
+
+    cancel_resp = bridge.cancel_generation()
+    assert cancel_resp["ok"] is True
+    assert cancel_resp["data"]["cancelled"] is True
+    assert bridge._cancel_generation_event.is_set() is True  # noqa: SLF001
+
+    local_resp = bridge.generate_proposal_local(
+        [{"raw_text": "Réviser optique", "duration_minutes": 60, "preferred_weekday": 2}]
+    )
+    assert local_resp["ok"] is True
+    props = local_resp["data"]["proposed_events"]
+    assert len(props) == 1
+    assert datetime.fromisoformat(props[0]["start_iso"]).weekday() == 2

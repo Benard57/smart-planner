@@ -166,6 +166,20 @@
             </div>
 
             <div class="task-opt-group">
+              <span class="task-opt-label">Jour</span>
+              <div class="dur-pills" id="task-weekday-pills" role="group" aria-label="Jour souhaité">
+                <button class="dur-pill active" type="button" data-wd="">Auto</button>
+                <button class="dur-pill" type="button" data-wd="0">Lun</button>
+                <button class="dur-pill" type="button" data-wd="1">Mar</button>
+                <button class="dur-pill" type="button" data-wd="2">Mer</button>
+                <button class="dur-pill" type="button" data-wd="3">Jeu</button>
+                <button class="dur-pill" type="button" data-wd="4">Ven</button>
+                <button class="dur-pill" type="button" data-wd="5">Sam</button>
+                <button class="dur-pill" type="button" data-wd="6">Dim</button>
+              </div>
+            </div>
+
+            <div class="task-opt-group">
               <label class="task-opt-label" for="task-max-session">Max/bloc</label>
               <select id="task-max-session" class="input input-compact">
                 <option value="">Sans limite</option>
@@ -233,10 +247,18 @@
               <button class="chip" type="button" data-example="Faire les courses 1h demain en fin d'aprèm">+ Faire les courses 1h demain en fin d'aprèm</button>
               <button class="chip" type="button" data-example="Préparer ma présentation 2h avant vendredi">+ Préparer ma présentation 2h avant vendredi</button>
             </div>
-            <button class="btn btn-primary" id="btn-generate-ai" type="button">
-              <span class="btn-spinner hidden" id="generate-spinner"></span>
-              <span id="generate-btn-label">Générer mon planning avec l'IA</span>
-            </button>
+            <div class="composer-generate-actions">
+              <button class="btn btn-secondary" id="btn-generate-local" type="button" title="Place tes tâches instantanément sans attendre l'API IA">
+                Planning instantané (sans IA)
+              </button>
+              <button class="btn btn-primary" id="btn-generate-ai" type="button">
+                <span class="btn-spinner hidden" id="generate-spinner"></span>
+                <span id="generate-btn-label">Générer mon planning avec l'IA</span>
+              </button>
+              <button class="btn btn-danger-soft hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente IA et basculer immédiatement sur le moteur local">
+                Arrêter · Mode rapide
+              </button>
+            </div>
           </div>
         </div>
 

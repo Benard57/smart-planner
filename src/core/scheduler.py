@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
 from difflib import SequenceMatcher
@@ -1525,13 +1526,24 @@ def _is_interval_allowed_for_task(
 ) -> tuple[bool, str | None]:
     """Vérifie les contraintes explicites de `task`, les horaires commerces et l'équilibre week-end."""
     check_text = task.raw_text if task is not None else task_text_override
-    if check_text and is_errand_or_shop_task(check_text):
+    is_shop = bool(check_text and is_errand_or_shop_task(check_text))
+    explicit_weekday = task.preferred_weekday if task is not None else None
+
+    if is_shop:
         if start.weekday() == 6:
             return False, "les commerces et services sont fermés le dimanche"
         if start.time() < SHOP_OPEN_TIME or end.time() > SHOP_CLOSE_TIME:
             return False, "horaires d'ouverture des commerces (lundi au samedi 09h30–19h00)"
 
-    if weekend_tracker is not None:
+    # Si l'utilisatrice a explicitement choisi un jour précis (sauf commerce demandé le dimanche), on le force en priorité absolue
+    if explicit_weekday is not None and not (is_shop and explicit_weekday == 6):
+        if start.weekday() != explicit_weekday:
+            day_names = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
+            return False, f"jour souhaité par l'utilisatrice : {day_names[explicit_weekday]}"
+
+    # Un choix explicite de jour le week-end assouplit le plafond week-end pour respecter la demande
+    bypass_weekend_cap = explicit_weekday is not None and start.weekday() == explicit_weekday
+    if weekend_tracker is not None and not bypass_weekend_cap:
         wk_ok, wk_reason = weekend_tracker.check(start, end, task_text=check_text)
         if not wk_ok:
             return False, wk_reason
@@ -1682,7 +1694,12 @@ def _find_nearest_relocation(
                 or (weekend_tracker is not None and weekend_tracker.work_intensity in ("relax", "balanced"))
                 or (
                     task is not None
-                    and (task.free_days_only or task.avoid_after_courses or task.buffer_before_next_event_min > 0)
+                    and (
+                        task.preferred_weekday is not None
+                        or task.free_days_only
+                        or task.avoid_after_courses
+                        or task.buffer_before_next_event_min > 0
+                    )
                 )
             )
             if not has_strong_rules and not same_day and distance_sec > max_drift_seconds:
@@ -2099,10 +2116,11 @@ def _fallback_deterministic_schedule(
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
     anchor_dt = free_slots[0].start.astimezone(tz)
 
-    # Trier les tâches : tâches scolaires prioritaires (avant lundi 08h) en 1er, puis contraintes fortes
+    # Trier les tâches : jour souhaité explicite en priorité absolue, puis tâches scolaires (avant lundi 08h), puis contraintes fortes
     ordered_tasks = sorted(
         tasks,
         key=lambda t: (
+            0 if t.preferred_weekday is not None else 1,
             0 if is_coursework_priority_task(t.raw_text) else 1,
             0 if t.free_days_only else 1,
             0 if t.avoid_after_courses else 1,
@@ -2114,9 +2132,12 @@ def _fallback_deterministic_schedule(
 
     validated: list[ValidatedProposedEvent] = []
     unscheduled: list[UnscheduledTask] = []
-    guardrail_notes: list[str] = [
-        "Planification effectuée par le moteur local déterministe (API Gemini indisponible ou quota atteint)."
-    ]
+    is_instant_mode = error_reason in ("mode_instantane", "annule")
+    guardrail_notes: list[str] = (
+        []
+        if is_instant_mode
+        else ["Planification effectuée par le moteur local déterministe (API Gemini indisponible ou quota atteint)."]
+    )
 
     for task in ordered_tasks:
         total_dur = task.duration_minutes if task.duration_minutes is not None else _estimate_auto_duration(task.raw_text)
@@ -2190,6 +2211,21 @@ def _fallback_deterministic_schedule(
     validated.sort(key=lambda ev: (ev.start, ev.end, ev.title))
 
     err_low = (error_reason or "").lower()
+    if error_reason == "mode_instantane":
+        summary = (
+            f"Planning instantané généré localement : {len(validated)} créneau(x) placé(s) "
+            "en respectant tes cours, trajets Transvilles et ton équilibre"
+            + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
+        )
+        return validated, unscheduled, guardrail_notes, sanitize_natural_text(summary)
+    if "annul" in err_low:
+        summary = (
+            f"Mode rapide activé : {len(validated)} créneau(x) placé(s) instantanément "
+            "en respectant tes cours, trajets Transvilles et ton équilibre"
+            + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
+        )
+        return validated, unscheduled, guardrail_notes, sanitize_natural_text(summary)
+
     if "402" in err_low or "payment" in err_low:
         cause = "API Gemini (402 / quota prépayé non requis)"
     elif "429" in err_low or "resource_exhausted" in err_low or "quota" in err_low:
@@ -2932,10 +2968,12 @@ def generate_schedule_proposal(
     tasks: Sequence[TaskInput | str],
     events: Sequence[CalendarEvent],
     config: AppConfig,
-    gemini_service: GeminiSchedulerService,
+    gemini_service: GeminiSchedulerService | None = None,
     transvilles_service: TransvillesT1Service | None = None,
     now: datetime | None = None,
     horizon_days: int | None = None,
+    force_local: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> SchedulingResult:
     """Pipeline complet : soirées prioritaires -> contraintes -> routines -> `FreeSlot` -> Gemini (ou repli local) -> guardrails."""
     tz = config.get_zoneinfo()
@@ -3040,6 +3078,23 @@ def generate_schedule_proposal(
         assistant_summary = (
             f"{len(validated)} soirée(s) bloquée(s) en priorité avec protection automatique du lendemain matin."
         )
+    elif force_local or gemini_service is None or (cancel_event is not None and cancel_event.is_set()):
+        reason_tag = "annule" if (cancel_event is not None and cancel_event.is_set()) else "mode_instantane"
+        validated, unscheduled, guardrail_notes, assistant_summary = _fallback_deterministic_schedule(
+            tasks=regular_tasks,
+            free_slots=free_slots,
+            tz=tz,
+            break_minutes=config.scheduling.default_break_between_tasks_minutes,
+            existing_events=events_with_routines,
+            constraint_blocks=constraint_blocks,
+            error_reason=reason_tag,
+            work_intensity=config.work_intensity,
+        )
+        if priority_party_proposals:
+            validated = sorted(
+                list(priority_party_proposals) + list(validated),
+                key=lambda e: (e.start, e.end, e.title),
+            )
     else:
         try:
             raw_proposal = gemini_service.propose_schedule(
@@ -3050,6 +3105,7 @@ def generate_schedule_proposal(
                 break_minutes=config.scheduling.default_break_between_tasks_minutes,
                 extra_context_notes=party_notes,
                 work_intensity=config.work_intensity,
+                cancel_event=cancel_event,
             )
             validated, unscheduled, guardrail_notes = validate_and_repair_proposal(
                 proposal=raw_proposal,

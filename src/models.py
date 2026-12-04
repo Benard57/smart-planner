@@ -325,6 +325,7 @@ class TaskInput(BaseModel):
     avoid_after_courses: bool = False
     free_days_only: bool = False
     buffer_before_next_event_min: Annotated[int, Field(ge=0, le=180)] = 0
+    preferred_weekday: Annotated[int, Field(ge=0, le=6)] | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now().astimezone())
 
     @model_validator(mode="before")
@@ -343,6 +344,16 @@ class TaskInput(BaseModel):
         if not cleaned:
             raise ValueError("Le texte de la tâche ne peut pas être vide.")
         return cleaned
+
+    @field_validator("preferred_weekday", mode="before")
+    @classmethod
+    def _normalize_preferred_weekday(cls, value: object) -> int | None:
+        if value is None or value == "" or value == "auto":
+            return None
+        ival = int(value)
+        if 0 <= ival <= 6:
+            return ival
+        return None
 
     @field_validator("cognitive_load", mode="before")
     @classmethod

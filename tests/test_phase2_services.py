@@ -852,12 +852,47 @@ def test_gemini_service_dynamic_model_discovery_via_models_list_on_404_and_402()
     assert called_models == [
         "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
-        "gemini-4-hydrogen",
         "gemini-3.9-flash-lite",
     ]
     assert service.model == "gemini-3.9-flash-lite"
     assert len(proposal.proposed_events) == 1
     assert proposal.proposed_events[0].title == "Ficher le cours"
+
+
+def test_gemini_double_503_fails_over_under_one_second_max_two_models() -> None:
+    """Sur un double 503 UNAVAILABLE, la cascade s'arrête après 2 modèles max et bascule en < 1 seconde (sans retry 2.5s)."""
+    import time as _time
+
+    calls: list[str] = []
+
+    class Double503Models:
+        def generate_content(self, *, model: str, contents: str, config: dict):
+            calls.append(model)
+            raise RuntimeError("503 UNAVAILABLE: overloaded")
+
+    service = GeminiSchedulerService(
+        api_key="AIza-test",
+        model="gemini-3.5-flash-lite",
+        client=SimpleNamespace(models=Double503Models()),
+    )
+    slot = FreeSlot(
+        slot_id="S1",
+        start=datetime(2026, 12, 5, 9, 0, tzinfo=PARIS),
+        end=datetime(2026, 12, 5, 12, 0, tzinfo=PARIS),
+        day_label="Samedi 05/12",
+    )
+
+    t0 = _time.monotonic()
+    with pytest.raises(GeminiResponseError):
+        service.propose_schedule(
+            now=datetime(2026, 12, 5, 8, 0, tzinfo=PARIS),
+            tasks=["Ficher le cours"],
+            free_slots=[slot],
+        )
+    elapsed = _time.monotonic() - t0
+
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    assert elapsed < 1.0
 
 
 def test_gemini_service_missing_api_key_raises() -> None:

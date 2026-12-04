@@ -199,6 +199,8 @@ class SmartPlannerBridge:
         self._has_synced_once: bool = False
         self._week_offset: int = 0
         self._last_auto_imported_ics: dict[str, Any] | None = None
+        self._cancel_generation_event = threading.Event()
+        self._generation_seq: int = 0
 
     def _check_auto_import_ics(self) -> dict[str, Any] | None:
         """Détecte et importe automatiquement tout nouveau `.ics` déposé dans le dossier `EDT/`."""
@@ -645,75 +647,106 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de toggle_routine_completion")
             return _err(f"Impossible de mettre à jour la routine : {exc}")
 
-    def generate_proposal(self, tasks_list: list[Any]) -> dict[str, Any]:
-        """Appelle le moteur hybride + Gemini et renvoie propositions, alertes et notes."""
+    def _parse_tasks_payload(self, tasks_list: list[Any]) -> tuple[list[TaskItem], dict[str, set[str]]]:
+        cleaned_tasks: list[TaskItem] = []
+        inbox_links_by_text: dict[str, set[str]] = {}
+        for item in tasks_list:
+            if isinstance(item, dict):
+                raw = str(item.get("raw_text") or item.get("title") or "").strip()
+                inbox_eid = str(item.get("inbox_event_id") or item.get("event_id") or "").strip()
+                if not raw:
+                    continue
+                dur_raw = item.get("duration_minutes")
+                max_raw = item.get("max_session_minutes")
+                buf_raw = item.get("buffer_before_next_event_min")
+                wd_raw = item.get("preferred_weekday")
+                pref_wd = (
+                    int(wd_raw)
+                    if wd_raw not in (None, "", "auto") and str(wd_raw).strip().isdigit()
+                    else None
+                )
+                task_obj = TaskItem(
+                    raw_text=raw,
+                    duration_minutes=int(dur_raw) if dur_raw not in (None, "", 0) else None,
+                    max_session_minutes=int(max_raw) if max_raw not in (None, "", 0) else None,
+                    cognitive_load=str(item.get("cognitive_load") or "medium"),
+                    avoid_after_courses=bool(item.get("avoid_after_courses", False)),
+                    free_days_only=bool(item.get("free_days_only", False)),
+                    buffer_before_next_event_min=max(0, int(buf_raw)) if buf_raw not in (None, "") else 0,
+                    preferred_weekday=pref_wd,
+                )
+            else:
+                raw = str(item).strip()
+                inbox_eid = ""
+                if not raw:
+                    continue
+                task_obj = TaskItem(raw_text=raw)
+            cleaned_tasks.append(task_obj)
+            if inbox_eid:
+                inbox_links_by_text.setdefault(raw.lower(), set()).add(inbox_eid)
+        return cleaned_tasks, inbox_links_by_text
+
+    def cancel_generation(self) -> dict[str, Any]:
+        """Interrompt immédiatement la planification IA en cours pour basculer sur le mode rapide local."""
+        self._cancel_generation_event.set()
+        return _ok({"cancelled": True})
+
+    def generate_proposal_local(self, tasks_list: list[Any]) -> dict[str, Any]:
+        """Génère instantanément le planning via le moteur local déterministe (sans appel IA)."""
+        return self.generate_proposal(tasks_list, force_local=True)
+
+    def generate_proposal(self, tasks_list: list[Any], force_local: bool = False) -> dict[str, Any]:
+        """Appelle le moteur hybride + Gemini (ou mode instantané local) et renvoie propositions, alertes et notes."""
         try:
             if not isinstance(tasks_list, list):
                 return _err("La liste des tâches est invalide.")
 
-            cleaned_tasks: list[TaskItem] = []
-            inbox_links_by_text: dict[str, set[str]] = {}
-            for item in tasks_list:
-                if isinstance(item, dict):
-                    raw = str(item.get("raw_text") or item.get("title") or "").strip()
-                    inbox_eid = str(item.get("inbox_event_id") or item.get("event_id") or "").strip()
-                    if not raw:
-                        continue
-                    dur_raw = item.get("duration_minutes")
-                    max_raw = item.get("max_session_minutes")
-                    buf_raw = item.get("buffer_before_next_event_min")
-                    task_obj = TaskItem(
-                        raw_text=raw,
-                        duration_minutes=int(dur_raw) if dur_raw not in (None, "", 0) else None,
-                        max_session_minutes=int(max_raw) if max_raw not in (None, "", 0) else None,
-                        cognitive_load=str(item.get("cognitive_load") or "medium"),
-                        avoid_after_courses=bool(item.get("avoid_after_courses", False)),
-                        free_days_only=bool(item.get("free_days_only", False)),
-                        buffer_before_next_event_min=max(0, int(buf_raw)) if buf_raw not in (None, "") else 0,
-                    )
-                else:
-                    raw = str(item).strip()
-                    inbox_eid = ""
-                    if not raw:
-                        continue
-                    task_obj = TaskItem(raw_text=raw)
-                cleaned_tasks.append(task_obj)
-                if inbox_eid:
-                    inbox_links_by_text.setdefault(raw.lower(), set()).add(inbox_eid)
-
+            cleaned_tasks, inbox_links_by_text = self._parse_tasks_payload(tasks_list)
             if not cleaned_tasks:
-                return _err("Ajoute au moins une tâche avant de lancer la planification IA.")
+                return _err("Ajoute au moins une tâche avant de lancer la planification.")
 
+            cancel_evt = threading.Event()
             with self._lock:
+                self._generation_seq += 1
+                my_seq = self._generation_seq
+                self._cancel_generation_event = cancel_evt
                 if not self._has_synced_once:
                     self._sync_events_internal()
 
-                # Compléter la table de correspondance avec les tâches en attente dans SmartPlanner Inbox
                 for inbox_item in self._voice_inbox_tasks:
                     raw_txt = str(inbox_item.get("raw_text", "")).strip().lower()
                     eid = str(inbox_item.get("event_id", "")).strip()
                     if raw_txt and eid:
                         inbox_links_by_text.setdefault(raw_txt, set()).add(eid)
 
-                gemini = self._build_gemini_service()
-                result: SchedulingResult = generate_schedule_proposal(
-                    tasks=cleaned_tasks,
-                    events=self._events,
-                    config=self._config,
-                    gemini_service=gemini,
-                    transvilles_service=self._transvilles_service,
-                )
-                self._proposals = list(result.proposed_events)
-                self._proposal_inbox_event_ids = {}
-                for prop in self._proposals:
-                    orig_norm = prop.original_task.strip().lower()
-                    matched_ids: set[str] = set(inbox_links_by_text.get(orig_norm, ()))
-                    if not matched_ids and orig_norm:
-                        for key_txt, eids in inbox_links_by_text.items():
-                            if orig_norm in key_txt or key_txt in orig_norm:
-                                matched_ids.update(eids)
-                    if matched_ids:
-                        self._proposal_inbox_event_ids[prop.id] = matched_ids
+                events_snapshot = list(self._events)
+                config_snapshot = self._config
+                gemini = None if force_local else self._build_gemini_service()
+
+            # Appel hors verrou pour que `cancel_generation()` / `generate_proposal_local()` répondent instantanément
+            result: SchedulingResult = generate_schedule_proposal(
+                tasks=cleaned_tasks,
+                events=events_snapshot,
+                config=config_snapshot,
+                gemini_service=gemini,
+                transvilles_service=self._transvilles_service,
+                force_local=force_local,
+                cancel_event=cancel_evt,
+            )
+
+            with self._lock:
+                if my_seq == self._generation_seq or force_local:
+                    self._proposals = list(result.proposed_events)
+                    self._proposal_inbox_event_ids = {}
+                    for prop in self._proposals:
+                        orig_norm = prop.original_task.strip().lower()
+                        matched_ids: set[str] = set(inbox_links_by_text.get(orig_norm, ()))
+                        if not matched_ids and orig_norm:
+                            for key_txt, eids in inbox_links_by_text.items():
+                                if orig_norm in key_txt or key_txt in orig_norm:
+                                    matched_ids.update(eids)
+                        if matched_ids:
+                            self._proposal_inbox_event_ids[prop.id] = matched_ids
 
                 agenda = self._build_agenda_payload()
 

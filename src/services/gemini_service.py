@@ -12,12 +12,14 @@ import itertools
 import logging
 import math
 import re
+import threading
 import time
 import unicodedata
 from datetime import datetime
 from typing import Any, Sequence
 
 from google import genai
+from google.genai import types as genai_types
 from pydantic import ValidationError
 
 from src.models import (
@@ -39,8 +41,9 @@ from src.models import (
 logger = logging.getLogger("smartplanner.gemini")
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
-FALLBACK_GEMINI_MODELS = ("gemini-3.8-flash", "gemini-4-hydrogen")
-RETRY_503_DELAY_SECONDS = 2.5
+FALLBACK_GEMINI_MODELS = ("gemini-3.8-flash",)
+GEMINI_HTTP_TIMEOUT_MS = 6000
+GEMINI_GLOBAL_BUDGET_SECONDS = 10.0
 _DEPRECATED_MODEL_PREFIXES = ("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")
 _NON_TEXT_MODEL_KEYWORDS = (
     "tts",
@@ -199,7 +202,10 @@ class GeminiSchedulerService:
             raise MissingApiKeyError(
                 "Aucune clé API Gemini n'est configurée. Renseignez-la dans l'onglet Réglages."
             )
-        self._client = genai.Client(api_key=self._api_key)
+        self._client = genai.Client(
+            api_key=self._api_key,
+            http_options=genai_types.HttpOptions(timeout=GEMINI_HTTP_TIMEOUT_MS),
+        )
         return self._client
 
     @staticmethod
@@ -323,10 +329,18 @@ class GeminiSchedulerService:
         prompt: str,
         schema_cls: type[Any],
         temperature: float = 0.1,
+        cancel_event: threading.Event | None = None,
     ) -> str:
-        """Appelle Gemini en JSON structuré via `generate_content` (Free Tier) avec repli statique puis dynamique."""
+        """Appelle Gemini en JSON structuré via `generate_content` (max 2 modèles, 6s/appel, budget global 10s)."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise GeminiResponseError("Planification IA annulée par l'utilisatrice (mode rapide).")
+
         client = self._get_client()
         last_exc: Exception | None = None
+        started_at = time.monotonic()
+
+        def _budget_exceeded() -> bool:
+            return (time.monotonic() - started_at) >= GEMINI_GLOBAL_BUDGET_SECONDS
 
         # Si le client est un mock de test qui stubbe uniquement `interactions.create`, l'utiliser en premier
         if self._is_mock_interactions_only(client):
@@ -352,61 +366,60 @@ class GeminiSchedulerService:
             except Exception as exc:
                 raise GeminiResponseError(f"Erreur lors de l'appel à l'API Gemini : {exc}") from exc
 
-        # 1. Voie standard Free Tier : `client.models.generate_content(...)` avec chaîne officielle à jour
+        # 1. Voie standard Free Tier : cascade limitée à 2 modèles max (`gemini-3.5-flash-lite` -> `gemini-3.8-flash`)
         models_to_try: list[str] = []
         for m in (self._model, DEFAULT_GEMINI_MODEL, *FALLBACK_GEMINI_MODELS):
             if m and m not in models_to_try:
                 models_to_try.append(m)
+            if len(models_to_try) >= 2:
+                break
 
         saw_404_or_402 = False
 
         if hasattr(client, "models") and hasattr(client.models, "generate_content"):
             for candidate_model in models_to_try:
-                for attempt in range(2):
-                    try:
-                        response = client.models.generate_content(
-                            model=candidate_model,
-                            contents=prompt,
-                            config={
-                                "system_instruction": system_instruction,
-                                "temperature": temperature,
-                                "response_mime_type": "application/json",
-                                "response_schema": schema_cls,
-                            },
-                        )
-                        output_text = getattr(response, "text", None)
-                        if output_text and str(output_text).strip():
-                            return _strip_markdown_fences(str(output_text))
-                        last_exc = GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
-                        break
-                    except Exception as exc:
-                        last_exc = exc
-                        if self._is_503_unavailable_error(exc) and attempt == 0:
-                            logger.warning(
-                                "503 UNAVAILABLE sur %s (%s) — nouvelle tentative dans %.1fs.",
-                                candidate_model,
-                                exc,
-                                RETRY_503_DELAY_SECONDS,
-                            )
-                            if RETRY_503_DELAY_SECONDS > 0:
-                                time.sleep(RETRY_503_DELAY_SECONDS)
-                            continue
-                        if self._is_404_or_402_error(exc):
-                            saw_404_or_402 = True
-                        logger.warning(
-                            "Échec generate_content sur %s (%s) — tentative modèle de secours.",
-                            candidate_model,
-                            exc,
-                        )
-                        break
+                if cancel_event is not None and cancel_event.is_set():
+                    raise GeminiResponseError("Planification IA annulée par l'utilisatrice (mode rapide).")
+                if _budget_exceeded():
+                    logger.warning("Budget global Gemini (%.1fs) atteint — bascule locale immédiate.", GEMINI_GLOBAL_BUDGET_SECONDS)
+                    break
+                try:
+                    response = client.models.generate_content(
+                        model=candidate_model,
+                        contents=prompt,
+                        config={
+                            "system_instruction": system_instruction,
+                            "temperature": temperature,
+                            "response_mime_type": "application/json",
+                            "response_schema": schema_cls,
+                        },
+                    )
+                    output_text = getattr(response, "text", None)
+                    if output_text and str(output_text).strip():
+                        return _strip_markdown_fences(str(output_text))
+                    last_exc = GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
+                except Exception as exc:
+                    last_exc = exc
+                    if self._is_404_or_402_error(exc):
+                        saw_404_or_402 = True
+                    logger.warning(
+                        "Échec generate_content sur %s (%s) — passage immédiat au secours.",
+                        candidate_model,
+                        exc,
+                    )
+                    continue
 
-            # 1b. Découverte dynamique via `client.models.list()` en cas de 404 (déprécié) ou 402 (Free Tier)
-            if saw_404_or_402:
+            # 1b. Découverte dynamique via `client.models.list()` uniquement sur 404/402 si le budget le permet
+            if saw_404_or_402 and not _budget_exceeded() and not (cancel_event and cancel_event.is_set()):
                 dynamic_candidates = self._discover_active_flash_models(
                     client,
                     exclude=set(models_to_try),
-                )
+                )[:1]
                 for dyn_model in dynamic_candidates:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise GeminiResponseError("Planification IA annulée par l'utilisatrice (mode rapide).")
+                    if _budget_exceeded():
+                        break
                     try:
                         logger.info(
                             "Tentative de repli dynamique sur le modèle actif '%s' (via models.list).",
@@ -436,8 +449,13 @@ class GeminiSchedulerService:
                         )
                         continue
 
-        # 2. Ultime tentative via `interactions.create` si disponible sur le client
-        if hasattr(client, "interactions") and hasattr(client.interactions, "create"):
+        # 2. Ultime tentative via `interactions.create` si disponible sur le client et budget non dépassé
+        if (
+            not _budget_exceeded()
+            and not (cancel_event and cancel_event.is_set())
+            and hasattr(client, "interactions")
+            and hasattr(client.interactions, "create")
+        ):
             try:
                 interaction = client.interactions.create(
                     model=self._model,
@@ -583,6 +601,11 @@ class GeminiSchedulerService:
                     meta_parts.append(
                         f"laisser au moins {item.buffer_before_next_event_min} min libres avant l'événement suivant"
                     )
+                if item.preferred_weekday is not None:
+                    day_name = _FRENCH_WEEKDAYS[item.preferred_weekday]
+                    meta_parts.append(
+                        f"JOUR SOUHAITÉ IMPÉRATIF : {day_name} (priorité absolue sur ce jour, même s'il faut décaler une tâche Auto)"
+                    )
                 if _is_coursework_priority(raw):
                     meta_parts.append("priorité scolaire haute — échéance implicite avant le prochain lundi 08:00")
                 suffix = f" [{' | '.join(meta_parts)}]" if meta_parts else ""
@@ -617,6 +640,7 @@ class GeminiSchedulerService:
         temperature: float = 0.1,
         extra_context_notes: Sequence[str] = (),
         work_intensity: str = "balanced",
+        cancel_event: threading.Event | None = None,
     ) -> ScheduleProposal:
         """Interroge Gemini en sortie JSON structurée pour placer les tâches dans `free_slots`."""
         cleaned_tasks = [
@@ -659,6 +683,7 @@ class GeminiSchedulerService:
             prompt=prompt,
             schema_cls=ScheduleProposal,
             temperature=temperature,
+            cancel_event=cancel_event,
         )
         try:
             proposal = ScheduleProposal.model_validate_json(cleaned_json)

@@ -231,6 +231,9 @@
   // Vue 1 : Tâches & IA
   // =========================================================================
 
+  const FULL_WEEKDAY_NAMES = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+  let _generationToken = 0;
+
   function readTaskOptionsFromForm() {
     const durVal = $("task-duration-input") ? parseInt($("task-duration-input").value, 10) : NaN;
     const maxVal = $("task-max-session") ? parseInt($("task-max-session").value, 10) : NaN;
@@ -238,6 +241,9 @@
     const bufVal = $("task-buffer-next") ? parseInt($("task-buffer-next").value, 10) : 0;
     const avoidAfter = $("task-avoid-after-courses") ? $("task-avoid-after-courses").checked : false;
     const freeOnly = $("task-free-days-only") ? $("task-free-days-only").checked : false;
+    const activeWdPill = document.querySelector("#task-weekday-pills .dur-pill.active");
+    const rawWd = activeWdPill ? activeWdPill.dataset.wd : "";
+    const parsedWd = rawWd !== "" && rawWd !== undefined ? parseInt(rawWd, 10) : NaN;
     return {
       duration_minutes: Number.isFinite(durVal) && durVal >= 5 ? durVal : null,
       max_session_minutes: Number.isFinite(maxVal) && maxVal >= 15 ? maxVal : null,
@@ -245,6 +251,7 @@
       avoid_after_courses: Boolean(avoidAfter),
       free_days_only: Boolean(freeOnly),
       buffer_before_next_event_min: Number.isFinite(bufVal) && bufVal > 0 ? bufVal : 0,
+      preferred_weekday: Number.isFinite(parsedWd) && parsedWd >= 0 && parsedWd <= 6 ? parsedWd : null,
     };
   }
 
@@ -261,6 +268,7 @@
       avoid_after_courses: Boolean(opts.avoid_after_courses),
       free_days_only: Boolean(opts.free_days_only),
       buffer_before_next_event_min: opts.buffer_before_next_event_min || 0,
+      preferred_weekday: opts.preferred_weekday ?? null,
     });
     renderTasksList();
   }
@@ -325,6 +333,9 @@
             ? `<span class="task-voice-badge">Vocal Android</span>`
             : "";
           const metaBadges = [];
+          if (task.preferred_weekday !== null && task.preferred_weekday !== undefined && FULL_WEEKDAY_NAMES[task.preferred_weekday]) {
+            metaBadges.push(`<span class="task-meta-badge weekday">${FULL_WEEKDAY_NAMES[task.preferred_weekday]}</span>`);
+          }
           if (task.duration_minutes) {
             const h = Math.floor(task.duration_minutes / 60);
             const m = task.duration_minutes % 60;
@@ -521,7 +532,21 @@
     }
   }
 
-  async function handleGenerateAi() {
+  function _setGeneratingUi(active) {
+    state.isGenerating = active;
+    $("btn-generate-ai").disabled = active;
+    if ($("btn-generate-local")) $("btn-generate-local").disabled = active;
+    $("generate-spinner").classList.toggle("hidden", !active);
+    $("generate-btn-label").textContent = active
+      ? "Planification IA en cours…"
+      : "Générer mon planning avec l'IA";
+    if ($("btn-cancel-ai")) {
+      $("btn-cancel-ai").classList.toggle("hidden", !active);
+    }
+    updateConfirmButton();
+  }
+
+  async function _runProposalGeneration({ forceLocal = false } = {}) {
     const inputEl = $("task-input");
     const pending = inputEl.value.trim();
     if (pending) {
@@ -530,19 +555,21 @@
     }
 
     if (state.tasks.length === 0) {
-      showToast("Ajoute au moins une tâche avant de lancer l'IA.", "warn");
+      showToast("Ajoute au moins une tâche avant de lancer la planification.", "warn");
       inputEl.focus();
       return;
     }
 
-    state.isGenerating = true;
-    $("btn-generate-ai").disabled = true;
-    $("generate-spinner").classList.remove("hidden");
-    $("generate-btn-label").textContent = "Planification IA en cours…";
-    updateConfirmButton();
+    const myToken = ++_generationToken;
+    _setGeneratingUi(!forceLocal);
 
     try {
-      const data = await callApi("generate_proposal", state.tasks);
+      const data = forceLocal
+        ? await callApi("generate_proposal_local", state.tasks)
+        : await callApi("generate_proposal", state.tasks);
+      if (myToken !== _generationToken) {
+        return; // Une annulation / bascule mode rapide a pris le relais
+      }
       state.proposals = data.proposed_events || [];
       state.unscheduledTasks = data.unscheduled_tasks || [];
       state.partyNotes = data.party_context_notes || [];
@@ -555,19 +582,43 @@
       renderProposalsList();
 
       if (state.proposals.length > 0) {
-        showToast(`${state.proposals.length} créneau(x) proposé(s) — vérifie puis valide !`, "success");
+        showToast(
+          forceLocal
+            ? `${state.proposals.length} créneau(x) placé(s) instantanément !`
+            : `${state.proposals.length} créneau(x) proposé(s) — vérifie puis valide !`,
+          "success"
+        );
       } else if (state.unscheduledTasks.length > 0) {
         showToast("Aucune tâche n'a pu être placée sur les créneaux disponibles.", "warn");
       }
     } catch (err) {
+      if (myToken !== _generationToken) return;
       showToast(err.message, "error", 6000);
     } finally {
-      state.isGenerating = false;
-      $("btn-generate-ai").disabled = false;
-      $("generate-spinner").classList.add("hidden");
-      $("generate-btn-label").textContent = "Générer mon planning avec l'IA";
-      updateConfirmButton();
+      if (myToken === _generationToken) {
+        _setGeneratingUi(false);
+      }
     }
+  }
+
+  async function handleGenerateAi() {
+    await _runProposalGeneration({ forceLocal: false });
+  }
+
+  async function handleGenerateLocal() {
+    await _runProposalGeneration({ forceLocal: true });
+  }
+
+  async function handleCancelAiToFastMode() {
+    _generationToken++;
+    _setGeneratingUi(false);
+    try {
+      callApi("cancel_generation").catch(() => {});
+    } catch (_e) {
+      // ignore
+    }
+    showToast("Attente IA interrompue — calcul instantané en mode rapide !", "info", 3000);
+    await _runProposalGeneration({ forceLocal: true });
   }
 
   async function handleConfirmProposals() {
@@ -2206,6 +2257,12 @@
         $("task-duration-input").value = pill.dataset.dur || "";
       });
     });
+    document.querySelectorAll("#task-weekday-pills .dur-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll("#task-weekday-pills .dur-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+      });
+    });
     $("task-duration-input").addEventListener("input", () => {
       const val = $("task-duration-input").value.trim();
       document.querySelectorAll("#task-duration-pills .dur-pill").forEach((p) => {
@@ -2250,6 +2307,12 @@
     });
 
     $("btn-generate-ai").addEventListener("click", handleGenerateAi);
+    if ($("btn-generate-local")) {
+      $("btn-generate-local").addEventListener("click", handleGenerateLocal);
+    }
+    if ($("btn-cancel-ai")) {
+      $("btn-cancel-ai").addEventListener("click", handleCancelAiToFastMode);
+    }
     $("btn-confirm-proposals").addEventListener("click", handleConfirmProposals);
 
     // Délégation cases à cocher et bouton Reporter des propositions IA
