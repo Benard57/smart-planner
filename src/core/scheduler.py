@@ -43,7 +43,7 @@ from src.models import (
     ValidatedProposedEvent,
     parse_hhmm,
 )
-from src.services.gemini_service import GeminiSchedulerService
+from src.services.gemini_service import GeminiSchedulerService, GeminiServiceError
 from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
@@ -1578,8 +1578,197 @@ def validate_and_repair_proposal(
 
 
 # ---------------------------------------------------------------------------
-# 5. Orchestration complète (`generate_schedule_proposal` & `SmartScheduler`)
+# 5. Repli local déterministe & Orchestration complète (`generate_schedule_proposal` & `SmartScheduler`)
 # ---------------------------------------------------------------------------
+
+_DURATION_HOURS_MIN_RE = re.compile(r"(\d+)\s*h(?:\s*(\d{1,2}))?", re.IGNORECASE)
+_DURATION_MIN_ONLY_RE = re.compile(r"(\d+)\s*(?:min|minutes?|mn)\b", re.IGNORECASE)
+_COGNITIVE_ORDER = {"heavy": 0, "medium": 1, "light": 2}
+
+
+def _extract_duration_from_text(raw_text: str, default_minutes: int = 60) -> int:
+    """Extrait une durée approximative en minutes depuis un libellé libre (ex. '1h30', '45 min')."""
+    text = raw_text or ""
+    m_hm = _DURATION_HOURS_MIN_RE.search(text)
+    if m_hm:
+        hours = int(m_hm.group(1))
+        mins = int(m_hm.group(2) or 0)
+        total = hours * 60 + mins
+        if MIN_PROPOSED_DURATION_MINUTES <= total <= MAX_PROPOSED_DURATION_MINUTES:
+            return total
+    m_min = _DURATION_MIN_ONLY_RE.search(text)
+    if m_min:
+        total = int(m_min.group(1))
+        if MIN_PROPOSED_DURATION_MINUTES <= total <= MAX_PROPOSED_DURATION_MINUTES:
+            return total
+    return default_minutes
+
+
+def _infer_task_category(raw_text: str) -> str:
+    """Catégorise sommairement une tâche pour le repli local déterministe."""
+    norm = _normalize_text(raw_text)
+    if any(k in norm for k in ("revis", "devoir", "partiel", "cours", "td", "tp", "exam", "memoire", "rapport")):
+        return "etudes"
+    if any(k in norm for k in ("sport", "muscu", "course", "velo", "piscine", "yoga", "salle")):
+        return "sport"
+    if any(k in norm for k in ("course", "supermarche", "auchan", "picard", "otera", "leclerc", "menage", "lessive")):
+        return "courses"
+    if any(k in norm for k in ("rdv", "medecin", "banque", "caf", "impot", "admin", "dossier", "mail")):
+        return "administratif"
+    return "personnel"
+
+
+def _fallback_deterministic_schedule(
+    *,
+    tasks: Sequence[TaskInput],
+    free_slots: Sequence[FreeSlot],
+    tz: ZoneInfo,
+    break_minutes: int = 15,
+    existing_events: Sequence[CalendarEvent] = (),
+    constraint_blocks: Sequence[CalendarEvent] = (),
+    error_reason: str = "",
+) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str], str]:
+    """Place les tâches de manière 100 % déterministe dans les créneaux libres si Gemini est indisponible.
+
+    Respecte strictement :
+    - `duration_minutes` (ou durée extraite du texte, par défaut 60 min),
+    - `max_session_minutes` (découpage automatique sur plusieurs jours distincts),
+    - `avoid_after_courses` (jamais après une journée de cours),
+    - `free_days_only` (uniquement les jours sans aucun cours),
+    - `buffer_before_next_event_min` (marge avant l'événement suivant),
+    - les trajets Transvilles T1/T2, repas, sommeil et pauses déjà soustraits dans `free_slots`.
+    """
+    if not tasks:
+        return [], [], [], "Aucune tâche à planifier."
+
+    if not free_slots:
+        unscheduled = [
+            UnscheduledTask(
+                task=t.raw_text,
+                reason="Aucun créneau libre disponible sur la période demandée.",
+            )
+            for t in tasks
+        ]
+        return [], unscheduled, [], "Aucun créneau libre n'a été trouvé sur la période demandée."
+
+    course_day_windows = _build_course_day_windows(existing_events, tz)
+
+    raw_busy: list[tuple[datetime, datetime]] = []
+    for ev in existing_events:
+        if ev.is_holiday or ev.is_all_day:
+            continue
+        raw_busy.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
+    for blk in constraint_blocks:
+        raw_busy.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
+    busy_intervals = sorted(raw_busy, key=lambda pair: (pair[0], pair[1]))
+
+    remaining: list[tuple[str, datetime, datetime]] = [
+        (slot.slot_id, slot.start.astimezone(tz), slot.end.astimezone(tz))
+        for slot in free_slots
+    ]
+    original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
+    anchor_dt = free_slots[0].start.astimezone(tz)
+
+    # Trier les tâches : contraintes les plus strictes d'abord (jours libres / éviter après cours / charge lourde)
+    ordered_tasks = sorted(
+        tasks,
+        key=lambda t: (
+            0 if t.free_days_only else 1,
+            0 if t.avoid_after_courses else 1,
+            _COGNITIVE_ORDER.get(t.cognitive_load, 1),
+            -(t.duration_minutes or _extract_duration_from_text(t.raw_text)),
+        ),
+    )
+
+    validated: list[ValidatedProposedEvent] = []
+    unscheduled: list[UnscheduledTask] = []
+    guardrail_notes: list[str] = [
+        "Planification effectuée par le moteur local déterministe (API Gemini indisponible ou quota atteint)."
+    ]
+
+    for task in ordered_tasks:
+        total_dur = task.duration_minutes if task.duration_minutes is not None else _extract_duration_from_text(task.raw_text)
+        total_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, total_dur))
+        task_with_dur = task.model_copy(update={"duration_minutes": total_dur})
+        chunk_mins = task_with_dur.split_session_durations()
+        total_chunks = len(chunk_mins)
+        used_days: set[date] = set()
+        category = _infer_task_category(task.raw_text)
+
+        if total_chunks > 1:
+            guardrail_notes.append(
+                f"« {task.raw_text} » découpée automatiquement en {total_chunks} sessions "
+                f"(max {task.max_session_minutes} min/bloc)."
+            )
+
+        for idx, c_min in enumerate(chunk_mins, start=1):
+            chunk_title = f"{task.raw_text.strip()} ({idx}/{total_chunks})" if total_chunks > 1 else task.raw_text.strip()
+            desired_start = anchor_dt + timedelta(days=idx - 1)
+            relocated = _find_nearest_relocation(
+                remaining,
+                desired_start,
+                timedelta(minutes=c_min),
+                break_minutes=break_minutes,
+                original_slot_starts=original_slot_starts,
+                max_relocation_hours=24 * 14,
+                task=task_with_dur,
+                course_day_windows=course_day_windows,
+                busy_intervals=busy_intervals,
+                avoid_dates=set(used_days) if total_chunks > 1 else set(),
+            )
+            if relocated is not None:
+                sid, new_start, new_end = relocated
+                remaining = _carve_from_remaining(remaining, new_start, new_end)
+                used_days.add(new_start.date())
+                validated.append(
+                    ValidatedProposedEvent(
+                        title=chunk_title,
+                        description=f"Planifié automatiquement par le moteur local SmartPlanner ({c_min} min).",
+                        start=new_start,
+                        end=new_end,
+                        slot_id=sid,
+                        original_task=task.raw_text,
+                        rationale=(
+                            "Créneau libre sélectionné localement dans le respect de ton EDT, "
+                            "des trajets Transvilles et des contraintes de la tâche."
+                        ),
+                        category=category,
+                        selected=True,
+                        warning=None,
+                    )
+                )
+            else:
+                constraint_bits: list[str] = []
+                if task.free_days_only:
+                    constraint_bits.append("jour sans cours uniquement")
+                if task.avoid_after_courses:
+                    constraint_bits.append("éviter après une journée de cours")
+                if task.buffer_before_next_event_min > 0:
+                    constraint_bits.append(f"marge de {task.buffer_before_next_event_min} min avant l'événement suivant")
+                details = f" ({', '.join(constraint_bits)})" if constraint_bits else ""
+                unscheduled.append(
+                    UnscheduledTask(
+                        task=task.raw_text,
+                        reason=f"Aucun créneau libre de {c_min} min compatible{details} sur la période.",
+                    )
+                )
+
+    validated.sort(key=lambda ev: (ev.start, ev.end, ev.title))
+
+    err_low = (error_reason or "").lower()
+    if "402" in err_low or "payment" in err_low:
+        cause = "API Gemini (402 / quota prépayé non requis)"
+    elif "429" in err_low or "resource_exhausted" in err_low or "quota" in err_low:
+        cause = "quota Gemini atteint (429)"
+    else:
+        cause = "API Gemini momentanément indisponible"
+
+    summary = (
+        f"Mode local déterministe activé ({cause}) : "
+        f"{len(validated)} créneau(x) placé(s) en respectant tes cours, trajets Transvilles et contraintes"
+        + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
+    )
+    return validated, unscheduled, guardrail_notes, summary
 
 
 def generate_schedule_proposal(
@@ -1592,7 +1781,7 @@ def generate_schedule_proposal(
     now: datetime | None = None,
     horizon_days: int | None = None,
 ) -> SchedulingResult:
-    """Pipeline complet : contraintes -> routines -> `FreeSlot` -> Gemini -> guardrails & contraintes tâches."""
+    """Pipeline complet : contraintes -> routines -> `FreeSlot` -> Gemini (ou repli local) -> guardrails."""
     tz = config.get_zoneinfo()
     current_now = (
         now.astimezone(tz)
@@ -1650,24 +1839,39 @@ def generate_schedule_proposal(
         round_start=False,  # déjà arrondi
     )
 
-    raw_proposal = gemini_service.propose_schedule(
-        now=current_now,
-        tasks=normalized_tasks,
-        free_slots=free_slots,
-        existing_events=events_with_routines,
-        break_minutes=config.scheduling.default_break_between_tasks_minutes,
-        extra_context_notes=party_notes,
-    )
-
-    validated, unscheduled, guardrail_notes = validate_and_repair_proposal(
-        proposal=raw_proposal,
-        free_slots=free_slots,
-        tz=tz,
-        break_minutes=config.scheduling.default_break_between_tasks_minutes,
-        tasks=normalized_tasks,
-        existing_events=events_with_routines,
-        constraint_blocks=constraint_blocks,
-    )
+    try:
+        raw_proposal = gemini_service.propose_schedule(
+            now=current_now,
+            tasks=normalized_tasks,
+            free_slots=free_slots,
+            existing_events=events_with_routines,
+            break_minutes=config.scheduling.default_break_between_tasks_minutes,
+            extra_context_notes=party_notes,
+        )
+        validated, unscheduled, guardrail_notes = validate_and_repair_proposal(
+            proposal=raw_proposal,
+            free_slots=free_slots,
+            tz=tz,
+            break_minutes=config.scheduling.default_break_between_tasks_minutes,
+            tasks=normalized_tasks,
+            existing_events=events_with_routines,
+            constraint_blocks=constraint_blocks,
+        )
+        assistant_summary = raw_proposal.assistant_summary
+    except GeminiServiceError as exc:
+        logger.warning(
+            "Gemini indisponible pendant la planification (%s) — bascule automatique sur le moteur local déterministe.",
+            exc,
+        )
+        validated, unscheduled, guardrail_notes, assistant_summary = _fallback_deterministic_schedule(
+            tasks=normalized_tasks,
+            free_slots=free_slots,
+            tz=tz,
+            break_minutes=config.scheduling.default_break_between_tasks_minutes,
+            existing_events=events_with_routines,
+            constraint_blocks=constraint_blocks,
+            error_reason=str(exc),
+        )
 
     return SchedulingResult(
         window_start=window_start,
@@ -1679,7 +1883,7 @@ def generate_schedule_proposal(
         free_slots=free_slots,
         proposed_events=validated,
         unscheduled_tasks=unscheduled,
-        assistant_summary=raw_proposal.assistant_summary,
+        assistant_summary=assistant_summary,
         party_context_notes=party_notes,
         guardrail_notes=guardrail_notes,
     )

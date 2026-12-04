@@ -206,3 +206,25 @@ def test_bridge_meal_plan_preview_and_apply_merges_with_existing_groceries(tmp_p
     assert by_name["Blancs de poulet"].quantity == "1 kg"
     assert by_name["Riz basmati"].store == "E.Leclerc Express"
     assert by_name["Riz basmati"].quantity == "500 g"
+
+
+def test_meals_to_groceries_local_fallback_on_402_or_429() -> None:
+    """Vérifie le repli local déterministe de `meals_to_groceries` si Gemini renvoie 402 ou 429."""
+
+    class FailingModels:
+        def generate_content(self, *, model: str, contents: str, config: dict):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: Free Tier quota exceeded")
+
+    fake_client = SimpleNamespace(models=FailingModels())
+    gemini = GeminiSchedulerService(api_key="AIza-test", client=fake_client)
+    meals = [
+        MealPlanEntry(dish_name="Poulet curry riz", meal_type="dinner", servings=2),
+        MealPlanEntry(dish_name="Poêlée de légumes & steaks hachés", meal_type="lunch", servings=2),
+    ]
+
+    proposal = gemini.meals_to_groceries(meals, available_stores=default_valenciennes_stores())
+    assert len(proposal.ingredients) >= 4
+    assert "hors-ligne" in proposal.summary.lower() or "local" in proposal.summary.lower()
+    stores_used = {ing.store for ing in proposal.ingredients}
+    assert stores_used <= {"Otera", "Picard", "E.Leclerc Express", "Auchan"}
+    assert all(ing.quantity.strip() for ing in proposal.ingredients)

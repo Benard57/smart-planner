@@ -792,3 +792,88 @@ def test_dynamic_recurring_rules_follow_last_course_and_block_free_slots() -> No
     sent_prompt = fake_client.interactions.create.call_args.kwargs["input"]
     assert "Cours particulier" in sent_prompt
     assert "[Récurrent]" in sent_prompt
+
+
+def test_generate_schedule_proposal_deterministic_fallback_on_402_payment_required() -> None:
+    """Vérifie le repli local déterministe si Gemini renvoie 402 payment_required ou 429 RESOURCE_EXHAUSTED."""
+    from src.models import TaskInput
+    from src.services.gemini_service import GeminiResponseError
+
+    cfg = AppConfig()
+    events = [
+        # Vendredi 4 déc 2026 : journée de cours 08h30–16h00 (+ trajets Transvilles T1/T2)
+        CalendarEvent(
+            id="course-fri",
+            title="CM ALGORITHMIQUE",
+            start=_dt(2026, 12, 4, 8, 30),
+            end=_dt(2026, 12, 4, 16, 0),
+            source=EventSource.ICS_TIMETABLE,
+            course_type=CourseType.CM,
+            campus="Campus Mont Houy",
+        ),
+        # Samedi 5 déc 2026 : événement perso 15h00–16h00 (pour tester buffer_before_next_event_min)
+        CalendarEvent(
+            id="perso-sat",
+            title="Café amis",
+            start=_dt(2026, 12, 5, 15, 0),
+            end=_dt(2026, 12, 5, 16, 0),
+            source=EventSource.GOOGLE_PERSONAL,
+        ),
+    ]
+
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError(
+        "Erreur lors de l'appel à l'API Gemini : 402 payment_required"
+    )
+
+    tasks = [
+        TaskInput(
+            raw_text="Travailler devoirs",
+            duration_minutes=180,
+            max_session_minutes=60,
+            cognitive_load="medium",
+        ),
+        TaskInput(
+            raw_text="Réviser partiel chimie",
+            duration_minutes=90,
+            cognitive_load="heavy",
+            avoid_after_courses=True,
+            free_days_only=True,
+            buffer_before_next_event_min=30,
+        ),
+    ]
+
+    result = generate_schedule_proposal(
+        tasks=tasks,
+        events=events,
+        config=cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 4, 8, 0),
+        horizon_days=5,
+    )
+
+    # 3 sessions de 1h pour "Travailler devoirs" + 1 session de 1h30 pour "Réviser partiel chimie"
+    assert len(result.proposed_events) == 4
+    assert result.unscheduled_tasks == []
+    assert "local" in result.assistant_summary.lower()
+    assert any("moteur local" in note.lower() for note in result.guardrail_notes)
+
+    devoirs_events = [ev for ev in result.proposed_events if "Travailler devoirs" in ev.title]
+    assert len(devoirs_events) == 3
+    assert all(int((ev.end - ev.start).total_seconds() // 60) == 60 for ev in devoirs_events)
+    assert len({ev.start.date() for ev in devoirs_events}) == 3  # réparti sur 3 jours distincts
+
+    chimie_events = [ev for ev in result.proposed_events if "chimie" in ev.title.lower()]
+    assert len(chimie_events) == 1
+    chimie = chimie_events[0]
+    assert int((chimie.end - chimie.start).total_seconds() // 60) == 90
+    # Jamais placé le vendredi 4 déc (jour de cours)
+    assert chimie.start.date() != _dt(2026, 12, 4, 0, 0).date()
+    # Si placé avant "Café amis" (15h00 samedi), doit laisser au moins 30 min de marge
+    if chimie.start.date() == _dt(2026, 12, 5, 0, 0).date() and chimie.end <= _dt(2026, 12, 5, 15, 0):
+        assert chimie.end <= _dt(2026, 12, 5, 14, 30)
+
+    # Aucun chevauchement entre les événements proposés
+    sorted_ev = sorted(result.proposed_events, key=lambda e: (e.start, e.end))
+    for prev_ev, next_ev in zip(sorted_ev, sorted_ev[1:]):
+        assert prev_ev.end <= next_ev.start

@@ -691,10 +691,69 @@ def test_google_calendar_voice_inbox_create_fetch_and_delete(tmp_path: Path) -> 
 
 
 def test_resolve_gemini_model_upgrades_deprecated() -> None:
-    assert resolve_gemini_model("gemini-2.5-flash") == DEFAULT_GEMINI_MODEL
-    assert resolve_gemini_model("gemini-2.0-flash") == DEFAULT_GEMINI_MODEL
+    assert DEFAULT_GEMINI_MODEL == "gemini-2.5-flash"
+    assert resolve_gemini_model("gemini-1.5-flash") == DEFAULT_GEMINI_MODEL
+    assert resolve_gemini_model("gemini-1.5-pro") == DEFAULT_GEMINI_MODEL
+    assert resolve_gemini_model("gemini-2.5-flash") == "gemini-2.5-flash"
+    assert resolve_gemini_model("gemini-2.0-flash") == "gemini-2.0-flash"
     assert resolve_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
     assert resolve_gemini_model("") == DEFAULT_GEMINI_MODEL
+
+
+def test_gemini_service_uses_generate_content_free_tier_and_falls_back_to_2_0_flash() -> None:
+    """Vérifie l'appel standard `models.generate_content` (gemini-2.5-flash) et le repli vers gemini-2.0-flash sur 402."""
+    fake_payload = {
+        "proposed_events": [
+            {
+                "title": "Réviser l'algèbre",
+                "description": "Exercices du TD 3.",
+                "start_iso": "2026-12-04T14:00:00+01:00",
+                "end_iso": "2026-12-04T15:30:00+01:00",
+                "slot_id": "S1",
+                "original_task": "Réviser l'algèbre 1h30",
+                "rationale": "Créneau calme vendredi après-midi.",
+                "category": "revisions",
+            }
+        ],
+        "unscheduled_tasks": [],
+        "assistant_summary": "Révision placée vendredi après-midi via generate_content.",
+    }
+
+    called_models: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, *, model: str, contents: str, config: dict):
+            called_models.append(model)
+            assert config["response_mime_type"] == "application/json"
+            if model == "gemini-2.5-flash":
+                raise RuntimeError("402 payment_required: quota preview")
+            return SimpleNamespace(text=json.dumps(fake_payload, ensure_ascii=False))
+
+    fake_client = SimpleNamespace(models=FakeModels())
+    service = GeminiSchedulerService(
+        api_key="AIza-free-tier-key",
+        model="gemini-2.5-flash",
+        client=fake_client,
+    )
+    now = datetime(2026, 12, 4, 10, 0, tzinfo=PARIS)
+    slots = [
+        FreeSlot(
+            slot_id="S1",
+            start=datetime(2026, 12, 4, 14, 0, tzinfo=PARIS),
+            end=datetime(2026, 12, 4, 18, 0, tzinfo=PARIS),
+            day_label="Vendredi 04/12",
+        )
+    ]
+
+    proposal = service.propose_schedule(
+        now=now,
+        tasks=[TaskInput(raw_text="Réviser l'algèbre 1h30")],
+        free_slots=slots,
+    )
+
+    assert called_models == ["gemini-2.5-flash", "gemini-2.0-flash"]
+    assert len(proposal.proposed_events) == 1
+    assert proposal.proposed_events[0].title == "Réviser l'algèbre"
 
 
 def test_gemini_service_missing_api_key_raises() -> None:

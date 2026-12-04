@@ -114,6 +114,12 @@ class ConfigManager:
         new_transport = transport.model_copy(update=updates)
         return config.model_copy(update={"transport": new_transport}), True
 
+    def _migrate_gemini_model(self, config: AppConfig) -> tuple[AppConfig, bool]:
+        """Migre l'ancien modèle payant `gemini-4-hydrogen` vers `gemini-2.5-flash` (Free Tier)."""
+        if (config.gemini_model or "").strip() in ("gemini-4-hydrogen", ""):
+            return config.model_copy(update={"gemini_model": "gemini-2.5-flash"}), True
+        return config, False
+
     def _backup_corrupt_file(self, path: Path) -> Path | None:
         """Renomme un `config.json` illisible afin de ne pas perdre silencieusement le contenu."""
         if not path.is_file():
@@ -155,13 +161,16 @@ class ConfigManager:
             config, hydrated = self._hydrate_default_api_key(config)
             config, stores_migrated = self._migrate_default_stores(config)
             config, transport_migrated = self._migrate_transport_config(config)
-            if hydrated or stores_migrated or transport_migrated:
+            config, model_migrated = self._migrate_gemini_model(config)
+            if hydrated or stores_migrated or transport_migrated or model_migrated:
                 if hydrated:
                     logger.info("Clé API Gemini par défaut hydratée dans %s", path)
                 if stores_migrated:
                     logger.info("Magasins Chemin Vert (Picard / E.Leclerc Express) mis à jour dans %s", path)
                 if transport_migrated:
                     logger.info("Paramètres trajet Nungesser (9 min à pied) migrés dans %s", path)
+                if model_migrated:
+                    logger.info("Modèle Gemini migré vers gemini-2.5-flash (Free Tier) dans %s", path)
                 return self.save(config)
 
             self._cached_config = config.model_copy(deep=True)
