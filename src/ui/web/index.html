@@ -322,13 +322,79 @@
         <header class="page-header">
           <div>
             <h1>Courses &amp; Trajet multi-magasins</h1>
-            <p class="page-subtitle">Associe tes articles à tes magasins favoris — l'IA trie par rayons et optimise la boucle depuis ton campus ou domicile.</p>
+            <p class="page-subtitle">Prépare ton menu de la semaine ou associe tes articles à tes magasins favoris — l'IA génère les ingrédients, trie par rayons et optimise la boucle.</p>
           </div>
           <select id="sel-grocery-departure" class="input" style="width: auto; min-width: 220px;">
             <option value="auto">Départ auto (fin de cours ou domicile)</option>
             <option value="home">Départ : 14 rue Jean Bernier</option>
           </select>
         </header>
+
+        <!-- Menu de la semaine -> Liste de courses -->
+        <div class="card meal-plan-card" id="card-meal-plan">
+          <div class="card-head-row">
+            <div>
+              <h2>Menu de la semaine → Liste de courses</h2>
+              <p class="card-desc">Saisis tes plats (déjeuners / dîners &amp; portions) ou demande des idées à l'IA pour extraire les ingrédients par magasin.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btn-suggest-meals" type="button">
+              <span class="btn-spinner hidden" id="suggest-meals-spinner"></span>
+              <span>✨ Suggérer un menu IA</span>
+            </button>
+          </div>
+
+          <div class="meal-add-row">
+            <input
+              type="text"
+              id="meal-dish-input"
+              class="input"
+              placeholder="Plat (ex : Poulet curry riz, Pâtes bolognaise, Quiche lorraine...)"
+              autocomplete="off"
+            />
+            <select id="meal-type-select" class="input">
+              <option value="dinner" selected>Dîner</option>
+              <option value="lunch">Déjeuner</option>
+            </select>
+            <input
+              type="number"
+              id="meal-servings-input"
+              class="input"
+              min="1"
+              max="12"
+              value="2"
+              title="Nombre de portions"
+            />
+            <button class="btn btn-secondary" id="btn-add-meal" type="button">Ajouter plat</button>
+          </div>
+
+          <div class="composer-footer">
+            <div class="examples-bar">
+              <span class="examples-label">Idées :</span>
+              <button class="chip meal-chip" type="button" data-dish="Poulet curry riz" data-type="dinner" data-servings="2">+ Poulet curry riz</button>
+              <button class="chip meal-chip" type="button" data-dish="Pâtes bolognaise" data-type="dinner" data-servings="2">+ Pâtes bolognaise</button>
+              <button class="chip meal-chip" type="button" data-dish="Poêlée de légumes & steaks hachés" data-type="lunch" data-servings="2">+ Poêlée &amp; steaks</button>
+              <button class="chip meal-chip" type="button" data-dish="Quiche lorraine" data-type="dinner" data-servings="4">+ Quiche lorraine</button>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-meals-to-groceries" type="button">
+              <span class="btn-spinner hidden" id="meals-groceries-spinner"></span>
+              <span id="meals-groceries-btn-label">Générer les ingrédients vers ma liste de courses</span>
+            </button>
+          </div>
+
+          <div class="meals-chips-list" id="meals-list-container"></div>
+
+          <!-- Aperçu avant ajout définitif dans la liste de courses -->
+          <div class="meal-preview-box hidden" id="meal-ingredients-preview">
+            <div class="meal-preview-header">
+              <strong id="meal-preview-summary">Aperçu des ingrédients générés</strong>
+              <div class="btn-group">
+                <button class="btn btn-primary btn-sm" id="btn-confirm-meal-groceries" type="button">Confirmer et ajouter à ma liste de courses</button>
+                <button class="btn btn-secondary btn-sm" id="btn-cancel-meal-preview" type="button">Annuler</button>
+              </div>
+            </div>
+            <div class="meal-preview-items" id="meal-preview-list"></div>
+          </div>
+        </div>
 
         <div class="card composer-card">
           <div class="grocery-add-row">

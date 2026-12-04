@@ -38,6 +38,11 @@
     favoriteStores: [],
     groceryItems: [],
     groceryPlan: null,
+    mealPlan: [],
+    mealPreviewItems: [],
+    mealPreviewSummary: "",
+    isGeneratingMealGroceries: false,
+    isSuggestingMeals: false,
     voiceInboxExists: false,
     voiceInboxTasks: [],
     dismissedInboxIds: new Set(),
@@ -993,9 +998,12 @@
     state.categoryColors = { ...(cfg.category_colors || {}) };
     state.favoriteStores = Array.isArray(cfg.favorite_stores) ? cfg.favorite_stores : [];
     state.groceryItems = Array.isArray(cfg.grocery_items) ? cfg.grocery_items.map((g) => ({ ...g })) : [];
+    state.mealPlan = Array.isArray(cfg.meal_plan) ? cfg.meal_plan.map((m) => ({ ...m })) : [];
 
     applyThemeAndColors(state.themePreset, state.categoryColors);
     populateStoreSelect();
+    renderMealsList();
+    renderMealIngredientsPreview();
     renderGroceryList();
     renderSettingsGoogleStatus();
     renderIcsCacheStatus();
@@ -1071,6 +1079,154 @@
   // =========================================================================
   // Vue : Courses & Trajet multi-magasins
   // =========================================================================
+
+  // =========================================================================
+  // Vue : Menu de la semaine & Courses multi-magasins
+  // =========================================================================
+
+  let _mealSeq = 1;
+
+  function addMealEntry(dishName, mealType = "dinner", servings = 2) {
+    const clean = String(dishName || "").trim();
+    if (!clean) return;
+    state.mealPlan.push({
+      id: `m-${_mealSeq++}`,
+      dish_name: clean,
+      meal_type: mealType === "lunch" ? "lunch" : "dinner",
+      servings: Math.max(1, Math.min(12, parseInt(servings, 10) || 2)),
+    });
+    renderMealsList();
+  }
+
+  function removeMealEntry(mealId) {
+    state.mealPlan = state.mealPlan.filter((m) => m.id !== mealId);
+    renderMealsList();
+  }
+
+  function renderMealsList() {
+    const container = $("meals-list-container");
+    if (!container) return;
+    if (!state.mealPlan || state.mealPlan.length === 0) {
+      container.innerHTML = `<span class="routines-empty">Aucun plat ajouté — clique sur une idée ou saisis ton menu ci-dessus.</span>`;
+      return;
+    }
+    container.innerHTML = state.mealPlan
+      .map((m) => {
+        const typeLbl = m.meal_type === "lunch" ? "Déjeuner" : "Dîner";
+        return `
+          <span class="meal-pill">
+            <strong>${escapeHtml(m.dish_name)}</strong>
+            <span class="meal-pill-meta">${typeLbl} · ${m.servings}p</span>
+            <button class="meal-pill-del" type="button" data-meal-del="${escapeHtml(m.id)}" title="Retirer">✕</button>
+          </span>
+        `;
+      })
+      .join("");
+  }
+
+  function renderMealIngredientsPreview() {
+    const box = $("meal-ingredients-preview");
+    const listEl = $("meal-preview-list");
+    const summaryEl = $("meal-preview-summary");
+    if (!box || !listEl) return;
+
+    if (!state.mealPreviewItems || state.mealPreviewItems.length === 0) {
+      box.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    if (summaryEl) {
+      summaryEl.textContent = state.mealPreviewSummary || `Aperçu : ${state.mealPreviewItems.length} ingrédient(s)`;
+    }
+
+    listEl.innerHTML = state.mealPreviewItems
+      .map((item) => {
+        const mergeTag = item.will_merge
+          ? `<span class="meal-merge-tag" title="Total après fusion : ${escapeHtml(item.merged_quantity)}">Fusion → ${escapeHtml(item.merged_quantity)}</span>`
+          : "";
+        return `
+          <label class="meal-preview-item">
+            <input type="checkbox" class="meal-preview-check" data-preview-id="${escapeHtml(item.id)}" ${item.selected ? "checked" : ""} />
+            <div>
+              <strong>${escapeHtml(item.name)}</strong>
+              <span class="hint-text">(${escapeHtml(item.quantity)})</span>
+              <span class="pill pill-courses" style="margin-left:5px;">${escapeHtml(item.store)}</span>
+            </div>
+            ${mergeTag}
+          </label>
+        `;
+      })
+      .join("");
+  }
+
+  async function handleSuggestWeeklyMeals() {
+    if (state.isSuggestingMeals) return;
+    state.isSuggestingMeals = true;
+    $("suggest-meals-spinner").classList.remove("hidden");
+    $("btn-suggest-meals").disabled = true;
+    try {
+      const servings = parseInt($("meal-servings-input").value, 10) || 2;
+      const data = await callApi("suggest_weekly_meals", servings);
+      const suggested = Array.isArray(data.meals) ? data.meals : [];
+      suggested.forEach((m) => addMealEntry(m.dish_name, m.meal_type, m.servings));
+      showToast(`${suggested.length} plat(s) ajouté(s) au menu de la semaine !`, "success");
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isSuggestingMeals = false;
+      $("suggest-meals-spinner").classList.add("hidden");
+      $("btn-suggest-meals").disabled = false;
+    }
+  }
+
+  async function handleGenerateGroceriesFromMeals() {
+    if (state.isGeneratingMealGroceries) return;
+    if (!state.mealPlan || state.mealPlan.length === 0) {
+      showToast("Ajoute d'abord au moins un plat au menu de la semaine.", "warn");
+      return;
+    }
+    state.isGeneratingMealGroceries = true;
+    $("meals-groceries-spinner").classList.remove("hidden");
+    $("btn-meals-to-groceries").disabled = true;
+    $("meals-groceries-btn-label").textContent = "Extraction des ingrédients…";
+    try {
+      const data = await callApi("generate_groceries_from_meals", state.mealPlan, state.groceryItems);
+      state.mealPreviewItems = Array.isArray(data.ingredients) ? data.ingredients : [];
+      state.mealPreviewSummary = data.summary || "";
+      renderMealIngredientsPreview();
+      showToast(`${state.mealPreviewItems.length} ingrédient(s) prêts — vérifie puis confirme !`, "info");
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isGeneratingMealGroceries = false;
+      $("meals-groceries-spinner").classList.add("hidden");
+      $("btn-meals-to-groceries").disabled = false;
+      $("meals-groceries-btn-label").textContent = "Générer les ingrédients vers ma liste de courses";
+    }
+  }
+
+  async function handleConfirmMealGroceries() {
+    const selected = (state.mealPreviewItems || []).filter((it) => it.selected);
+    if (selected.length === 0) {
+      showToast("Coche au moins un ingrédient à ajouter.", "warn");
+      return;
+    }
+    try {
+      const data = await callApi("apply_meal_groceries", selected, state.groceryItems);
+      state.groceryItems = Array.isArray(data.grocery_items) ? data.grocery_items : state.groceryItems;
+      state.mealPreviewItems = [];
+      state.mealPreviewSummary = "";
+      renderMealIngredientsPreview();
+      renderGroceryList();
+      const parts = [];
+      if (data.added_count > 0) parts.push(`${data.added_count} ajouté(s)`);
+      if (data.merged_count > 0) parts.push(`${data.merged_count} fusionné(s)`);
+      showToast(`Liste de courses mise à jour (${parts.join(", ")}) !`, "success");
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    }
+  }
 
   const STORE_PRESETS = [
     { name: "Otera", area: "Aulnoy-lez-Valenciennes (Zone Mont Houy)" },
@@ -1672,7 +1828,7 @@
         $("task-avoid-after-courses").checked = true;
       }
     });
-    document.querySelectorAll(".chip:not(.grocery-chip)").forEach((chip) => {
+    document.querySelectorAll(".chip:not(.grocery-chip):not(.meal-chip)").forEach((chip) => {
       chip.addEventListener("click", () => addTask(chip.dataset.example, {}));
     });
     $("btn-clear-tasks").addEventListener("click", () => {
@@ -1800,7 +1956,45 @@
       $("btn-toggle-key").textContent = hidden ? "Masquer" : "Afficher";
     });
 
-    // Vue Courses & Trajet
+    // Vue Menu de la semaine & Courses & Trajet
+    const submitMealInput = () => {
+      const inp = $("meal-dish-input");
+      addMealEntry(inp.value, $("meal-type-select").value, $("meal-servings-input").value);
+      inp.value = "";
+      inp.focus();
+    };
+    $("btn-add-meal").addEventListener("click", submitMealInput);
+    $("meal-dish-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitMealInput();
+      }
+    });
+    document.querySelectorAll(".meal-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        addMealEntry(chip.dataset.dish, chip.dataset.type || "dinner", chip.dataset.servings || 2);
+      });
+    });
+    $("meals-list-container").addEventListener("click", (ev) => {
+      const del = ev.target.closest("button[data-meal-del]");
+      if (del) removeMealEntry(del.dataset.mealDel);
+    });
+    $("btn-suggest-meals").addEventListener("click", handleSuggestWeeklyMeals);
+    $("btn-meals-to-groceries").addEventListener("click", handleGenerateGroceriesFromMeals);
+    $("btn-confirm-meal-groceries").addEventListener("click", handleConfirmMealGroceries);
+    $("btn-cancel-meal-preview").addEventListener("click", () => {
+      state.mealPreviewItems = [];
+      state.mealPreviewSummary = "";
+      renderMealIngredientsPreview();
+    });
+    $("meal-preview-list").addEventListener("change", (ev) => {
+      if (!ev.target.classList.contains("meal-preview-check")) return;
+      const pid = ev.target.dataset.previewId;
+      state.mealPreviewItems = state.mealPreviewItems.map((it) =>
+        it.id === pid ? { ...it, selected: ev.target.checked } : it
+      );
+    });
+
     const submitGroceryInput = () => {
       const inp = $("grocery-item-input");
       const qty = $("grocery-qty-input");

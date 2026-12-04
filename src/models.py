@@ -773,6 +773,57 @@ class GroceryItemInput(BaseModel):
         return value.strip()
 
 
+class MealPlanEntry(BaseModel):
+    """Plat prévu dans le menu hebdomadaire (Déjeuner ou Dîner avec nombre de portions)."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    dish_name: str = Field(..., min_length=1)
+    meal_type: Literal["lunch", "dinner"] = "dinner"
+    day_label: str = ""
+    servings: Annotated[int, Field(ge=1, le=12)] = 2
+
+    @field_validator("dish_name", "day_label")
+    @classmethod
+    def _strip_meal_strings(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("dish_name")
+    @classmethod
+    def _require_dish_name(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Le nom du plat ne peut pas être vide.")
+        return value
+
+
+class MealGroceryIngredient(BaseModel):
+    """Ingrédient concret extrait d'un menu hebdomadaire avec quantité/unité et magasin cible."""
+
+    name: str = Field(..., min_length=1, description="Nom précis de l'ingrédient (ex: Blancs de poulet, Riz basmati).")
+    quantity: str = Field(..., min_length=1, description="Quantité et unité précises (ex: 400 g, 6 œufs, 1 L, 2 boîtes).")
+    store: str = Field(..., min_length=1, description="Magasin favori le plus pertinent (Otera, Picard, E.Leclerc Express, Auchan…).")
+    aisle: str = Field(default="Épicerie", description="Rayon du magasin (Fruits & Légumes, Boucherie/Frais, Surgelés, Crèmerie, Épicerie).")
+    from_meals: list[str] = Field(default_factory=list, description="Plats du menu utilisant cet ingrédient.")
+
+    @field_validator("name", "quantity", "store", "aisle")
+    @classmethod
+    def _strip_ingredient_fields(cls, value: str) -> str:
+        return value.strip()
+
+
+class MealsToGroceriesProposal(BaseModel):
+    """Sortie structurée de l'IA convertissant un menu hebdomadaire en ingrédients par magasin."""
+
+    ingredients: list[MealGroceryIngredient] = Field(default_factory=list)
+    summary: str = ""
+
+
+class WeeklyMealPlanProposal(BaseModel):
+    """Proposition de menu hebdomadaire générée par l'IA."""
+
+    meals: list[MealPlanEntry] = Field(default_factory=list)
+    summary: str = ""
+
+
 class GroceryAisleGroup(BaseModel):
     """Groupe d'articles triés par rayon à l'intérieur d'un magasin."""
 
@@ -839,6 +890,7 @@ class AppConfig(BaseModel):
     category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))
     favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)
     grocery_items: list[GroceryItemInput] = Field(default_factory=list)
+    meal_plan: list[MealPlanEntry] = Field(default_factory=list)
 
     @field_validator("theme_preset")
     @classmethod

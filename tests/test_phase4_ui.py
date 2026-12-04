@@ -76,6 +76,10 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "task-buffer-next" in parser.ids
     assert "card-routines" in parser.ids
     assert "routines-tracker-list" in parser.ids
+    assert "card-meal-plan" in parser.ids
+    assert "btn-meals-to-groceries" in parser.ids
+    assert "meal-ingredients-preview" in parser.ids
+    assert "btn-confirm-meal-groceries" in parser.ids
     assert "btn-confirm-proposals" in parser.ids
     assert "input-course-grace" in parser.ids
     assert "card-transit" in parser.ids
@@ -145,6 +149,9 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "sync_dynamic_rules",
         "optimize_groceries",
         "confirm_grocery_slot",
+        "generate_groceries_from_meals",
+        "apply_meal_groceries",
+        "suggest_weekly_meals",
     ):
         assert method in js_text
 

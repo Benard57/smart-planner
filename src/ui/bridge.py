@@ -42,6 +42,7 @@ from src.models import (
     EventSource,
     GoogleCalendarInfo,
     GroceryItemInput,
+    MealPlanEntry,
     RoutineHabit,
     STORE_PRESETS,
     THEME_PRESETS,
@@ -49,7 +50,12 @@ from src.models import (
     TaskItem,
     ValidatedProposedEvent,
 )
-from src.services.gemini_service import GeminiSchedulerService
+from src.services.gemini_service import (
+    GeminiSchedulerService,
+    _norm_grocery_key,
+    add_quantities,
+    merge_grocery_items,
+)
 from src.services.google_calendar import GoogleCalendarService, VOICE_INBOX_CALENDAR_NAME
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
@@ -916,6 +922,165 @@ class SmartPlannerBridge:
                 return _ok(proposal.model_dump(mode="json"))
         except Exception as exc:
             logger.exception("Erreur lors de optimize_groceries")
+            return _err(str(exc))
+
+    def suggest_weekly_meals(self, servings: int = 2) -> dict[str, Any]:
+        """Génère des suggestions de plats hebdomadaires via Gemini."""
+        try:
+            with self._lock:
+                gemini = self._build_gemini_service()
+                proposal = gemini.suggest_weekly_meals(servings=max(1, min(12, int(servings))))
+                return _ok(proposal.model_dump(mode="json"))
+        except Exception as exc:
+            logger.exception("Erreur lors de suggest_weekly_meals")
+            return _err(f"Impossible de générer un menu hebdomadaire : {exc}")
+
+    def generate_groceries_from_meals(
+        self,
+        meals_list: list[Any],
+        current_grocery_items: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        """Convertit le menu de la semaine en aperçu d'ingrédients par magasin avant fusion."""
+        try:
+            if not isinstance(meals_list, list):
+                return _err("Liste de plats invalide.")
+
+            cleaned_meals: list[MealPlanEntry] = []
+            for raw in meals_list:
+                if isinstance(raw, dict):
+                    dish = str(raw.get("dish_name") or raw.get("name") or "").strip()
+                    if not dish:
+                        continue
+                    cleaned_meals.append(
+                        MealPlanEntry(
+                            id=str(raw.get("id") or "").strip() or MealPlanEntry(dish_name=dish).id,
+                            dish_name=dish,
+                            meal_type="lunch" if str(raw.get("meal_type", "")).lower() == "lunch" else "dinner",
+                            day_label=str(raw.get("day_label", "")).strip(),
+                            servings=max(1, min(12, int(raw.get("servings") or 2))),
+                        )
+                    )
+                else:
+                    dish = str(raw).strip()
+                    if dish:
+                        cleaned_meals.append(MealPlanEntry(dish_name=dish))
+
+            if not cleaned_meals:
+                return _err("Ajoute au moins un plat au menu de la semaine.")
+
+            with self._lock:
+                updated_cfg = self._config.model_copy(update={"meal_plan": cleaned_meals})
+                self._config = self._config_manager.save(updated_cfg)
+
+                existing_items: list[GroceryItemInput] = list(self._config.grocery_items)
+                if isinstance(current_grocery_items, list):
+                    existing_items = []
+                    for it in current_grocery_items:
+                        if isinstance(it, dict) and str(it.get("name", "")).strip():
+                            existing_items.append(
+                                GroceryItemInput(
+                                    id=str(it.get("id") or "").strip() or GroceryItemInput(name="x", store="Otera").id,
+                                    name=str(it["name"]).strip(),
+                                    store=str(it.get("store") or "Otera").strip(),
+                                    quantity=str(it.get("quantity") or "").strip(),
+                                )
+                            )
+
+                existing_by_key = {_norm_grocery_key(it.name): it for it in existing_items}
+
+                gemini = self._build_gemini_service()
+                proposal = gemini.meals_to_groceries(
+                    meals=cleaned_meals,
+                    available_stores=self._config.favorite_stores,
+                )
+
+                preview_items: list[dict[str, Any]] = []
+                for idx, ing in enumerate(proposal.ingredients):
+                    k = _norm_grocery_key(ing.name)
+                    existing_match = existing_by_key.get(k)
+                    merged_qty = (
+                        add_quantities(existing_match.quantity, ing.quantity)
+                        if existing_match is not None
+                        else ing.quantity
+                    )
+                    preview_items.append(
+                        {
+                            "id": f"mi-{idx + 1}",
+                            "name": ing.name,
+                            "quantity": ing.quantity,
+                            "store": existing_match.store if existing_match is not None else ing.store,
+                            "aisle": ing.aisle,
+                            "from_meals": list(ing.from_meals),
+                            "will_merge": existing_match is not None,
+                            "existing_quantity": existing_match.quantity if existing_match is not None else "",
+                            "merged_quantity": merged_qty,
+                            "selected": True,
+                        }
+                    )
+
+                return _ok(
+                    {
+                        "meals": [m.model_dump(mode="json") for m in cleaned_meals],
+                        "ingredients": preview_items,
+                        "summary": proposal.summary,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de generate_groceries_from_meals")
+            return _err(str(exc))
+
+    def apply_meal_groceries(
+        self,
+        selected_ingredients: list[Any],
+        current_grocery_items: list[Any] | None = None,
+    ) -> dict[str, Any]:
+        """Fusionne les ingrédients confirmés dans la liste de courses et persiste `config.json`."""
+        try:
+            if not isinstance(selected_ingredients, list):
+                return _err("Liste d'ingrédients invalide.")
+
+            incoming: list[GroceryItemInput] = []
+            for raw in selected_ingredients:
+                if not isinstance(raw, dict):
+                    continue
+                if raw.get("selected") is False:
+                    continue
+                name = str(raw.get("name", "")).strip()
+                store = str(raw.get("store", "")).strip() or "Otera"
+                qty = str(raw.get("quantity", "")).strip()
+                if name:
+                    incoming.append(GroceryItemInput(name=name, store=store, quantity=qty))
+
+            if not incoming:
+                return _err("Sélectionne au moins un ingrédient à ajouter.")
+
+            with self._lock:
+                base_items: list[GroceryItemInput] = list(self._config.grocery_items)
+                if isinstance(current_grocery_items, list):
+                    base_items = []
+                    for it in current_grocery_items:
+                        if isinstance(it, dict) and str(it.get("name", "")).strip():
+                            base_items.append(
+                                GroceryItemInput(
+                                    id=str(it.get("id") or "").strip() or GroceryItemInput(name="x", store="Otera").id,
+                                    name=str(it["name"]).strip(),
+                                    store=str(it.get("store") or "Otera").strip(),
+                                    quantity=str(it.get("quantity") or "").strip(),
+                                )
+                            )
+
+                merged, added_count, merged_count = merge_grocery_items(base_items, incoming)
+                updated_cfg = self._config.model_copy(update={"grocery_items": merged})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "grocery_items": [g.model_dump(mode="json") for g in merged],
+                        "added_count": added_count,
+                        "merged_count": merged_count,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de apply_meal_groceries")
             return _err(str(exc))
 
     def confirm_grocery_slot(self, slot_data: dict[str, Any]) -> dict[str, Any]:

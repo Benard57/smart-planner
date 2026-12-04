@@ -11,6 +11,7 @@ import itertools
 import logging
 import math
 import re
+import unicodedata
 from datetime import datetime
 from typing import Any, Sequence
 
@@ -24,8 +25,13 @@ from src.models import (
     GroceryItemInput,
     GroceryOptimizationProposal,
     GroceryStore,
+    MealGroceryIngredient,
+    MealPlanEntry,
+    MealsToGroceriesProposal,
     ScheduleProposal,
     TaskInput,
+    WeeklyMealPlanProposal,
+    default_valenciennes_stores,
 )
 
 logger = logging.getLogger("smartplanner.gemini")
@@ -430,6 +436,305 @@ class GeminiSchedulerService:
             raise GeminiResponseError(
                 f"La réponse d'optimisation des courses n'a pas pu être interprétée : {exc}"
             ) from exc
+
+    def meals_to_groceries(
+        self,
+        meals: Sequence[MealPlanEntry | dict[str, Any] | str],
+        available_stores: Sequence[GroceryStore | str] | None = None,
+        *,
+        temperature: float = 0.1,
+    ) -> MealsToGroceriesProposal:
+        """Décompose un menu hebdomadaire en ingrédients concrets et les associe aux magasins favoris."""
+        normalized_meals: list[MealPlanEntry] = []
+        for item in meals:
+            if isinstance(item, MealPlanEntry):
+                normalized_meals.append(item)
+            elif isinstance(item, dict):
+                dish = str(item.get("dish_name") or item.get("name") or "").strip()
+                if not dish:
+                    continue
+                normalized_meals.append(
+                    MealPlanEntry(
+                        dish_name=dish,
+                        meal_type="lunch" if str(item.get("meal_type", "")).lower() == "lunch" else "dinner",
+                        day_label=str(item.get("day_label", "")).strip(),
+                        servings=max(1, min(12, int(item.get("servings") or 2))),
+                    )
+                )
+            else:
+                dish = str(item).strip()
+                if dish:
+                    normalized_meals.append(MealPlanEntry(dish_name=dish))
+
+        if not normalized_meals:
+            return MealsToGroceriesProposal(
+                ingredients=[],
+                summary="Aucun plat saisi pour le menu de la semaine.",
+            )
+
+        store_objs: list[GroceryStore] = []
+        for st in (available_stores if available_stores else default_valenciennes_stores()):
+            if isinstance(st, GroceryStore):
+                store_objs.append(st)
+            else:
+                name = str(st).strip()
+                if name:
+                    store_objs.append(GroceryStore(name=name))
+        if not store_objs:
+            store_objs = default_valenciennes_stores()
+
+        store_names_map = {_norm_grocery_key(s.name): s.name for s in store_objs}
+        fallback_store = store_objs[0].name
+
+        lines: list[str] = [
+            "Tu dois décomposer le menu hebdomadaire suivant en ingrédients concrets prêts à acheter.",
+            "",
+            "=== PLATS DU MENU DE LA SEMAINE ===",
+        ]
+        for idx, meal in enumerate(normalized_meals, start=1):
+            m_type = "Déjeuner" if meal.meal_type == "lunch" else "Dîner"
+            day_part = f" ({meal.day_label})" if meal.day_label else ""
+            lines.append(f"{idx}. [{m_type}{day_part}] {meal.dish_name} — {meal.servings} portion(s)")
+
+        lines.extend(
+            [
+                "",
+                "=== MAGASINS FAVORIS DISPONIBLES (choisis EXCLUSIVEMENT parmi ces noms exacts) ===",
+            ]
+        )
+        for st in store_objs:
+            area_part = f" ({st.area})" if st.area else ""
+            lines.append(f"- {st.name}{area_part}")
+
+        lines.extend(
+            [
+                "",
+                "=== RÈGLES D'AFFECTATION & QUANTITÉS ===",
+                "- Otera : fruits, légumes frais, boucherie / volaille / viande fraîche.",
+                "- Picard : produits surgelés (poêlées de légumes surgelées, steaks hachés surgelés, poissons surgelés, plats surgelés).",
+                "- E.Leclerc Express ou Auchan : épicerie sèche (pâtes, riz, sauces, conserves, lait de coco, épices), crèmerie (œufs, crème, beurre, fromage, lait, pâte brisée).",
+                "- Indique des quantités et unités précises et réalistes adaptées au nombre total de portions (ex: `400 g`, `6 œufs`, `1 L`, `2 boîtes`, `4 steaks`).",
+                "- Fusionne les ingrédients identiques utilisés dans plusieurs plats en additionnant leurs quantités.",
+                "- Retourne strictement un objet JSON conforme au schéma MealsToGroceriesProposal.",
+            ]
+        )
+
+        client = self._get_client()
+        try:
+            interaction = client.interactions.create(
+                model=self._model,
+                system_instruction=(
+                    "Tu es SmartPlanner, assistant cuisine et courses pour une étudiante à Valenciennes. "
+                    "Réponds en français clair, strictement au format JSON demandé."
+                ),
+                input="\n".join(lines),
+                store=False,
+                generation_config={"temperature": temperature},
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": MealsToGroceriesProposal.model_json_schema(),
+                },
+            )
+        except Exception as exc:
+            raise GeminiResponseError(f"Erreur lors de l'appel à l'API Gemini : {exc}") from exc
+
+        output_text = getattr(interaction, "output_text", None)
+        if not output_text or not str(output_text).strip():
+            raise GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
+
+        cleaned_json = _strip_markdown_fences(str(output_text))
+        try:
+            proposal = MealsToGroceriesProposal.model_validate_json(cleaned_json)
+        except ValidationError as exc:
+            logger.error("Réponse JSON menu -> courses Gemini invalide : %s", cleaned_json)
+            raise GeminiResponseError(
+                f"La liste d'ingrédients générée n'a pas pu être interprétée : {exc}"
+            ) from exc
+
+        # Normaliser les magasins sur les favoris configurés et fusionner d'éventuels doublons
+        merged_by_key: dict[str, MealGroceryIngredient] = {}
+        ordered_keys: list[str] = []
+        for ing in proposal.ingredients:
+            raw_store_key = _norm_grocery_key(ing.store)
+            resolved_store = store_names_map.get(raw_store_key)
+            if resolved_store is None:
+                # Correspondance souple par inclusion (ex: "Picard Chemin Vert" -> "Picard")
+                resolved_store = next(
+                    (canon for k, canon in store_names_map.items() if k in raw_store_key or raw_store_key in k),
+                    fallback_store,
+                )
+            ing_clean = ing.model_copy(update={"store": resolved_store})
+            item_key = _norm_grocery_key(ing_clean.name)
+            if item_key in merged_by_key:
+                prev = merged_by_key[item_key]
+                combined_qty = add_quantities(prev.quantity, ing_clean.quantity)
+                combined_meals = list(dict.fromkeys(list(prev.from_meals) + list(ing_clean.from_meals)))
+                merged_by_key[item_key] = prev.model_copy(
+                    update={"quantity": combined_qty, "from_meals": combined_meals}
+                )
+            else:
+                merged_by_key[item_key] = ing_clean
+                ordered_keys.append(item_key)
+
+        return MealsToGroceriesProposal(
+            ingredients=[merged_by_key[k] for k in ordered_keys],
+            summary=proposal.summary
+            or f"{len(ordered_keys)} ingrédient(s) généré(s) depuis {len(normalized_meals)} plat(s).",
+        )
+
+    def suggest_weekly_meals(
+        self,
+        *,
+        servings: int = 2,
+        count: int = 5,
+        temperature: float = 0.4,
+    ) -> WeeklyMealPlanProposal:
+        """Suggère un menu hebdomadaire étudiant simple et varié via Gemini."""
+        client = self._get_client()
+        prompt = (
+            f"Propose {count} idées de plats simples, rapides et équilibrés pour une étudiante "
+            f"(ex. Poulet curry riz, Pâtes bolognaise, Poêlée de légumes & steaks hachés, Quiche lorraine), "
+            f"en alternant déjeuners et dîners pour {servings} portion(s) par plat. "
+            "Retourne strictement un objet JSON conforme au schéma WeeklyMealPlanProposal."
+        )
+        try:
+            interaction = client.interactions.create(
+                model=self._model,
+                system_instruction=(
+                    "Tu es SmartPlanner, assistant culinaire pratique pour une étudiante. "
+                    "Réponds en français strictement au format JSON demandé."
+                ),
+                input=prompt,
+                store=False,
+                generation_config={"temperature": temperature},
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": WeeklyMealPlanProposal.model_json_schema(),
+                },
+            )
+        except Exception as exc:
+            raise GeminiResponseError(f"Erreur lors de l'appel à l'API Gemini : {exc}") from exc
+
+        output_text = getattr(interaction, "output_text", None)
+        if not output_text or not str(output_text).strip():
+            raise GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
+
+        cleaned_json = _strip_markdown_fences(str(output_text))
+        try:
+            return WeeklyMealPlanProposal.model_validate_json(cleaned_json)
+        except ValidationError as exc:
+            raise GeminiResponseError(f"Le menu proposé n'a pas pu être interprété : {exc}") from exc
+
+
+_QTY_RE = re.compile(r"^\s*(?:x\s*)?(\d+(?:[.,]\d+)?)\s*(.*)$", re.IGNORECASE)
+
+
+def _norm_grocery_key(text: str) -> str:
+    lowered = (text or "").lower().replace("œ", "oe").replace("æ", "ae")
+    decomposed = unicodedata.normalize("NFKD", lowered)
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", ascii_only).strip()
+
+
+def _format_num(value: float) -> str:
+    if abs(value - round(value)) < 1e-6:
+        return str(int(round(value)))
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def _parse_quantity(raw: str) -> tuple[float, str] | None:
+    m = _QTY_RE.match((raw or "").strip())
+    if not m:
+        return None
+    val = float(m.group(1).replace(",", "."))
+    unit_raw = m.group(2).strip()
+    return val, unit_raw
+
+
+def _canonical_unit(unit: str) -> tuple[str, float]:
+    """Retourne `(famille_unité, multiplicateur_vers_base)` pour additionner des unités compatibles."""
+    u = _norm_grocery_key(unit)
+    if u in ("g", "gr", "gramme", "grammes"):
+        return ("mass_g", 1.0)
+    if u in ("kg", "kilo", "kilos", "kilogramme", "kilogrammes"):
+        return ("mass_g", 1000.0)
+    if u in ("ml", "millilitre", "millilitres"):
+        return ("vol_ml", 1.0)
+    if u in ("cl", "centilitre", "centilitres"):
+        return ("vol_ml", 10.0)
+    if u in ("l", "litre", "litres"):
+        return ("vol_ml", 1000.0)
+    # Normaliser singulier/pluriel simple (boîte/boîtes, œuf/œufs, pièce/pièces...)
+    singular = u[:-1] if len(u) > 2 and u.endswith("s") else u
+    return (f"unit:{singular}", 1.0)
+
+
+def add_quantities(q1: str, q2: str) -> str:
+    """Additionne deux quantités si leurs unités sont identiques ou compatibles (g/kg, ml/L)."""
+    s1 = (q1 or "").strip()
+    s2 = (q2 or "").strip()
+    if not s1:
+        return s2
+    if not s2:
+        return s1
+
+    p1 = _parse_quantity(s1)
+    p2 = _parse_quantity(s2)
+    if p1 is not None and p2 is not None:
+        v1, u1 = p1
+        v2, u2 = p2
+        fam1, mul1 = _canonical_unit(u1)
+        fam2, mul2 = _canonical_unit(u2)
+        if fam1 == fam2:
+            total_base = v1 * mul1 + v2 * mul2
+            if fam1 == "mass_g":
+                if total_base >= 1000:
+                    return f"{_format_num(total_base / 1000.0)} kg"
+                return f"{_format_num(total_base)} g"
+            if fam1 == "vol_ml":
+                if total_base >= 1000:
+                    return f"{_format_num(total_base / 1000.0)} L"
+                return f"{_format_num(total_base)} ml"
+            # Unité discrète identique (ex: œufs, boîtes, pièces, steaks)
+            display_unit = u2 if (len(u2) >= len(u1) and total_base > 1) else (u1 or u2)
+            return f"{_format_num(total_base)} {display_unit}".strip()
+
+    if s1.lower() == s2.lower():
+        return s1
+    return f"{s1} + {s2}"
+
+
+def merge_grocery_items(
+    existing: Sequence[GroceryItemInput],
+    incoming: Sequence[GroceryItemInput],
+) -> tuple[list[GroceryItemInput], int, int]:
+    """Fusionne les articles entrants dans `existing` en additionnant les quantités des doublons.
+
+    Retourne `(liste_fusionnée, nb_nouveaux, nb_fusionnés)`.
+    """
+    result: list[GroceryItemInput] = [it.model_copy(deep=True) for it in existing]
+    index_by_key: dict[str, int] = {_norm_grocery_key(it.name): idx for idx, it in enumerate(result)}
+
+    added_count = 0
+    merged_count = 0
+
+    for item in incoming:
+        key = _norm_grocery_key(item.name)
+        if key in index_by_key:
+            idx = index_by_key[key]
+            prev = result[idx]
+            result[idx] = prev.model_copy(
+                update={"quantity": add_quantities(prev.quantity, item.quantity)}
+            )
+            merged_count += 1
+        else:
+            index_by_key[key] = len(result)
+            result.append(item.model_copy(deep=True))
+            added_count += 1
+
+    return result, added_count, merged_count
 
 
 def _haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
