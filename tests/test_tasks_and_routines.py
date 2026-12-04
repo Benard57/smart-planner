@@ -346,3 +346,43 @@ def test_daily_routine_tracker_streak_auto_schedule_and_bridge_toggle(tmp_path: 
     reloaded = cfg_manager.load(force_reload=True)
     assert len(reloaded.routines) == 1
     assert reloaded.routines[0].completions == {yesterday_iso: True}
+
+
+def test_auto_duration_heuristics_dishwasher_planned_on_15_min_in_local_mode() -> None:
+    """En mode Auto (`duration_minutes=None`), « vider le lave vaisselle » est planifié sur 15 min (et non 60)."""
+    from src.core.scheduler import _estimate_auto_duration
+    from src.services.gemini_service import GeminiResponseError
+
+    # Heuristiques par mots-clés
+    assert _estimate_auto_duration("vider le lave vaisselle") == 15
+    assert _estimate_auto_duration("Sortir la poubelle") == 15
+    assert _estimate_auto_duration("Passer l'aspirateur") == 30
+    assert _estimate_auto_duration("Faire les courses") == 45
+    assert _estimate_auto_duration("Réviser Canaux de Propagation") == 60
+    assert _estimate_auto_duration("Truc sans mot-clé") == 60
+    # Une durée écrite dans le titre reste prioritaire
+    assert _estimate_auto_duration("Vaisselle 30 min") == 30
+
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+    )
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
+
+    task = TaskItem(title="vider le lave vaisselle")
+    assert task.duration_minutes is None
+
+    result = generate_schedule_proposal(
+        tasks=[task],
+        events=[],
+        config=cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 4, 14, 0),
+        horizon_days=2,
+    )
+
+    assert len(result.proposed_events) == 1
+    ev = result.proposed_events[0]
+    assert int((ev.end - ev.start).total_seconds() // 60) == 15
+    assert "local" in result.assistant_summary.lower()

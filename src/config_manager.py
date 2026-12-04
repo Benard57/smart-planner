@@ -176,7 +176,7 @@ class ConfigManager:
                 if transport_migrated:
                     logger.info("Paramètres trajet Nungesser (9 min à pied) migrés dans %s", path)
                 if model_migrated:
-                    logger.info("Modèle Gemini migré vers gemini-2.5-flash (Free Tier) dans %s", path)
+                    logger.info("Modèle Gemini migré vers gemini-3.5-flash-lite (Free Tier) dans %s", path)
                 return self.save(config)
 
             self._cached_config = config.model_copy(deep=True)

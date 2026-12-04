@@ -79,7 +79,7 @@ _TITLE_PREFIX_RE = re.compile(r"^(?:cm|td|tp|auto|exam(?:en)?|ds|partiel)\s*[:\-
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
 
 MAX_PROPOSED_DURATION_MINUTES = 480  # 8h max pour un seul bloc
-MIN_PROPOSED_DURATION_MINUTES = 15
+MIN_PROPOSED_DURATION_MINUTES = 10  # autorise les micro-tâches (préréglage 10m)
 MAX_AUTO_RELOCATION_HOURS = 24
 
 
@@ -1604,6 +1604,71 @@ def _extract_duration_from_text(raw_text: str, default_minutes: int = 60) -> int
     return default_minutes
 
 
+# Heuristiques de durée par mots-clés (texte normalisé sans accents, minuscules).
+# L'ordre compte : la première catégorie qui correspond l'emporte (micro-tâches d'abord).
+_AUTO_DURATION_KEYWORDS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (
+        15,
+        (
+            "lave-vaisselle",
+            "lave vaisselle",
+            "vaisselle",
+            "poubelle",
+            "lessive",
+            "etendre le linge",
+            "arroser",
+            "appeler",
+            "mail",
+            "payer",
+            "rappel",
+        ),
+    ),
+    (
+        30,
+        (
+            "aspirateur",
+            "menage rapide",
+            "ranger",
+            "douche",
+            "preparer sac",
+            "preparer mon sac",
+            "preparer le sac",
+            "administratif",
+        ),
+    ),
+    (45, ("courses", "sport", "relire")),
+    (
+        60,
+        (
+            "revis",
+            "devoir",
+            "tp",
+            "projet",
+            "code",
+            "presentation",
+            "compte-rendu",
+            "compte rendu",
+        ),
+    ),
+)
+_AUTO_DURATION_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = tuple(
+    (minutes, re.compile(r"\b(?:" + "|".join(re.escape(k) for k in keywords) + r")"))
+    for minutes, keywords in _AUTO_DURATION_KEYWORDS
+)
+DEFAULT_AUTO_DURATION_MINUTES = 60
+
+
+def _estimate_auto_duration(raw_text: str) -> int:
+    """Estime la durée d'une tâche en mode Auto : durée écrite dans le titre, sinon mots-clés, sinon 60 min."""
+    explicit = _extract_duration_from_text(raw_text, default_minutes=0)
+    if explicit:
+        return explicit
+    norm = _normalize_text(raw_text or "")
+    for minutes, pattern in _AUTO_DURATION_PATTERNS:
+        if pattern.search(norm):
+            return minutes
+    return DEFAULT_AUTO_DURATION_MINUTES
+
 def _infer_task_category(raw_text: str) -> str:
     """Catégorise sommairement une tâche pour le repli local déterministe."""
     norm = _normalize_text(raw_text)
@@ -1676,7 +1741,7 @@ def _fallback_deterministic_schedule(
             0 if t.free_days_only else 1,
             0 if t.avoid_after_courses else 1,
             _COGNITIVE_ORDER.get(t.cognitive_load, 1),
-            -(t.duration_minutes or _extract_duration_from_text(t.raw_text)),
+            -(t.duration_minutes or _estimate_auto_duration(t.raw_text)),
         ),
     )
 
@@ -1687,7 +1752,7 @@ def _fallback_deterministic_schedule(
     ]
 
     for task in ordered_tasks:
-        total_dur = task.duration_minutes if task.duration_minutes is not None else _extract_duration_from_text(task.raw_text)
+        total_dur = task.duration_minutes if task.duration_minutes is not None else _estimate_auto_duration(task.raw_text)
         total_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, total_dur))
         task_with_dur = task.model_copy(update={"duration_minutes": total_dur})
         chunk_mins = task_with_dur.split_session_durations()
