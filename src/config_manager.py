@@ -48,15 +48,18 @@ class ConfigManager:
         return get_default_gemini_api_key(env_path=self._env_path)
 
     def _hydrate_default_api_key(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Injecte la clé API Gemini par défaut si aucune clé utilisateur n'est définie.
+        """Synchronise la clé API Gemini par défaut (`.env` / environnement) si aucune surcharge manuelle n'est active.
 
         Retourne `(config, modified)`.
         """
-        if config.gemini_api_key or config.gemini_api_key_overridden:
+        if config.gemini_api_key_overridden:
             return config, False
 
         default_key = self._resolve_default_api_key()
         if not default_key:
+            return config, False
+
+        if config.gemini_api_key == default_key:
             return config, False
 
         updated = config.model_copy(update={"gemini_api_key": default_key})
@@ -252,11 +255,11 @@ class ConfigManager:
     def get_effective_gemini_api_key(self, config: AppConfig | None = None) -> str:
         """Retourne la clé API Gemini effectivement utilisable au runtime."""
         cfg = config if config is not None else self.load()
-        if cfg.gemini_api_key:
-            return cfg.gemini_api_key
         if not cfg.gemini_api_key_overridden:
-            return self._resolve_default_api_key()
-        return ""
+            default_key = self._resolve_default_api_key()
+            if default_key:
+                return default_key
+        return cfg.gemini_api_key
 
     def has_embedded_default_api_key(self) -> bool:
         """Indique si une clé Gemini par défaut est embarquée dans ce build/environnement."""

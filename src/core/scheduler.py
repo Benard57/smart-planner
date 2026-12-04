@@ -1612,7 +1612,10 @@ _AUTO_DURATION_KEYWORDS: tuple[tuple[int, tuple[str, ...]], ...] = (
         (
             "lave-vaisselle",
             "lave vaisselle",
+            "lave-vaiselle",
+            "lave vaiselle",
             "vaisselle",
+            "vaiselle",
             "poubelle",
             "lessive",
             "etendre le linge",
@@ -1656,10 +1659,11 @@ _AUTO_DURATION_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = tuple(
     for minutes, keywords in _AUTO_DURATION_KEYWORDS
 )
 DEFAULT_AUTO_DURATION_MINUTES = 60
+_AUTO_DURATION_FUZZY_RATIO = 0.80
 
 
 def _estimate_auto_duration(raw_text: str) -> int:
-    """Estime la durée d'une tâche en mode Auto : durée écrite dans le titre, sinon mots-clés, sinon 60 min."""
+    """Estime la durée d'une tâche en mode Auto : durée écrite dans le titre, sinon mots-clés (exact + tolérance fautes), sinon 60 min."""
     explicit = _extract_duration_from_text(raw_text, default_minutes=0)
     if explicit:
         return explicit
@@ -1667,6 +1671,22 @@ def _estimate_auto_duration(raw_text: str) -> int:
     for minutes, pattern in _AUTO_DURATION_PATTERNS:
         if pattern.search(norm):
             return minutes
+
+    # Repli tolérant aux fautes d'orthographe courantes (ex. "vaiselle", "poubele", "aspriateur")
+    tokens = re.findall(r"[a-z]+", norm)
+    bigrams = [f"{a} {b}" for a, b in zip(tokens, tokens[1:])]
+    for minutes, keywords in _AUTO_DURATION_KEYWORDS:
+        for kw in keywords:
+            kw_clean = kw.replace("-", " ").strip()
+            if len(kw_clean) < 5:
+                continue
+            pool = bigrams if " " in kw_clean else tokens
+            for cand in pool:
+                if abs(len(cand) - len(kw_clean)) > 2:
+                    continue
+                if SequenceMatcher(None, kw_clean, cand).ratio() >= _AUTO_DURATION_FUZZY_RATIO:
+                    return minutes
+
     return DEFAULT_AUTO_DURATION_MINUTES
 
 def _infer_task_category(raw_text: str) -> str:

@@ -311,6 +311,14 @@ def test_config_manager_first_launch_hydrates_embedded_gemini_key(
     assert restored.gemini_api_key == "AIza-embedded-build-key"
     assert restored.gemini_api_key_overridden is False
 
+    # Si le fichier .env change de DEFAULT_GEMINI_API_KEY alors que l'utilisatrice n'a pas surchargé la clé,
+    # ConfigManager resynchronise automatiquement config.json au chargement.
+    env_file.write_text("DEFAULT_GEMINI_API_KEY=AIza-rotated-free-tier-key\n", encoding="utf-8")
+    rotated = manager.load(force_reload=True)
+    assert rotated.gemini_api_key == "AIza-rotated-free-tier-key"
+    assert rotated.gemini_api_key_overridden is False
+    assert manager.get_effective_gemini_api_key(rotated) == "AIza-rotated-free-tier-key"
+
 
 def test_config_manager_persists_constraints_and_timetable_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

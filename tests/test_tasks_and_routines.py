@@ -353,10 +353,14 @@ def test_auto_duration_heuristics_dishwasher_planned_on_15_min_in_local_mode() -
     from src.core.scheduler import _estimate_auto_duration
     from src.services.gemini_service import GeminiResponseError
 
-    # Heuristiques par mots-clés
+    # Heuristiques par mots-clés (y compris fautes d'orthographe courantes)
     assert _estimate_auto_duration("vider le lave vaisselle") == 15
+    assert _estimate_auto_duration("vider le lave vaiselle") == 15
+    assert _estimate_auto_duration("lave-vaiselle") == 15
     assert _estimate_auto_duration("Sortir la poubelle") == 15
+    assert _estimate_auto_duration("Sortir la poubele") == 15
     assert _estimate_auto_duration("Passer l'aspirateur") == 30
+    assert _estimate_auto_duration("Passer l'aspriateur") == 30
     assert _estimate_auto_duration("Faire les courses") == 45
     assert _estimate_auto_duration("Réviser Canaux de Propagation") == 60
     assert _estimate_auto_duration("Truc sans mot-clé") == 60
