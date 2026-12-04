@@ -374,12 +374,11 @@ def test_app_config_grace_transport_and_dynamic_rules_persistence(
     assert cfg.course_start_grace_minutes == 5
     assert cfg.transport.home_address == "14 rue Jean Bernier, Valenciennes"
     assert cfg.transport.tram_line == "T1"
-    assert cfg.transport.nearest_tram_stop == "Saint-Waast / Pont Jacob (Ligne T1)"
-    assert cfg.transport.walk_to_tram_minutes == 5
-    assert cfg.transport.tram_headway_minutes == 10
-    assert cfg.transport.tram_travel_by_campus["Mont Houy"] == 18
-    assert cfg.transport.tram_travel_by_campus["Les Tertiales"] == 8
-    assert cfg.transport.tram_travel_by_campus["Arenberg"] == 25
+    assert cfg.transport.nearest_tram_stop == "Nungesser"
+    assert cfg.transport.campus_stop == "Campus Mont Houy"
+    assert cfg.transport.walk_to_tram_minutes == 9
+    assert cfg.transport.campus_walk_minutes == 4
+    assert cfg.transport.tram_ride_minutes == 9
     assert cfg.dynamic_rules == []
 
     with pytest.raises(ValidationError):
@@ -392,7 +391,7 @@ def test_app_config_grace_transport_and_dynamic_rules_persistence(
     manager = ConfigManager(data_dir=tmp_path / "appdata", env_path=tmp_path / "missing.env")
     loaded = manager.load()
     loaded.course_start_grace_minutes = 7
-    loaded.transport = TransportConfig(walk_to_tram_minutes=6, tram_headway_minutes=12)
+    loaded.transport = TransportConfig(walk_to_tram_minutes=8, campus_walk_minutes=5)
     loaded.dynamic_rules = [
         DynamicRecurringRule(
             id="rule-1",
@@ -408,8 +407,8 @@ def test_app_config_grace_transport_and_dynamic_rules_persistence(
 
     reloaded = manager.load(force_reload=True)
     assert reloaded.course_start_grace_minutes == 7
-    assert reloaded.transport.walk_to_tram_minutes == 6
-    assert reloaded.transport.tram_headway_minutes == 12
+    assert reloaded.transport.walk_to_tram_minutes == 8
+    assert reloaded.transport.campus_walk_minutes == 5
     assert len(reloaded.dynamic_rules) == 1
     assert reloaded.dynamic_rules[0].days_of_week == [0, 2, 4]
     assert reloaded.dynamic_rules[0].fallback_start_time == "17:30"

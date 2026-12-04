@@ -6,24 +6,6 @@
 (() => {
   "use strict";
 
-  const CAMPUS_FIELDS = [
-    "Mont Houy",
-    "Tertiales",
-    "Claudin Le Jeune 1",
-    "Claudin Le Jeune 2",
-    "Abel de Pujol 1",
-    "Carpeaux",
-  ];
-
-  const TRAM_CAMPUS_FIELDS = [
-    "Mont Houy",
-    "Les Tertiales",
-    "Arenberg",
-    "Claudin Le Jeune",
-    "Abel de Pujol",
-    "Carpeaux",
-  ];
-
   const WEEKDAY_NAMES = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 
   const TIME_OPTIONS = {
@@ -59,12 +41,14 @@
     voiceInboxExists: false,
     voiceInboxTasks: [],
     dismissedInboxIds: new Set(),
+    transvillesStatus: null,
     isGenerating: false,
     isConfirming: false,
     isSyncing: false,
     isSyncingDynamic: false,
     isOptimizingGroceries: false,
     isCreatingVoiceInbox: false,
+    isUpdatingTransvilles: false,
   };
 
   let _taskSeq = 1;
@@ -205,6 +189,9 @@
     state.voiceInboxTasks = Array.isArray(agenda.voice_inbox_tasks)
       ? agenda.voice_inbox_tasks
       : [];
+    if (agenda.transvilles_status) {
+      state.transvillesStatus = agenda.transvilles_status;
+    }
     if (Array.isArray(agenda.calendars)) {
       state.calendars = agenda.calendars;
     }
@@ -213,6 +200,7 @@
     renderWeekGrid();
     renderSettingsGoogleStatus();
     renderSettingsVoiceInbox();
+    renderTransvillesStatus();
     renderIcsCacheStatus();
     renderDynamicOccurrencesSummary();
     updateConfirmButton();
@@ -584,45 +572,61 @@
   // Vue 3 : Réglages
   // =========================================================================
 
-  function buildCampusInputs() {
-    const grid = $("campus-commutes-grid");
-    grid.innerHTML = CAMPUS_FIELDS.map(
-      (campus) => `
-        <div class="field">
-          <label for="campus-${escapeHtml(campus)}">${escapeHtml(campus)}</label>
-          <input
-            type="number"
-            class="input campus-commute-input"
-            id="campus-${escapeHtml(campus)}"
-            data-campus="${escapeHtml(campus)}"
-            min="0"
-            max="180"
-            placeholder="T1 / Défaut"
-          />
-        </div>
-      `
-    ).join("");
+  function renderTransvillesStatus() {
+    const badge = $("settings-transvilles-badge");
+    const statusEl = $("settings-transvilles-status");
+    const btn = $("btn-update-transvilles");
+    const label = $("transvilles-btn-label");
+    if (!badge || !statusEl) return;
+
+    const info = state.transvillesStatus;
+    if (btn && label) {
+      btn.disabled = state.isUpdatingTransvilles;
+      label.textContent = state.isUpdatingTransvilles
+        ? "Mise à jour Transvilles T1…"
+        : "Mettre à jour les horaires Transvilles T1";
+    }
+
+    if (!info) return;
+    if (info.source === "gtfs_transvilles") {
+      badge.className = "pill pill-ai";
+      badge.textContent = "GTFS Transvilles T1 ✓";
+    } else {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Grille officielle T1";
+    }
+
+    const updatedPart = info.updated_at ? ` · Mis à jour : ${info.updated_at.replace("T", " ")}` : "";
+    statusEl.textContent =
+      `${info.weekday_outbound_count || 0} passages/jour en semaine (${info.ride_minutes || 9} min Nungesser → Mont Houy)${updatedPart}. ` +
+      "Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).";
   }
 
-  function buildTramCampusInputs() {
-    const grid = $("tram-campus-grid");
-    if (!grid) return;
-    grid.innerHTML = TRAM_CAMPUS_FIELDS.map(
-      (campus) => `
-        <div class="field">
-          <label for="tram-campus-${escapeHtml(campus)}">${escapeHtml(campus)} (min)</label>
-          <input
-            type="number"
-            class="input tram-campus-input"
-            id="tram-campus-${escapeHtml(campus)}"
-            data-campus="${escapeHtml(campus)}"
-            min="0"
-            max="180"
-            placeholder="0"
-          />
-        </div>
-      `
-    ).join("");
+  async function handleUpdateTransvilles() {
+    if (state.isUpdatingTransvilles) return;
+    state.isUpdatingTransvilles = true;
+    $("transvilles-spinner").classList.remove("hidden");
+    renderTransvillesStatus();
+
+    try {
+      const data = await callApi("update_transvilles_schedule");
+      if (data.transvilles_status) state.transvillesStatus = data.transvilles_status;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTransvillesStatus();
+      const isGtfs = data.transvilles_status && data.transvilles_status.source === "gtfs_transvilles";
+      showToast(
+        isGtfs
+          ? "Horaires officiels Transvilles T1 synchronisés depuis GTFS !"
+          : "Grille horaire officielle Transvilles T1 actualisée dans le cache local !",
+        "success"
+      );
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isUpdatingTransvilles = false;
+      $("transvilles-spinner").classList.add("hidden");
+      renderTransvillesStatus();
+    }
   }
 
   function renderDynamicRulesList() {
@@ -713,31 +717,13 @@
     fillSelect($("sel-dinner-end"), TIME_OPTIONS.dinnerEnd, c.dinner_end);
     fillSelect($("sel-party-wake"), TIME_OPTIONS.partyWake, c.party_buffer.next_day_start_time);
 
-    $("input-commute-default").value = c.commute_minutes ?? 30;
     $("input-course-grace").value = cfg.course_start_grace_minutes ?? 5;
     $("toggle-party-enabled").checked = Boolean(c.party_buffer.enabled);
     $("input-party-keywords").value = (c.party_buffer.keywords || []).join(", ");
 
-    const campusMap = c.campus_commute_minutes || {};
-    document.querySelectorAll(".campus-commute-input").forEach((inp) => {
-      const name = inp.dataset.campus;
-      inp.value = campusMap[name] !== undefined ? String(campusMap[name]) : "";
-    });
-
     const t = cfg.transport || {};
     $("toggle-tram-enabled").checked = t.enabled !== false;
-    $("input-home-address").value = t.home_address || "14 rue Jean Bernier, Valenciennes";
-    $("input-tram-line").value = t.tram_line || "T1";
-    $("input-nearest-tram-stop").value = t.nearest_tram_stop || "Saint-Waast / Pont Jacob (Ligne T1)";
-    $("input-walk-to-tram").value = t.walk_to_tram_minutes ?? 5;
-    $("input-tram-headway").value = t.tram_headway_minutes ?? 10;
-    $("input-tram-offpeak-wait").value = t.offpeak_wait_minutes ?? 10;
-
-    const tramMap = t.tram_travel_by_campus || {};
-    document.querySelectorAll(".tram-campus-input").forEach((inp) => {
-      const name = inp.dataset.campus;
-      inp.value = tramMap[name] !== undefined ? String(tramMap[name]) : "";
-    });
+    renderTransvillesStatus();
 
     state.dynamicRules = Array.isArray(cfg.dynamic_rules) ? cfg.dynamic_rules.map((r) => ({ ...r })) : [];
     renderDynamicRulesList();
@@ -1166,26 +1152,6 @@
     spinner.classList.remove("hidden");
 
     try {
-      const campusCommutes = { ...((state.config && state.config.constraints.campus_commute_minutes) || {}) };
-      document.querySelectorAll(".campus-commute-input").forEach((inp) => {
-        const name = inp.dataset.campus;
-        const val = inp.value.trim();
-        if (val !== "") {
-          campusCommutes[name] = parseInt(val, 10);
-        } else {
-          delete campusCommutes[name];
-        }
-      });
-
-      const tramCampuses = { ...((state.config && state.config.transport && state.config.transport.tram_travel_by_campus) || {}) };
-      document.querySelectorAll(".tram-campus-input").forEach((inp) => {
-        const name = inp.dataset.campus;
-        const val = inp.value.trim();
-        if (val !== "") {
-          tramCampuses[name] = parseInt(val, 10);
-        }
-      });
-
       const subcalBoxes = Array.from(document.querySelectorAll(".subcal-checkbox"));
       const timetableIds =
         subcalBoxes.length > 0
@@ -1209,8 +1175,6 @@
           lunch_end: $("sel-lunch-end").value,
           dinner_start: $("sel-dinner-start").value,
           dinner_end: $("sel-dinner-end").value,
-          commute_minutes: parseInt($("input-commute-default").value || "30", 10),
-          campus_commute_minutes: campusCommutes,
           party_buffer: {
             enabled: $("toggle-party-enabled").checked,
             next_day_start_time: $("sel-party-wake").value,
@@ -1219,13 +1183,6 @@
         },
         transport: {
           enabled: $("toggle-tram-enabled").checked,
-          home_address: $("input-home-address").value.trim(),
-          tram_line: $("input-tram-line").value.trim() || "T1",
-          nearest_tram_stop: $("input-nearest-tram-stop").value.trim(),
-          walk_to_tram_minutes: parseInt($("input-walk-to-tram").value || "5", 10),
-          tram_headway_minutes: parseInt($("input-tram-headway").value || "10", 10),
-          offpeak_wait_minutes: parseInt($("input-tram-offpeak-wait").value || "10", 10),
-          tram_travel_by_campus: tramCampuses,
         },
         dynamic_rules: state.dynamicRules,
         theme_preset: state.themePreset,
@@ -1502,6 +1459,7 @@
     $("btn-disconnect-google").addEventListener("click", handleDisconnectGoogle);
     $("btn-refresh-calendars").addEventListener("click", () => refreshAgenda(false));
     $("btn-create-voice-inbox").addEventListener("click", handleCreateVoiceInbox);
+    $("btn-update-transvilles").addEventListener("click", handleUpdateTransvilles);
     $("btn-import-ics").addEventListener("click", handleImportLocalIcs);
     $("btn-open-uphf").addEventListener("click", () => callApi("open_uphf_portal").catch((e) => showToast(e.message, "error")));
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
@@ -1602,10 +1560,6 @@
   }
 
   async function bootstrap() {
-    const transitTitle = $("transit-section-title");
-    if (transitTitle) transitTitle.textContent = "Transport & Ligne T1";
-    buildCampusInputs();
-    buildTramCampusInputs();
     bindEvents();
     renderTasksList();
     renderProposalsList();

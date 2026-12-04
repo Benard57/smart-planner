@@ -16,7 +16,6 @@ Ce module combine :
 from __future__ import annotations
 
 import logging
-import math
 import re
 import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
@@ -47,6 +46,7 @@ from src.models import (
 from src.services.gemini_service import GeminiSchedulerService
 from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
+from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.scheduler")
 
@@ -303,104 +303,8 @@ def merge_events(
 
 
 # ---------------------------------------------------------------------------
-# 2. Contraintes fixes : Sommeil, Trajets campus, Repas adaptatifs, Lendemain de soirée
+# 2. Contraintes fixes : Sommeil, Trajets Transvilles T1, Repas adaptatifs, Soirée
 # ---------------------------------------------------------------------------
-
-
-def _match_campus_minutes(
-    course: CalendarEvent,
-    minutes_by_campus: dict[str, int],
-) -> int | None:
-    """Recherche une durée configurée correspondant au campus ou au lieu du cours."""
-    if not minutes_by_campus:
-        return None
-
-    campus_map = {
-        _normalize_text(name): minutes
-        for name, minutes in minutes_by_campus.items()
-    }
-
-    if course.campus:
-        norm_campus = _normalize_text(course.campus)
-        if norm_campus in campus_map:
-            return campus_map[norm_campus]
-
-    search_targets = [
-        _normalize_text(text)
-        for text in (course.campus, course.location)
-        if text
-    ]
-    best_match_len = 0
-    best_minutes: int | None = None
-    for key, minutes in campus_map.items():
-        for target in search_targets:
-            if key in target or (len(target) >= 4 and target in key):
-                if len(key) > best_match_len:
-                    best_match_len = len(key)
-                    best_minutes = minutes
-    return best_minutes
-
-
-def _is_offpeak_tram_time(dt: datetime) -> bool:
-    """Indique si l'horaire correspond aux heures creuses de la ligne T1 (soir, tôt le matin, dimanche)."""
-    if dt.weekday() == 6:
-        return True
-    t = dt.time()
-    return t < time(7, 0) or t >= time(20, 0)
-
-
-def resolve_commute_details(
-    course: CalendarEvent,
-    constraints: ConstraintsConfig,
-    *,
-    transport: TransportConfig | None = None,
-    reference_dt: datetime | None = None,
-) -> tuple[int, str]:
-    """Résout `(durée_minutes, détail_lisible)` pour un trajet domicile <-> campus.
-
-    Priorité :
-    1. Surcharge manuelle par campus dans `constraints.campus_commute_minutes`.
-    2. Calcul multimodal Ligne T1 Transvilles (marche + attente + rame) si activé
-       et si le campus/lieu correspond à `transport.tram_travel_by_campus`.
-    3. Repli sur `constraints.commute_minutes`.
-    """
-    override = _match_campus_minutes(course, constraints.campus_commute_minutes)
-    if override is not None:
-        return override, f"{override} min"
-
-    if transport is not None and transport.enabled:
-        tram_ride = _match_campus_minutes(course, transport.tram_travel_by_campus)
-        if tram_ride is not None:
-            ref = reference_dt or course.start
-            wait_min = (
-                transport.offpeak_wait_minutes
-                if _is_offpeak_tram_time(ref)
-                else math.ceil(transport.tram_headway_minutes / 2)
-            )
-            walk_min = transport.walk_to_tram_minutes
-            total = walk_min + wait_min + tram_ride
-            line_label = transport.tram_line or "T1"
-            detail = f"{total} min ({walk_min}m marche + {wait_min}m attente {line_label} + {tram_ride}m rame)"
-            return total, detail
-
-    return constraints.commute_minutes, f"{constraints.commute_minutes} min"
-
-
-def resolve_commute_minutes(
-    course: CalendarEvent,
-    constraints: ConstraintsConfig,
-    *,
-    transport: TransportConfig | None = None,
-    reference_dt: datetime | None = None,
-) -> int:
-    """Résout la durée de trajet (minutes) selon les surcharges campus, la ligne T1 ou le défaut."""
-    minutes, _ = resolve_commute_details(
-        course,
-        constraints,
-        transport=transport,
-        reference_dt=reference_dt,
-    )
-    return minutes
 
 
 def _matches_party_keyword(event: CalendarEvent, keywords: Sequence[str]) -> str | None:
@@ -526,8 +430,9 @@ def _build_commute_blocks(
     *,
     grace_minutes: int = 0,
     transport: TransportConfig | None = None,
+    transvilles_service: TransvillesT1Service | None = None,
 ) -> list[CalendarEvent]:
-    """Ajoute Trajet aller avant le 1er cours (avec tolérance d'arrivée) et Trajet retour après le dernier cours."""
+    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours via Transvilles T1."""
     courses_by_day: dict[date, list[CalendarEvent]] = {}
     for ev in events:
         if not ev.is_course or ev.is_all_day or ev.is_holiday:
@@ -535,12 +440,9 @@ def _build_commute_blocks(
         day = ev.start.astimezone(tz).date()
         courses_by_day.setdefault(day, []).append(ev)
 
+    use_t1 = transport is None or transport.enabled
+    t1_service = transvilles_service or TransvillesT1Service(timezone=str(tz))
     grace_delta = timedelta(minutes=max(0, grace_minutes))
-    origin_label = (
-        transport.nearest_tram_stop
-        if (transport is not None and transport.enabled and transport.nearest_tram_stop)
-        else "Domicile"
-    )
 
     blocks: list[CalendarEvent] = []
     for day, day_courses in sorted(courses_by_day.items()):
@@ -549,59 +451,104 @@ def _build_commute_blocks(
 
         first_start = first_course.start.astimezone(tz)
         first_end = first_course.end.astimezone(tz)
-        aller_min, aller_detail = resolve_commute_details(
-            first_course,
-            constraints,
-            transport=transport,
-            reference_dt=first_start,
-        )
-        if aller_min > 0:
-            aller_end = min(first_start + grace_delta, first_end)
-            aller_start = aller_end - timedelta(minutes=aller_min)
-            clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
+        last_end = last_course.end.astimezone(tz)
+
+        if use_t1:
+            walk_home = transport.walk_to_tram_minutes if transport is not None else 9
+            walk_campus = transport.campus_walk_minutes if transport is not None else 4
+            home_addr = transport.home_address if transport is not None else "14 rue Jean Bernier, Valenciennes"
+
+            outbound = t1_service.find_best_outbound_trip(
+                first_start,
+                walk_to_stop_min=walk_home,
+                campus_walk_min=walk_campus,
+                grace_min=grace_minutes,
+                home_address=home_addr,
+            )
+            aller_end = min(outbound.arrive_destination_dt, first_end)
+            clipped = _clip_interval(outbound.leave_origin_dt, aller_end, window_start, window_end)
             if clipped is not None:
-                dest = first_course.campus or first_course.location or "campus"
-                grace_note = f" · marge +{grace_minutes} min" if grace_minutes > 0 else ""
                 blocks.append(
                     CalendarEvent(
                         id=f"constraint-commute-aller-{day.isoformat()}",
-                        title="Trajet aller",
+                        title=f"Trajet aller · {outbound.tram_label}",
                         start=clipped[0],
                         end=clipped[1],
                         source=EventSource.CONSTRAINT,
                         constraint_kind=ConstraintKind.COMMUTE,
-                        campus=first_course.campus,
+                        campus="Campus Mont Houy",
                         location=first_course.location,
-                        description=f"{origin_label} → {dest} ({aller_detail}{grace_note})",
+                        description=outbound.detail_description,
                     )
                 )
 
-        last_end = last_course.end.astimezone(tz)
-        retour_min, retour_detail = resolve_commute_details(
-            last_course,
-            constraints,
-            transport=transport,
-            reference_dt=last_end,
-        )
-        if retour_min > 0:
-            retour_start = last_end
-            retour_end = last_end + timedelta(minutes=retour_min)
-            clipped = _clip_interval(retour_start, retour_end, window_start, window_end)
-            if clipped is not None:
-                origin = last_course.campus or last_course.location or "campus"
+            retour = t1_service.find_best_return_trip(
+                last_end,
+                walk_to_stop_min=walk_home,
+                campus_walk_min=walk_campus,
+                home_address=home_addr,
+            )
+            clipped_ret = _clip_interval(
+                retour.leave_origin_dt,
+                retour.arrive_destination_dt,
+                window_start,
+                window_end,
+            )
+            if clipped_ret is not None:
                 blocks.append(
                     CalendarEvent(
                         id=f"constraint-commute-retour-{day.isoformat()}",
-                        title="Trajet retour",
-                        start=clipped[0],
-                        end=clipped[1],
+                        title=f"Trajet retour · {retour.tram_label}",
+                        start=clipped_ret[0],
+                        end=clipped_ret[1],
                         source=EventSource.CONSTRAINT,
                         constraint_kind=ConstraintKind.COMMUTE,
-                        campus=last_course.campus,
+                        campus="Campus Mont Houy",
                         location=last_course.location,
-                        description=f"{origin} → {origin_label} ({retour_detail})",
+                        description=retour.detail_description,
                     )
                 )
+        else:
+            fallback_min = constraints.commute_minutes
+            if fallback_min > 0:
+                aller_end = min(first_start + grace_delta, first_end)
+                aller_start = aller_end - timedelta(minutes=fallback_min)
+                clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
+                if clipped is not None:
+                    dest = first_course.campus or "Campus Mont Houy"
+                    grace_note = f" · marge +{grace_minutes} min" if grace_minutes > 0 else ""
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-aller-{day.isoformat()}",
+                            title="Trajet aller",
+                            start=clipped[0],
+                            end=clipped[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus="Campus Mont Houy",
+                            location=first_course.location,
+                            description=f"Domicile → {dest} ({fallback_min} min{grace_note})",
+                        )
+                    )
+
+                retour_start = last_end
+                retour_end = last_end + timedelta(minutes=fallback_min)
+                clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
+                if clipped_ret is not None:
+                    origin = last_course.campus or "Campus Mont Houy"
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-retour-{day.isoformat()}",
+                            title="Trajet retour",
+                            start=clipped_ret[0],
+                            end=clipped_ret[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus="Campus Mont Houy",
+                            location=last_course.location,
+                            description=f"{origin} → Domicile ({fallback_min} min)",
+                        )
+                    )
 
     return blocks
 
@@ -895,12 +842,14 @@ def build_constraint_blocks(
     window_start: datetime,
     window_end: datetime,
     config: AppConfig,
+    *,
+    transvilles_service: TransvillesT1Service | None = None,
 ) -> list[CalendarEvent]:
     """Génère tous les blocs de contraintes automatiques sur `[window_start, window_end]`.
 
     Ordre de génération :
     1. Sommeil nocturne
-    2. Trajets aller/retour (1er et dernier cours en présentiel, ligne T1 + marge début cours)
+    2. Trajets aller/retour (1er et dernier cours, horaires réels Tram T1 Nungesser ↔ Mont Houy)
     3. Tampon « lendemain de soirée »
     4. Repas adaptatifs (déjeuner / dîner ajustés autour des cours, trajets et règles dynamiques)
     """
@@ -921,6 +870,7 @@ def build_constraint_blocks(
         tz,
         grace_minutes=config.course_start_grace_minutes,
         transport=config.transport,
+        transvilles_service=transvilles_service,
     )
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 
@@ -1289,6 +1239,7 @@ def generate_schedule_proposal(
     events: Sequence[CalendarEvent],
     config: AppConfig,
     gemini_service: GeminiSchedulerService,
+    transvilles_service: TransvillesT1Service | None = None,
     now: datetime | None = None,
     horizon_days: int | None = None,
 ) -> SchedulingResult:
@@ -1317,6 +1268,7 @@ def generate_schedule_proposal(
         window_start=window_start,
         window_end=window_end,
         config=config,
+        transvilles_service=transvilles_service,
     )
     party_notes = extract_party_context_notes(
         events=effective_events,
@@ -1375,6 +1327,7 @@ class SmartScheduler:
         ics_service: ICSService | None = None,
         google_service: GoogleCalendarService | None = None,
         gemini_service: GeminiSchedulerService | None = None,
+        transvilles_service: TransvillesT1Service | None = None,
     ) -> None:
         self._config = config
         self._ics_service = ics_service or ICSService(
@@ -1386,6 +1339,9 @@ class SmartScheduler:
             known_campuses=config.known_campuses,
         )
         self._gemini_service = gemini_service
+        self._transvilles_service = transvilles_service or TransvillesT1Service(
+            timezone=config.timezone,
+        )
 
     @property
     def config(self) -> AppConfig:
@@ -1477,6 +1433,7 @@ class SmartScheduler:
             events=merged_events,
             config=self._config,
             gemini_service=gemini,
+            transvilles_service=self._transvilles_service,
             now=now,
             horizon_days=horizon_days,
         )

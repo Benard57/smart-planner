@@ -66,11 +66,21 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "btn-confirm-proposals" in parser.ids
     assert "input-course-grace" in parser.ids
     assert "card-transit" in parser.ids
+    assert "btn-update-transvilles" in parser.ids
+    assert "toggle-tram-enabled" in parser.ids
     assert "card-dynamic-rules" in parser.ids
     assert "view-groceries" in parser.ids
     assert "card-appearance" in parser.ids
     assert "theme-presets-grid" in parser.ids
     assert "category-colors-grid" in parser.ids
+
+    # Vérifier la fiche Transvilles T1 et l'absence de Tertiales / durées manuelles par campus
+    assert "Nungesser" in html_text
+    assert "Campus Mont Houy" in html_text
+    assert "tertiales" not in html_text.lower()
+    assert "tertiales" not in js_text.lower()
+    assert "campus-commutes-grid" not in html_text
+    assert "tram-campus-grid" not in html_text
 
     # Vérifier les 3 exemples neutres demandés et l'absence de chimie/sport
     assert "Finir le compte-rendu de TP 1h30 avant jeudi" in html_text
@@ -96,6 +106,7 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "open_uphf_portal",
         "save_settings",
         "restore_default_gemini_key",
+        "update_transvilles_schedule",
         "sync_dynamic_rules",
         "optimize_groceries",
         "confirm_grocery_slot",
@@ -248,7 +259,6 @@ def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
             "gemini_api_key": "AIza-user-override",
             "constraints": {
                 "commute_minutes": 20,
-                "campus_commute_minutes": {"Tertiales": 15},
                 "party_buffer": {"next_day_start_time": "11:30"},
             },
         }
@@ -257,7 +267,6 @@ def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     reloaded = cfg_manager.load(force_reload=True)
     assert reloaded.google_timetable_calendar_ids == ["edt-uphf@group.calendar.google.com"]
     assert reloaded.constraints.commute_minutes == 20
-    assert reloaded.constraints.campus_commute_minutes["Tertiales"] == 15
     assert reloaded.constraints.party_buffer.next_day_start_time == "11:30"
     assert reloaded.gemini_api_key == "AIza-user-override"
 
@@ -311,14 +320,17 @@ def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None
     assert init_resp["ok"] is True
     assert init_resp["data"]["config"]["course_start_grace_minutes"] == 5
     assert init_resp["data"]["config"]["transport"]["tram_line"] == "T1"
+    assert init_resp["data"]["config"]["transport"]["nearest_tram_stop"] == "Nungesser"
+    assert init_resp["data"]["config"]["transport"]["campus_stop"] == "Campus Mont Houy"
+    assert init_resp["data"]["transvilles_status"]["ride_minutes"] == 9
 
     save_resp = bridge.save_settings(
         {
             "course_start_grace_minutes": 8,
             "transport": {
                 "enabled": True,
-                "walk_to_tram_minutes": 6,
-                "tram_headway_minutes": 12,
+                "walk_to_tram_minutes": 8,
+                "campus_walk_minutes": 5,
             },
             "dynamic_rules": [
                 {
@@ -339,8 +351,8 @@ def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None
 
     reloaded = cfg_manager.load(force_reload=True)
     assert reloaded.course_start_grace_minutes == 8
-    assert reloaded.transport.walk_to_tram_minutes == 6
-    assert reloaded.transport.tram_headway_minutes == 12
+    assert reloaded.transport.walk_to_tram_minutes == 8
+    assert reloaded.transport.campus_walk_minutes == 5
     assert len(reloaded.dynamic_rules) == 1
 
     agenda = save_resp["data"]["agenda"]

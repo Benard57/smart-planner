@@ -126,7 +126,7 @@ DTSTART:20261204T150000Z
 DTEND:20261204T160000Z
 RRULE:FREQ=DAILY;COUNT=2
 SUMMARY:TD : ANGLAIS TECHNIQUE
-LOCATION:TERTIALES - SALLE 210
+LOCATION:CARPEAUX - SALLE 210
 END:VEVENT
 END:VCALENDAR
 """
@@ -151,8 +151,9 @@ END:VCALENDAR
         ("MABUSE - TP2", "Mabuse"),
         ("LOUISE D EPINAY - B04", "Louise d'Épinay"),
         ("Louise d'Épinay - S01", "Louise d'Épinay"),
-        ("VALENCIENNES - SALLE 5", "Valenciennes"),
-        ("TERTIALES - AMPHI 200", "Tertiales"),
+        ("CARPEAUX - AMPHI 200", "Carpeaux"),
+        ("MONT HOUY - INSA", "Campus Mont Houy"),
+        ("VALENCIENNES - SALLE 5", "Campus Mont Houy"),
     ],
 )
 def test_uphf_campus_mapping(raw_location: str, expected_campus: str) -> None:
@@ -223,7 +224,7 @@ def test_parse_uphf_ics_full_rules(tmp_path: Path) -> None:
     # 5. Récurrence RRULE expandue sur 2 jours consécutifs
     english_events = [e for e in events if e.title == "ANGLAIS TECHNIQUE"]
     assert len(english_events) == 2
-    assert english_events[0].campus == "Tertiales"
+    assert english_events[0].campus == "Carpeaux"
     assert english_events[0].start == datetime(2026, 12, 4, 16, 0, tzinfo=PARIS)
     assert english_events[1].start == datetime(2026, 12, 5, 16, 0, tzinfo=PARIS)
 
@@ -249,7 +250,7 @@ END:VCALENDAR
     assert len(events) == 1
     # 07:30Z en juillet = 09:30 Europe/Paris (+02:00 heure d'été)
     assert events[0].start == datetime(2026, 7, 6, 9, 30, tzinfo=PARIS)
-    assert events[0].campus == "Valenciennes"
+    assert events[0].campus == "Campus Mont Houy"
 
 
 def test_import_local_ics_file_copies_to_cache_and_parses(tmp_path: Path) -> None:

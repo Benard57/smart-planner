@@ -374,22 +374,13 @@
                 <select id="sel-dinner-end" class="input"></select>
               </div>
               <div class="field">
-                <label for="input-commute-default">Trajet par défaut (min)</label>
-                <input type="number" id="input-commute-default" class="input" min="0" max="180" step="5" value="30" />
-              </div>
-              <div class="field">
                 <label for="sel-party-wake" class="label-party">Réveil lendemain de soirée</label>
                 <select id="sel-party-wake" class="input"></select>
               </div>
               <div class="field">
-                <label for="input-course-grace">Tolérance début cours (min)</label>
+                <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
                 <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
               </div>
-            </div>
-
-            <div class="field-block">
-              <label class="field-label">Temps de trajet par campus UPHF (minutes — laisser vide pour la valeur T1/défaut)</label>
-              <div class="form-grid-3" id="campus-commutes-grid"></div>
             </div>
 
             <div class="party-settings-row">
@@ -407,12 +398,12 @@
             </div>
           </div>
 
-          <!-- Carte 3b : Domicile & Ligne T1 Transvilles -->
+          <!-- Carte 3b : Trajet automatique Transvilles — Ligne T1 -->
           <div class="card settings-card" id="card-transit">
             <div class="card-head-row">
               <div>
-                <h2 id="transit-section-title">Trajets Domicile &amp; Ligne T1</h2>
-                <p class="card-desc">Calcul multimodal Transvilles : marche jusqu'à l'arrêt T1 + attente tram + temps de rame par campus.</p>
+                <h2 id="transit-section-title">Trajet automatique Transvilles — Ligne T1</h2>
+                <p class="card-desc">Sélectionne automatiquement le dernier tram T1 réel à Nungesser pour arriver à l'INSA Mont Houy à l'heure, puis le premier tram retour après ton dernier cours.</p>
               </div>
               <label class="toggle-control">
                 <input type="checkbox" id="toggle-tram-enabled" checked />
@@ -421,37 +412,24 @@
               </label>
             </div>
 
-            <div class="form-grid-3">
-              <div class="field">
-                <label for="input-home-address">Adresse domicile</label>
-                <input type="text" id="input-home-address" class="input" placeholder="14 rue Jean Bernier, Valenciennes" />
-              </div>
-              <div class="field">
-                <label for="input-tram-line">Ligne de tram</label>
-                <input type="text" id="input-tram-line" class="input" placeholder="T1" />
-              </div>
-              <div class="field">
-                <label for="input-nearest-tram-stop">Arrêt le plus proche</label>
-                <input type="text" id="input-nearest-tram-stop" class="input" placeholder="Saint-Waast / Pont Jacob (Ligne T1)" />
-              </div>
-              <div class="field">
-                <label for="input-walk-to-tram">Marche jusqu'à l'arrêt (min)</label>
-                <input type="number" id="input-walk-to-tram" class="input" min="0" max="60" step="1" value="5" />
-              </div>
-              <div class="field">
-                <label for="input-tram-headway">Fréquence tram T1 (min)</label>
-                <input type="number" id="input-tram-headway" class="input" min="1" max="60" step="1" value="10" />
-              </div>
-              <div class="field">
-                <label for="input-tram-offpeak-wait">Attente heure creuse (min)</label>
-                <input type="number" id="input-tram-offpeak-wait" class="input" min="0" max="60" step="1" value="10" />
-              </div>
+            <div class="transit-route-box">
+              <span class="transit-step">14 rue Jean Bernier</span>
+              <span class="transit-arrow">→</span>
+              <span class="transit-step">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
+              <span class="transit-arrow">→</span>
+              <span class="transit-step transit-step-tram">Tram T1 <strong>(9 min)</strong></span>
+              <span class="transit-arrow">→</span>
+              <span class="transit-step">Campus Mont Houy INSA <strong>(4 min)</strong></span>
             </div>
 
-            <div class="field-block">
-              <label class="field-label">Temps de rame T1 par campus UPHF (minutes)</label>
-              <div class="form-grid-3" id="tram-campus-grid"></div>
+            <div class="btn-group">
+              <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
+                <span class="btn-spinner hidden" id="transvilles-spinner"></span>
+                <span id="transvilles-btn-label">Mettre à jour les horaires Transvilles T1</span>
+              </button>
+              <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1</span>
             </div>
+            <p class="hint-text" id="settings-transvilles-status">Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).</p>
           </div>
 
           <!-- Carte 3c : Tâches récurrentes dynamiques -->

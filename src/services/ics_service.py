@@ -61,10 +61,10 @@ _UPHF_BUILDING_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:ABEL\s+DE\s+PUJOL|ADP)\b"), "Abel de Pujol"),
     (re.compile(r"\b(?:MABUSE|MAB)(?![A-Z])"), "Mabuse"),
     (re.compile(r"\b(?:LOUISE\s+D['’\s]+EPINAY|LDE)\b"), "Louise d'Épinay"),
-    (re.compile(r"\bTERTIALES\b"), "Tertiales"),
     (re.compile(r"\bCARPEAUX\b"), "Carpeaux"),
-    (re.compile(r"\bMONT\s*HOUY\b"), "Mont Houy"),
-    (re.compile(r"\bVALENCIENNES\b"), "Valenciennes"),
+    (re.compile(r"\b(?:CAMPUS\s+)?MONT\s*HOUY\b"), "Campus Mont Houy"),
+    (re.compile(r"\bINSA\b"), "Campus Mont Houy"),
+    (re.compile(r"\bVALENCIENNES\b"), "Campus Mont Houy"),
 ]
 
 

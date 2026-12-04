@@ -102,34 +102,19 @@ DEFAULT_PARTY_KEYWORDS: list[str] = [
 ]
 
 DEFAULT_UPHF_CAMPUSES: list[str] = [
+    "Campus Mont Houy",
+    "Mont Houy",
+    "INSA Hauts-de-France",
     "Claudin Le Jeune 1",
     "Claudin Le Jeune 2",
     "Claudin Le Jeune 3",
     "Abel de Pujol 1",
     "Abel de Pujol 2",
     "Abel de Pujol 3",
+    "Carpeaux",
     "Mabuse",
     "Louise d'Épinay",
-    "Valenciennes",
-    "Tertiales",
-    "Carpeaux",
-    "Mont Houy",
-    "Arenberg",
-    "Maubeuge",
-    "Cambrai",
 ]
-
-DEFAULT_TRAM_TRAVEL_BY_CAMPUS: dict[str, int] = {
-    "Mont Houy": 18,
-    "Les Tertiales": 8,
-    "Tertiales": 8,
-    "Arenberg": 25,
-    "Claudin Le Jeune": 18,
-    "Abel de Pujol": 18,
-    "Mabuse": 18,
-    "Louise d'Épinay": 18,
-    "Carpeaux": 8,
-}
 
 
 def normalize_hhmm(value: str) -> str:
@@ -466,24 +451,8 @@ class ConstraintsConfig(BaseModel):
     dinner_enabled: bool = True
     dinner_start: str = "19:30"
     dinner_end: str = "20:30"
-    commute_minutes: Annotated[int, Field(ge=0, le=180)] = 30
-    campus_commute_minutes: dict[str, int] = Field(default_factory=dict)
+    commute_minutes: Annotated[int, Field(ge=0, le=180)] = 22
     party_buffer: PartyBufferConfig = Field(default_factory=PartyBufferConfig)
-
-    @field_validator("campus_commute_minutes")
-    @classmethod
-    def _validate_campus_commutes(cls, values: dict[str, int]) -> dict[str, int]:
-        cleaned: dict[str, int] = {}
-        for campus, minutes in values.items():
-            key = campus.strip()
-            if not key:
-                continue
-            if not (0 <= int(minutes) <= 180):
-                raise ValueError(
-                    f"Durée de trajet invalide pour '{key}' : attendu entre 0 et 180 minutes."
-                )
-            cleaned[key] = int(minutes)
-        return cleaned
 
     @field_validator(
         "sleep_start",
@@ -515,39 +484,21 @@ class SchedulingConfig(BaseModel):
 
 
 class TransportConfig(BaseModel):
-    """Configuration transport domicile et ligne de tram T1 Transvilles."""
+    """Configuration du trajet automatique Transvilles — Ligne T1 (Nungesser ↔ Campus Mont Houy INSA)."""
 
     enabled: bool = True
     home_address: str = "14 rue Jean Bernier, Valenciennes"
     tram_line: str = "T1"
-    nearest_tram_stop: str = "Saint-Waast / Pont Jacob (Ligne T1)"
-    walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 5
-    tram_headway_minutes: Annotated[int, Field(ge=1, le=60)] = 10
-    offpeak_wait_minutes: Annotated[int, Field(ge=0, le=60)] = 10
-    tram_travel_by_campus: dict[str, int] = Field(
-        default_factory=lambda: dict(DEFAULT_TRAM_TRAVEL_BY_CAMPUS)
-    )
+    nearest_tram_stop: str = "Nungesser"
+    campus_stop: str = "Campus Mont Houy"
+    walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 9
+    campus_walk_minutes: Annotated[int, Field(ge=0, le=60)] = 4
+    tram_ride_minutes: Annotated[int, Field(ge=1, le=60)] = 9
 
-    @field_validator("home_address", "tram_line", "nearest_tram_stop")
+    @field_validator("home_address", "tram_line", "nearest_tram_stop", "campus_stop")
     @classmethod
     def _clean_transport_strings(cls, value: str) -> str:
         return value.strip()
-
-    @field_validator("tram_travel_by_campus")
-    @classmethod
-    def _validate_tram_campus_times(cls, values: dict[str, int]) -> dict[str, int]:
-        cleaned: dict[str, int] = {}
-        for campus, minutes in values.items():
-            key = campus.strip()
-            if not key:
-                continue
-            val = int(minutes)
-            if not (0 <= val <= 180):
-                raise ValueError(
-                    f"Temps de trajet tram invalide pour '{key}' : attendu entre 0 et 180 minutes."
-                )
-            cleaned[key] = val
-        return cleaned
 
 
 class DynamicAnchorMode(str, Enum):

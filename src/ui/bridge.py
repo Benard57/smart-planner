@@ -46,6 +46,7 @@ from src.models import (
 from src.services.gemini_service import GeminiSchedulerService
 from src.services.google_calendar import GoogleCalendarService, VOICE_INBOX_CALENDAR_NAME
 from src.services.ics_service import ICSService
+from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.bridge")
 
@@ -136,6 +137,7 @@ class SmartPlannerBridge:
         ics_service: ICSService | None = None,
         google_service: GoogleCalendarService | None = None,
         gemini_service: GeminiSchedulerService | None = None,
+        transvilles_service: TransvillesT1Service | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._window: Any | None = None
@@ -152,6 +154,10 @@ class SmartPlannerBridge:
             data_dir=data_dir,
             timezone=self._config.timezone,
             known_campuses=self._config.known_campuses,
+        )
+        self._transvilles_service = transvilles_service or TransvillesT1Service(
+            data_dir=data_dir,
+            timezone=self._config.timezone,
         )
         self._custom_gemini_service = gemini_service
 
@@ -189,6 +195,7 @@ class SmartPlannerBridge:
             ics_service=self._ics_service,
             google_service=self._google_service,
             gemini_service=self._build_gemini_service(),
+            transvilles_service=self._transvilles_service,
         )
 
     def _refresh_google_meta(self) -> None:
@@ -245,6 +252,7 @@ class SmartPlannerBridge:
             window_start=day_start,
             window_end=horizon_end,
             config=self._config,
+            transvilles_service=self._transvilles_service,
         )
         self._constraints = constraints
 
@@ -367,6 +375,7 @@ class SmartPlannerBridge:
             "voice_inbox_calendar_id": self._voice_inbox_calendar_id,
             "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
             "voice_inbox_tasks": list(self._voice_inbox_tasks),
+            "transvilles_status": self._transvilles_service.get_schedule_status(),
             "party_context_notes": party_notes,
             "warnings": list(warnings),
             "dynamic_occurrences": [
@@ -436,6 +445,7 @@ class SmartPlannerBridge:
                         "voice_inbox_calendar_id": agenda["voice_inbox_calendar_id"],
                         "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
                         "voice_inbox_tasks": agenda["voice_inbox_tasks"],
+                        "transvilles_status": agenda["transvilles_status"],
                         "agenda": agenda,
                     }
                 )
@@ -493,6 +503,7 @@ class SmartPlannerBridge:
                     events=self._events,
                     config=self._config,
                     gemini_service=gemini,
+                    transvilles_service=self._transvilles_service,
                 )
                 self._proposals = list(result.proposed_events)
                 self._proposal_inbox_event_ids = {}
@@ -642,12 +653,8 @@ class SmartPlannerBridge:
     @staticmethod
     def _campus_coords(campus_or_loc: str | None) -> tuple[float, float]:
         text = (campus_or_loc or "").lower()
-        if any(k in text for k in ("mont houy", "claudin", "abel", "mabuse", "louise")):
+        if any(k in text for k in ("mont houy", "insa", "claudin", "abel", "carpeaux", "mabuse", "louise")):
             return (50.327, 3.513)
-        if any(k in text for k in ("tertiales", "carpeaux")):
-            return (50.357, 3.524)
-        if "arenberg" in text:
-            return (50.382, 3.428)
         return (50.357, 3.516)
 
     def optimize_groceries(
@@ -706,6 +713,7 @@ class SmartPlannerBridge:
                     window_start=day_start,
                     window_end=horizon_end,
                     config=self._config,
+                    transvilles_service=self._transvilles_service,
                 )
                 free_slots = compute_free_slots(
                     events=effective_events,
@@ -796,6 +804,22 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de confirm_grocery_slot")
             return _err(f"Impossible d'ajouter la tournée de courses : {exc}")
+
+    def update_transvilles_schedule(self) -> dict[str, Any]:
+        """Met à jour les horaires officiels Transvilles T1 (GTFS transport.data.gouv.fr) et rafraîchit."""
+        try:
+            with self._lock:
+                self._transvilles_service.update_schedule_from_gtfs()
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "transvilles_status": self._transvilles_service.get_schedule_status(),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de update_transvilles_schedule")
+            return _err(f"Impossible de mettre à jour les horaires Transvilles T1 : {exc}")
 
     def create_voice_inbox_calendar(self) -> dict[str, Any]:
         """Crée le sous-calendrier Google `SmartPlanner Inbox` pour les commandes vocales Android."""

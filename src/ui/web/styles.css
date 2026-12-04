@@ -1566,6 +1566,52 @@ select.input {
   vertical-align: middle;
 }
 
+/* ==================== TRANSVILLES T1 ROUTE BOX ==================== */
+
+.transit-route-box {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--commute);
+  border-radius: var(--radius-control);
+}
+
+.transit-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.transit-step strong {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.transit-step-tram {
+  background: var(--commute-bg);
+  color: var(--commute-text);
+  font-weight: 700;
+}
+
+.transit-step-tram strong {
+  color: var(--commute-text);
+}
+
+.transit-arrow {
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 13px;
+}
+
 /* ==================== TOASTS ==================== */
 
 .toast-container {

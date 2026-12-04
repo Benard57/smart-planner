@@ -1,0 +1,296 @@
+"""Tests unitaires du moteur horaire officiel Transvilles T1 (Nungesser ↔ Campus Mont Houy INSA)."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from src.config_manager import ConfigManager
+from src.core.scheduler import build_constraint_blocks
+from src.models import (
+    AppConfig,
+    CalendarEvent,
+    ConstraintKind,
+    CourseType,
+    EventSource,
+)
+from src.services.gemini_service import GeminiSchedulerService
+from src.services.google_calendar import GoogleCalendarService
+from src.services.ics_service import ICSService
+from src.services.transvilles_service import (
+    TransvillesT1Service,
+    build_official_t1_schedule,
+    parse_gtfs_zip_bytes,
+)
+from src.ui.bridge import SmartPlannerBridge
+
+PARIS = ZoneInfo("Europe/Paris")
+
+
+def _dt(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=PARIS)
+
+
+def _make_sample_gtfs_zip() -> bytes:
+    """Construit une archive GTFS Transvilles réaliste en mémoire pour la ligne T1."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "routes.txt",
+            "route_id,route_short_name,route_long_name,route_type\n"
+            "R_T1,T1,Tramway T1 Denain - Famars Université,0\n"
+            "R_T2,T2,Tramway T2 Valenciennes - Vieux-Condé,0\n",
+        )
+        zf.writestr(
+            "stops.txt",
+            "stop_id,stop_name\n"
+            "ST_NUNG,Nungesser\n"
+            "ST_MHOUY,Campus Mont Houy\n"
+            "ST_OTHER,Gare de Valenciennes\n",
+        )
+        zf.writestr(
+            "calendar.txt",
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n"
+            "SVC_WK,1,1,1,1,1,0,0,20260101,20261231\n"
+            "SVC_SAT,0,0,0,0,0,1,0,20260101,20261231\n"
+            "SVC_SUN,0,0,0,0,0,0,1,20260101,20261231\n",
+        )
+        zf.writestr(
+            "trips.txt",
+            "route_id,service_id,trip_id,direction_id\n"
+            "R_T1,SVC_WK,TR_OUT_1,0\n"
+            "R_T1,SVC_WK,TR_OUT_2,0\n"
+            "R_T1,SVC_WK,TR_IN_1,1\n"
+            "R_T1,SVC_SAT,TR_SAT_1,0\n"
+            "R_T1,SVC_SUN,TR_SUN_1,0\n"
+            "R_T2,SVC_WK,TR_T2_IGN,0\n",
+        )
+        zf.writestr(
+            "stop_times.txt",
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+            "TR_OUT_1,07:45:00,07:45:00,ST_NUNG,10\n"
+            "TR_OUT_1,07:54:00,07:54:00,ST_MHOUY,16\n"
+            "TR_OUT_2,10:05:00,10:05:00,ST_NUNG,10\n"
+            "TR_OUT_2,10:14:00,10:14:00,ST_MHOUY,16\n"
+            "TR_IN_1,17:41:00,17:41:00,ST_MHOUY,4\n"
+            "TR_IN_1,17:50:00,17:50:00,ST_NUNG,10\n"
+            "TR_SAT_1,07:36:00,07:36:00,ST_NUNG,10\n"
+            "TR_SAT_1,07:45:00,07:45:00,ST_MHOUY,16\n"
+            "TR_SUN_1,09:46:00,09:46:00,ST_NUNG,10\n"
+            "TR_SUN_1,09:55:00,09:55:00,ST_MHOUY,16\n"
+            "TR_T2_IGN,08:00:00,08:00:00,ST_NUNG,1\n"
+            "TR_T2_IGN,08:09:00,08:09:00,ST_MHOUY,5\n",
+        )
+    return buf.getvalue()
+
+
+def test_transvilles_t1_outbound_weekday_08h00(tmp_path: Path) -> None:
+    """Cours en semaine à 08:00 (tolérance 5 min → arrivée INSA <= 08:05) :
+    Tram T1 07:44 Nungesser → 07:53 Mont Houy, départ domicile 07:35, arrivée INSA 07:57."""
+    service = TransvillesT1Service(data_dir=tmp_path)
+    # Vendredi 4 décembre 2026, 08:00
+    trip = service.find_best_outbound_trip(_dt(2026, 12, 4, 8, 0))
+
+    assert trip.direction == "outbound"
+    assert trip.day_type == "weekday"
+    assert trip.ride_minutes == 9
+    assert trip.leave_origin_dt == _dt(2026, 12, 4, 7, 35)
+    assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 44)
+    assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 53)
+    assert trip.arrive_destination_dt == _dt(2026, 12, 4, 7, 57)
+    assert trip.arrive_destination_dt <= _dt(2026, 12, 4, 8, 5)
+    assert trip.tram_label == "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)"
+    assert trip.total_minutes == 22
+
+
+def test_transvilles_t1_outbound_weekday_10h15(tmp_path: Path) -> None:
+    """Cours en semaine à 10:15 (tolérance 5 min → arrivée INSA <= 10:20) :
+    Tram T1 10:04 Nungesser → 10:13 Mont Houy, départ domicile 09:55, arrivée INSA 10:17."""
+    service = TransvillesT1Service(data_dir=tmp_path)
+    # Lundi 7 décembre 2026, 10:15
+    trip = service.find_best_outbound_trip(_dt(2026, 12, 7, 10, 15))
+
+    assert trip.day_type == "weekday"
+    assert trip.leave_origin_dt == _dt(2026, 12, 7, 9, 55)
+    assert trip.tram_departure_dt == _dt(2026, 12, 7, 10, 4)
+    assert trip.tram_arrival_dt == _dt(2026, 12, 7, 10, 13)
+    assert trip.arrive_destination_dt == _dt(2026, 12, 7, 10, 17)
+    assert trip.arrive_destination_dt <= _dt(2026, 12, 7, 10, 20)
+    assert trip.tram_label == "Tram T1 (10:04 Nungesser → 10:13 Mont Houy)"
+
+    # Avec tolérance 0 min (arrivée INSA <= 10:15 → Nungesser <= 10:02) : bascule sur le tram de 09:54
+    strict_trip = service.find_best_outbound_trip(_dt(2026, 12, 7, 10, 15), grace_min=0)
+    assert strict_trip.tram_departure_dt == _dt(2026, 12, 7, 9, 54)
+    assert strict_trip.arrive_destination_dt == _dt(2026, 12, 7, 10, 7)
+
+
+def test_transvilles_t1_outbound_weekend_saturday_and_sunday(tmp_path: Path) -> None:
+    """Week-end : cadence 20 min le samedi et 30 min le dimanche."""
+    service = TransvillesT1Service(data_dir=tmp_path)
+
+    # Samedi 5 décembre 2026, cours à 08:00 (passages 07:14, 07:34, 07:54)
+    sat_trip = service.find_best_outbound_trip(_dt(2026, 12, 5, 8, 0))
+    assert sat_trip.day_type == "saturday"
+    assert sat_trip.leave_origin_dt == _dt(2026, 12, 5, 7, 25)
+    assert sat_trip.tram_departure_dt == _dt(2026, 12, 5, 7, 34)
+    assert sat_trip.tram_arrival_dt == _dt(2026, 12, 5, 7, 43)
+    assert sat_trip.arrive_destination_dt == _dt(2026, 12, 5, 7, 47)
+    assert sat_trip.tram_label == "Tram T1 (07:34 Nungesser → 07:43 Mont Houy)"
+
+    # Dimanche 6 décembre 2026, cours à 10:15 (passages 09:14, 09:44, 10:14)
+    sun_trip = service.find_best_outbound_trip(_dt(2026, 12, 6, 10, 15))
+    assert sun_trip.day_type == "sunday"
+    assert sun_trip.leave_origin_dt == _dt(2026, 12, 6, 9, 35)
+    assert sun_trip.tram_departure_dt == _dt(2026, 12, 6, 9, 44)
+    assert sun_trip.tram_arrival_dt == _dt(2026, 12, 6, 9, 53)
+    assert sun_trip.arrive_destination_dt == _dt(2026, 12, 6, 9, 57)
+    assert sun_trip.tram_label == "Tram T1 (09:44 Nungesser → 09:53 Mont Houy)"
+
+
+def test_transvilles_t1_return_trip_weekday_and_sunday(tmp_path: Path) -> None:
+    """Retour depuis Campus Mont Houy vers 14 rue Jean Bernier (4 min marche + attente + 9 min T1 + 9 min marche)."""
+    service = TransvillesT1Service(data_dir=tmp_path)
+
+    # Semaine : dernier cours finit à 17:30 -> à l'arrêt 17:34 -> tram 17:42 -> Nungesser 17:51 -> domicile 18:00
+    wk_ret = service.find_best_return_trip(_dt(2026, 12, 4, 17, 30))
+    assert wk_ret.direction == "return"
+    assert wk_ret.day_type == "weekday"
+    assert wk_ret.leave_origin_dt == _dt(2026, 12, 4, 17, 30)
+    assert wk_ret.tram_departure_dt == _dt(2026, 12, 4, 17, 42)
+    assert wk_ret.tram_arrival_dt == _dt(2026, 12, 4, 17, 51)
+    assert wk_ret.arrive_destination_dt == _dt(2026, 12, 4, 18, 0)
+    assert wk_ret.wait_minutes == 8
+    assert wk_ret.tram_label == "Tram T1 (17:42 Mont Houy → 17:51 Nungesser)"
+
+    # Dimanche : sortie à 16:00 -> à l'arrêt 16:04 -> tram 16:12 -> Nungesser 16:21 -> domicile 16:30
+    sun_ret = service.find_best_return_trip(_dt(2026, 12, 6, 16, 0))
+    assert sun_ret.day_type == "sunday"
+    assert sun_ret.tram_departure_dt == _dt(2026, 12, 6, 16, 12)
+    assert sun_ret.arrive_destination_dt == _dt(2026, 12, 6, 16, 30)
+
+
+def test_parse_gtfs_zip_and_cache_update_and_offline_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw_zip = _make_sample_gtfs_zip()
+    parsed = parse_gtfs_zip_bytes(raw_zip)
+
+    assert parsed.source == "gtfs_transvilles"
+    assert parsed.ride_minutes == 9
+    assert parsed.outbound["weekday"] == ["07:45", "10:05"]
+    assert parsed.outbound["saturday"] == ["07:36"]
+    assert parsed.outbound["sunday"] == ["09:46"]
+    assert parsed.inbound["weekday"] == ["17:41"]
+
+    # Mise à jour réseau simulée -> écriture dans cache/transvilles_t1_schedule.json
+    def fake_get(url: str, **_kwargs):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "api/datasets" in url:
+            resp.json.return_value = [
+                {"resources": [{"format": "GTFS", "original_url": "https://example.org/transvilles.zip"}]}
+            ]
+        else:
+            resp.content = raw_zip
+        return resp
+
+    monkeypatch.setattr("src.services.transvilles_service.requests.get", fake_get)
+
+    service = TransvillesT1Service(data_dir=tmp_path)
+    updated = service.update_schedule_from_gtfs()
+    assert updated.source == "gtfs_transvilles"
+    assert service.cache_path.is_file()
+    assert service.cache_path.name == "transvilles_t1_schedule.json"
+
+    # Rechargement depuis le cache JSON dans une nouvelle instance
+    reloaded_service = TransvillesT1Service(data_dir=tmp_path)
+    trip = reloaded_service.find_best_outbound_trip(_dt(2026, 12, 4, 8, 0))
+    assert trip.schedule_source == "gtfs_transvilles"
+    assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 45)
+    assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 54)
+
+    # Repli propre sur la grille officielle intégrée en cas de panne réseau
+    def failing_get(*_args, **_kwargs):
+        raise OSError("Pas de connexion Internet")
+
+    monkeypatch.setattr("src.services.transvilles_service.requests.get", failing_get)
+    offline_service = TransvillesT1Service(data_dir=tmp_path / "offline")
+    fallback = offline_service.update_schedule_from_gtfs()
+    assert fallback.source == "official_builtin"
+    assert offline_service.cache_path.is_file()
+    assert len(fallback.outbound["weekday"]) == len(build_official_t1_schedule().outbound["weekday"])
+
+
+def test_scheduler_and_bridge_expose_exact_t1_trip_and_update_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = AppConfig()
+    service = TransvillesT1Service(data_dir=tmp_path)
+
+    # Cours à 10:15 -> 12:15 en semaine à Claudin Le Jeune 2 (Campus Mont Houy)
+    course = CalendarEvent(
+        title="SYSTÈMES EMBARQUÉS",
+        start=_dt(2026, 12, 7, 10, 15),
+        end=_dt(2026, 12, 7, 12, 15),
+        source=EventSource.ICS_TIMETABLE,
+        campus="Claudin Le Jeune 2",
+        course_type=CourseType.CM,
+    )
+    blocks = build_constraint_blocks(
+        events=[course],
+        window_start=_dt(2026, 12, 7, 0, 0),
+        window_end=_dt(2026, 12, 8, 0, 0),
+        config=cfg,
+        transvilles_service=service,
+    )
+    commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
+    assert len(commutes) == 2
+    assert commutes[0].title == "Trajet aller · Tram T1 (10:04 Nungesser → 10:13 Mont Houy)"
+    assert commutes[0].start == _dt(2026, 12, 7, 9, 55)
+    assert commutes[0].end == _dt(2026, 12, 7, 10, 17)
+    assert commutes[1].title == "Trajet retour · Tram T1 (12:22 Mont Houy → 12:31 Nungesser)"
+    assert commutes[1].start == _dt(2026, 12, 7, 12, 15)
+    assert commutes[1].end == _dt(2026, 12, 7, 12, 40)
+
+    # Endpoint Bridge update_transvilles_schedule()
+    raw_zip = _make_sample_gtfs_zip()
+
+    def fake_get(url: str, **_kwargs):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "api/datasets" in url:
+            resp.json.return_value = [
+                {"resources": [{"format": "GTFS", "original_url": "https://example.org/transvilles.zip"}]}
+            ]
+        else:
+            resp.content = raw_zip
+        return resp
+
+    monkeypatch.setattr("src.services.transvilles_service.requests.get", fake_get)
+
+    data_dir = tmp_path / "bridge_appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+    fake_google.list_calendars.return_value = []
+    fake_google.fetch_events.return_value = []
+    fake_gemini = MagicMock(spec=GeminiSchedulerService)
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+        gemini_service=fake_gemini,
+        transvilles_service=TransvillesT1Service(data_dir=data_dir),
+    )
+
+    resp = bridge.update_transvilles_schedule()
+    assert resp["ok"] is True
+    assert resp["data"]["transvilles_status"]["source"] == "gtfs_transvilles"
+    assert resp["data"]["transvilles_status"]["cache_active"] is True

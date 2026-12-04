@@ -19,7 +19,6 @@ from src.core.scheduler import (
     extract_party_context_notes,
     generate_schedule_proposal,
     merge_events,
-    resolve_commute_minutes,
     round_up_15_minutes,
     validate_and_repair_proposal,
 )
@@ -116,16 +115,11 @@ def test_merge_events_deduplicates_ics_and_google_timetable_and_preserves_holida
 # ---------------------------------------------------------------------------
 
 
-def test_commute_only_before_first_and_after_last_course_with_campus_durations() -> None:
+def test_commute_only_before_first_and_after_last_course_with_t1_or_fallback() -> None:
     cfg = AppConfig(
         course_start_grace_minutes=0,
-        constraints=ConstraintsConfig(
-            commute_minutes=30,
-            campus_commute_minutes={
-                "Claudin Le Jeune 1": 35,
-                "Tertiales": 15,
-            },
-        ),
+        constraints=ConstraintsConfig(commute_minutes=25),
+        transport=TransportConfig(enabled=False),
     )
     courses = [
         CalendarEvent(
@@ -150,15 +144,11 @@ def test_commute_only_before_first_and_after_last_course_with_campus_durations()
             start=_dt(2026, 12, 4, 14, 0),
             end=_dt(2026, 12, 4, 16, 0),
             source=EventSource.ICS_TIMETABLE,
-            campus="Tertiales",
-            location="TERTIALES - SALLE 201",
+            campus="Carpeaux",
+            location="CARPEAUX - SALLE 201",
             course_type=CourseType.TD,
         ),
     ]
-
-    assert resolve_commute_minutes(courses[0], cfg.constraints) == 35
-    assert resolve_commute_minutes(courses[1], cfg.constraints) == 30  # défaut
-    assert resolve_commute_minutes(courses[2], cfg.constraints) == 15
 
     blocks = build_constraint_blocks(
         events=courses,
@@ -171,12 +161,12 @@ def test_commute_only_before_first_and_after_last_course_with_campus_durations()
 
     aller, retour = commutes[0], commutes[1]
     assert aller.title == "Trajet aller"
-    assert aller.start == _dt(2026, 12, 4, 7, 55)  # 08:30 - 35 min
+    assert aller.start == _dt(2026, 12, 4, 8, 5)  # 08:30 - 25 min
     assert aller.end == _dt(2026, 12, 4, 8, 30)
 
     assert retour.title == "Trajet retour"
     assert retour.start == _dt(2026, 12, 4, 16, 0)
-    assert retour.end == _dt(2026, 12, 4, 16, 15)  # 16:00 + 15 min
+    assert retour.end == _dt(2026, 12, 4, 16, 25)  # 16:00 + 25 min
 
 
 def test_holiday_day_has_no_commute_and_remains_free_for_revisions() -> None:
@@ -287,7 +277,10 @@ def test_party_buffer_keyword_match_and_no_false_positive_on_bareme() -> None:
 
 
 def test_adaptive_lunch_when_course_ends_at_12h30() -> None:
-    cfg = AppConfig(constraints=ConstraintsConfig(commute_minutes=0))
+    cfg = AppConfig(
+        constraints=ConstraintsConfig(commute_minutes=0),
+        transport=TransportConfig(enabled=False),
+    )
     course = CalendarEvent(
         title="CHIMIE ORGANIQUE",
         start=_dt(2026, 12, 4, 10, 30),
@@ -310,7 +303,10 @@ def test_adaptive_lunch_when_course_ends_at_12h30() -> None:
 
 
 def test_adaptive_lunch_shifts_after_course_ending_at_13h00() -> None:
-    cfg = AppConfig(constraints=ConstraintsConfig(commute_minutes=0, lunch_min_duration_min=45))
+    cfg = AppConfig(
+        constraints=ConstraintsConfig(commute_minutes=0, lunch_min_duration_min=45),
+        transport=TransportConfig(enabled=False),
+    )
     courses = [
         CalendarEvent(
             title="TP PHYSIQUE",
@@ -638,44 +634,19 @@ def test_course_start_grace_minutes_default_5min_shifts_aller_to_08h05() -> None
     assert "08:00" not in aller.description  # format description propre
 
 
-def test_tram_t1_multimodal_commute_calculation_peak_and_offpeak() -> None:
-    cfg = AppConfig()  # Ligne T1 active par défaut, marche=5, fréquence=10 (attente 5m), marge=5m
+def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
+    cfg = AppConfig()  # Ligne T1 active par défaut (9 min Nungesser + 9 min T1 + 4 min INSA, marge 5 min)
 
-    c_mont_houy = CalendarEvent(
+    # Vendredi 4 déc 2026 : 1er cours 08:00 -> dernier cours finit à 16:00
+    c_start = CalendarEvent(
         title="ALGO",
         start=_dt(2026, 12, 4, 8, 0),
         end=_dt(2026, 12, 4, 10, 0),
         source=EventSource.ICS_TIMETABLE,
-        campus="Mont Houy",
+        campus="Campus Mont Houy",
         location="MONT HOUY - AMPHI",
         course_type=CourseType.CM,
     )
-    c_tertiales = CalendarEvent(
-        title="DROIT",
-        start=_dt(2026, 12, 4, 14, 0),
-        end=_dt(2026, 12, 4, 16, 0),
-        source=EventSource.ICS_TIMETABLE,
-        campus="Tertiales",
-        location="LES TERTIALES - S201",
-        course_type=CourseType.TD,
-    )
-    c_arenberg_late = CalendarEvent(
-        title="AUDIOVISUEL",
-        start=_dt(2026, 12, 4, 20, 30),
-        end=_dt(2026, 12, 4, 22, 0),
-        source=EventSource.ICS_TIMETABLE,
-        campus="Arenberg",
-        location="ARENBERG CREATIVE MINE",
-        course_type=CourseType.TP,
-    )
-
-    # Heure normale : marche 5 + attente 5 (10/2) + rame
-    assert resolve_commute_minutes(c_mont_houy, cfg.constraints, transport=cfg.transport, reference_dt=c_mont_houy.start) == 28
-    assert resolve_commute_minutes(c_tertiales, cfg.constraints, transport=cfg.transport, reference_dt=c_tertiales.start) == 18
-    # Heure creuse (>= 20h00) : marche 5 + attente 10 + rame 25 = 40 min
-    assert resolve_commute_minutes(c_arenberg_late, cfg.constraints, transport=cfg.transport, reference_dt=c_arenberg_late.start) == 40
-
-    # Vérifier les blocs générés sur une journée Mont Houy (08:00 -> 16:00)
     c_end = CalendarEvent(
         title="TP RESEAUX",
         start=_dt(2026, 12, 4, 14, 0),
@@ -685,20 +656,26 @@ def test_tram_t1_multimodal_commute_calculation_peak_and_offpeak() -> None:
         course_type=CourseType.TP,
     )
     blocks = build_constraint_blocks(
-        events=[c_mont_houy, c_end],
+        events=[c_start, c_end],
         window_start=_dt(2026, 12, 4, 0, 0),
         window_end=_dt(2026, 12, 5, 0, 0),
         config=cfg,
     )
     commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
     assert len(commutes) == 2
-    # Aller : 28 min arrivant à 08:05 => 07:37 -> 08:05
-    assert commutes[0].start == _dt(2026, 12, 4, 7, 37)
-    assert commutes[0].end == _dt(2026, 12, 4, 8, 5)
-    assert "T1" in (commutes[0].description or "")
-    # Retour : 28 min partant à 16:00 => 16:00 -> 16:28
-    assert commutes[1].start == _dt(2026, 12, 4, 16, 0)
-    assert commutes[1].end == _dt(2026, 12, 4, 16, 28)
+
+    # Aller pour 08:00 (tolérance 08:05) : tram 07:44 Nungesser -> 07:53 Mont Houy,
+    # départ domicile 07:35, arrivée INSA 07:57
+    aller, retour = commutes[0], commutes[1]
+    assert aller.start == _dt(2026, 12, 4, 7, 35)
+    assert aller.end == _dt(2026, 12, 4, 7, 57)
+    assert "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)" in aller.title
+    assert "Tram T1 (07:44 Nungesser → 07:53 Mont Houy)" in (aller.description or "")
+
+    # Retour après 16:00 : à l'arrêt 16:04 -> tram 16:12 Mont Houy -> 16:21 Nungesser -> domicile 16:30
+    assert retour.start == _dt(2026, 12, 4, 16, 0)
+    assert retour.end == _dt(2026, 12, 4, 16, 30)
+    assert "Tram T1 (16:12 Mont Houy → 16:21 Nungesser)" in retour.title
 
 
 def test_dynamic_recurring_rules_follow_last_course_and_block_free_slots() -> None:
