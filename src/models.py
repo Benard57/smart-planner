@@ -1009,7 +1009,7 @@ class AppConfig(BaseModel):
     known_campuses: list[str] = Field(default_factory=lambda: list(DEFAULT_UPHF_CAMPUSES))
     gemini_api_key: str = ""
     gemini_api_key_overridden: bool = False
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     course_start_grace_minutes: Annotated[int, Field(ge=0, le=30)] = 5
     constraints: ConstraintsConfig = Field(default_factory=ConstraintsConfig)
     transport: TransportConfig = Field(default_factory=TransportConfig)

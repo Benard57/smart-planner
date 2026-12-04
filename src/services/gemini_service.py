@@ -1,8 +1,9 @@
 """Service de planification intelligente via le SDK officiel `google-genai`.
 
 Compatible Niveau sans frais (Google AI Studio Free Tier) via `client.models.generate_content(...)`
-avec le modèle par défaut `gemini-2.5-flash` (et repli automatique sur `gemini-2.0-flash`),
-ainsi qu'un repli local déterministe si l'API renvoie `402` / `429` ou est indisponible.
+avec le modèle par défaut `gemini-3.5-flash-lite` (repli automatique sur `gemini-3.8-flash`,
+`gemini-4-hydrogen`, puis découverte dynamique via `client.models.list()`),
+ainsi qu'un repli local déterministe si l'API renvoie `402` / `404` / `429` ou est indisponible.
 """
 
 from __future__ import annotations
@@ -36,9 +37,26 @@ from src.models import (
 
 logger = logging.getLogger("smartplanner.gemini")
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-FALLBACK_GEMINI_MODEL = "gemini-2.0-flash"
-_DEPRECATED_MODEL_PREFIXES = ("gemini-1.5-",)
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_GEMINI_MODELS = ("gemini-3.8-flash", "gemini-4-hydrogen")
+_DEPRECATED_MODEL_PREFIXES = ("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")
+_NON_TEXT_MODEL_KEYWORDS = (
+    "tts",
+    "image",
+    "embedding",
+    "audio",
+    "veo",
+    "imagen",
+    "live",
+    "aqa",
+    "lyria",
+    "genie",
+    "robotics",
+    "computer-use",
+    "deep-research",
+    "transcribe",
+)
+_MODEL_VERSION_RE = re.compile(r"gemini-(\d+(?:\.\d+)?)")
 
 _FRENCH_WEEKDAYS = (
     "Lundi",
@@ -169,6 +187,81 @@ class GeminiSchedulerService:
         except Exception:
             return False
 
+    @staticmethod
+    def _is_404_or_402_error(exc: Exception) -> bool:
+        """Détecte une erreur 404 (modèle déprécié/introuvable) ou 402 (non inclus dans le Free Tier)."""
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "404",
+                "not_found",
+                "not found",
+                "deprecated",
+                "shut down",
+                "402",
+                "payment_required",
+                "payment required",
+            )
+        )
+
+    @staticmethod
+    def _discover_active_flash_models(client: Any, *, exclude: set[str]) -> list[str]:
+        """Interroge `client.models.list()` pour sélectionner les modèles Flash/Lite actifs `generateContent`."""
+        models_api = getattr(client, "models", None)
+        list_fn = getattr(models_api, "list", None)
+        if not callable(list_fn):
+            return []
+
+        try:
+            listed = list(list_fn())
+        except Exception as exc:
+            logger.warning("Impossible de lister les modèles Gemini actifs (%s).", exc)
+            return []
+
+        candidates: list[str] = []
+        for item in listed:
+            raw_name = str(getattr(item, "name", "") or "").strip()
+            if not raw_name:
+                continue
+            model_id = raw_name.removeprefix("models/").strip()
+            low = model_id.lower()
+            if not model_id or model_id in exclude:
+                continue
+            if not low.startswith("gemini-"):
+                continue
+            if low.startswith(_DEPRECATED_MODEL_PREFIXES):
+                continue
+            if any(bad in low for bad in _NON_TEXT_MODEL_KEYWORDS):
+                continue
+            if not any(good in low for good in ("flash", "lite", "hydrogen")):
+                continue
+
+            # Vérifier la compatibilité `generateContent` si les métadonnées sont exposées
+            actions = (
+                getattr(item, "supported_actions", None)
+                or getattr(item, "supported_generation_methods", None)
+                or ()
+            )
+            if actions:
+                actions_low = {str(a).lower() for a in actions}
+                if "generatecontent" not in actions_low:
+                    continue
+
+            if model_id not in candidates:
+                candidates.append(model_id)
+
+        def _rank_key(mid: str) -> tuple[int, float, int, str]:
+            low = mid.lower()
+            tier = 0 if "flash-lite" in low else (1 if "flash" in low else 2)
+            m_ver = _MODEL_VERSION_RE.search(low)
+            ver = float(m_ver.group(1)) if m_ver else 0.0
+            is_preview = 1 if ("preview" in low or "exp" in low) else 0
+            return (tier, -ver, is_preview, mid)
+
+        candidates.sort(key=_rank_key)
+        return candidates
+
     def _call_gemini_json(
         self,
         *,
@@ -177,7 +270,7 @@ class GeminiSchedulerService:
         schema_cls: type[Any],
         temperature: float = 0.1,
     ) -> str:
-        """Appelle Gemini en JSON structuré via `generate_content` (Free Tier) avec repli `gemini-2.0-flash`."""
+        """Appelle Gemini en JSON structuré via `generate_content` (Free Tier) avec repli statique puis dynamique."""
         client = self._get_client()
         last_exc: Exception | None = None
 
@@ -205,12 +298,13 @@ class GeminiSchedulerService:
             except Exception as exc:
                 raise GeminiResponseError(f"Erreur lors de l'appel à l'API Gemini : {exc}") from exc
 
-        # 1. Voie standard Free Tier : `client.models.generate_content(...)` avec modèle principal puis fallback 2.0-flash
+        # 1. Voie standard Free Tier : `client.models.generate_content(...)` avec chaîne officielle à jour
         models_to_try: list[str] = []
-        primary_model = self._model if self._model != "gemini-4-hydrogen" else DEFAULT_GEMINI_MODEL
-        for m in (primary_model, DEFAULT_GEMINI_MODEL, FALLBACK_GEMINI_MODEL):
+        for m in (self._model, DEFAULT_GEMINI_MODEL, *FALLBACK_GEMINI_MODELS):
             if m and m not in models_to_try:
                 models_to_try.append(m)
+
+        saw_404_or_402 = False
 
         if hasattr(client, "models") and hasattr(client.models, "generate_content"):
             for candidate_model in models_to_try:
@@ -231,12 +325,50 @@ class GeminiSchedulerService:
                     last_exc = GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
                 except Exception as exc:
                     last_exc = exc
+                    if self._is_404_or_402_error(exc):
+                        saw_404_or_402 = True
                     logger.warning(
                         "Échec generate_content sur %s (%s) — tentative modèle de secours.",
                         candidate_model,
                         exc,
                     )
                     continue
+
+            # 1b. Découverte dynamique via `client.models.list()` en cas de 404 (déprécié) ou 402 (Free Tier)
+            if saw_404_or_402:
+                dynamic_candidates = self._discover_active_flash_models(
+                    client,
+                    exclude=set(models_to_try),
+                )
+                for dyn_model in dynamic_candidates:
+                    try:
+                        logger.info(
+                            "Tentative de repli dynamique sur le modèle actif '%s' (via models.list).",
+                            dyn_model,
+                        )
+                        response = client.models.generate_content(
+                            model=dyn_model,
+                            contents=prompt,
+                            config={
+                                "system_instruction": system_instruction,
+                                "temperature": temperature,
+                                "response_mime_type": "application/json",
+                                "response_schema": schema_cls,
+                            },
+                        )
+                        output_text = getattr(response, "text", None)
+                        if output_text and str(output_text).strip():
+                            self._model = dyn_model
+                            return _strip_markdown_fences(str(output_text))
+                        last_exc = GeminiResponseError("L'API Gemini a renvoyé une réponse vide.")
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.warning(
+                            "Échec generate_content sur le modèle dynamique %s (%s).",
+                            dyn_model,
+                            exc,
+                        )
+                        continue
 
         # 2. Ultime tentative via `interactions.create` si disponible sur le client
         if hasattr(client, "interactions") and hasattr(client.interactions, "create"):

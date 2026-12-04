@@ -115,9 +115,10 @@ class ConfigManager:
         return config.model_copy(update={"transport": new_transport}), True
 
     def _migrate_gemini_model(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Migre l'ancien modèle payant `gemini-4-hydrogen` vers `gemini-2.5-flash` (Free Tier)."""
-        if (config.gemini_model or "").strip() in ("gemini-4-hydrogen", ""):
-            return config.model_copy(update={"gemini_model": "gemini-2.5-flash"}), True
+        """Migre les modèles dépréciés (`gemini-2.5-*`, `gemini-2.0-*`, `gemini-1.5-*`) vers `gemini-3.5-flash-lite`."""
+        current = (config.gemini_model or "").strip()
+        if not current or current.startswith(("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")):
+            return config.model_copy(update={"gemini_model": "gemini-3.5-flash-lite"}), True
         return config, False
 
     def _backup_corrupt_file(self, path: Path) -> Path | None:

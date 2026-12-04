@@ -998,7 +998,7 @@
     renderDynamicOccurrencesSummary();
 
     $("input-gemini-key").value = cfg.gemini_api_key || "";
-    $("settings-model-badge").textContent = cfg.gemini_model || "gemini-2.5-flash";
+    $("settings-model-badge").textContent = cfg.gemini_model || "gemini-3.5-flash-lite";
 
     state.uiTheme = cfg.ui_theme || cfg.theme_preset || "night-bordeaux";
     state.themePreset = state.uiTheme;

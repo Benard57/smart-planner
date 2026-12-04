@@ -690,18 +690,28 @@ def test_google_calendar_voice_inbox_create_fetch_and_delete(tmp_path: Path) -> 
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_gemini_model_upgrades_deprecated() -> None:
-    assert DEFAULT_GEMINI_MODEL == "gemini-2.5-flash"
+def test_resolve_gemini_model_upgrades_deprecated(tmp_path: Path) -> None:
+    from src.config_manager import ConfigManager
+
+    assert DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
     assert resolve_gemini_model("gemini-1.5-flash") == DEFAULT_GEMINI_MODEL
-    assert resolve_gemini_model("gemini-1.5-pro") == DEFAULT_GEMINI_MODEL
-    assert resolve_gemini_model("gemini-2.5-flash") == "gemini-2.5-flash"
-    assert resolve_gemini_model("gemini-2.0-flash") == "gemini-2.0-flash"
+    assert resolve_gemini_model("gemini-2.0-flash") == DEFAULT_GEMINI_MODEL
+    assert resolve_gemini_model("gemini-2.5-flash") == DEFAULT_GEMINI_MODEL
+    assert resolve_gemini_model("gemini-3.5-flash-lite") == "gemini-3.5-flash-lite"
+    assert resolve_gemini_model("gemini-3.8-flash") == "gemini-3.8-flash"
     assert resolve_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
     assert resolve_gemini_model("") == DEFAULT_GEMINI_MODEL
 
+    # Migration automatique d'un ancien config.json pointant vers gemini-2.5-flash
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"gemini_model": "gemini-2.5-flash"}), encoding="utf-8")
+    manager = ConfigManager(data_dir=tmp_path, env_path=tmp_path / "missing.env")
+    migrated = manager.load()
+    assert migrated.gemini_model == "gemini-3.5-flash-lite"
 
-def test_gemini_service_uses_generate_content_free_tier_and_falls_back_to_2_0_flash() -> None:
-    """Vérifie l'appel standard `models.generate_content` (gemini-2.5-flash) et le repli vers gemini-2.0-flash sur 402."""
+
+def test_gemini_service_uses_generate_content_free_tier_and_falls_back_to_3_8_flash() -> None:
+    """Vérifie l'appel standard `models.generate_content` (gemini-3.5-flash-lite) et le repli vers gemini-3.8-flash."""
     fake_payload = {
         "proposed_events": [
             {
@@ -725,14 +735,14 @@ def test_gemini_service_uses_generate_content_free_tier_and_falls_back_to_2_0_fl
         def generate_content(self, *, model: str, contents: str, config: dict):
             called_models.append(model)
             assert config["response_mime_type"] == "application/json"
-            if model == "gemini-2.5-flash":
+            if model == "gemini-3.5-flash-lite":
                 raise RuntimeError("402 payment_required: quota preview")
             return SimpleNamespace(text=json.dumps(fake_payload, ensure_ascii=False))
 
     fake_client = SimpleNamespace(models=FakeModels())
     service = GeminiSchedulerService(
         api_key="AIza-free-tier-key",
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         client=fake_client,
     )
     now = datetime(2026, 12, 4, 10, 0, tzinfo=PARIS)
@@ -751,9 +761,83 @@ def test_gemini_service_uses_generate_content_free_tier_and_falls_back_to_2_0_fl
         free_slots=slots,
     )
 
-    assert called_models == ["gemini-2.5-flash", "gemini-2.0-flash"]
+    assert called_models == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     assert len(proposal.proposed_events) == 1
     assert proposal.proposed_events[0].title == "Réviser l'algèbre"
+
+
+def test_gemini_service_dynamic_model_discovery_via_models_list_on_404_and_402() -> None:
+    """Si les modèles statiques renvoient 404/402, interroge `client.models.list()` pour choisir un Flash/Lite actif."""
+    fake_payload = {
+        "proposed_events": [
+            {
+                "title": "Ficher le cours",
+                "description": "Synthèse rapide.",
+                "start_iso": "2026-12-04T14:00:00+01:00",
+                "end_iso": "2026-12-04T15:00:00+01:00",
+                "slot_id": "S1",
+                "original_task": "Ficher le cours 1h",
+                "rationale": "Créneau libre l'après-midi.",
+                "category": "revisions",
+            }
+        ],
+        "unscheduled_tasks": [],
+        "assistant_summary": "Fiches placées via découverte dynamique de modèle actif.",
+    }
+
+    called_models: list[str] = []
+    list_called = False
+
+    class FakeModelsWithList:
+        def list(self):
+            nonlocal list_called
+            list_called = True
+            return [
+                SimpleNamespace(name="models/gemini-2.0-flash", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.8-flash-lite-tts", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-embedding-2", supported_actions=["embedContent"]),
+                SimpleNamespace(name="models/gemini-3.9-flash-lite", supported_actions=["generateContent"]),
+                SimpleNamespace(name="models/gemini-3.7-flash", supported_actions=["generateContent"]),
+            ]
+
+        def generate_content(self, *, model: str, contents: str, config: dict):
+            called_models.append(model)
+            if model in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
+                raise RuntimeError("404 NOT_FOUND: model deprecated")
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError("402 payment_required: not in Free Tier")
+            if model == "gemini-3.9-flash-lite":
+                return SimpleNamespace(text=json.dumps(fake_payload, ensure_ascii=False))
+            raise RuntimeError(f"Unexpected model {model}")
+
+    fake_client = SimpleNamespace(models=FakeModelsWithList())
+    service = GeminiSchedulerService(api_key="AIza-free-tier-key", client=fake_client)
+    now = datetime(2026, 12, 4, 10, 0, tzinfo=PARIS)
+    slots = [
+        FreeSlot(
+            slot_id="S1",
+            start=datetime(2026, 12, 4, 14, 0, tzinfo=PARIS),
+            end=datetime(2026, 12, 4, 18, 0, tzinfo=PARIS),
+            day_label="Vendredi 04/12",
+        )
+    ]
+
+    proposal = service.propose_schedule(
+        now=now,
+        tasks=[TaskInput(raw_text="Ficher le cours 1h")],
+        free_slots=slots,
+    )
+
+    assert list_called is True
+    assert called_models == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-3.9-flash-lite",
+    ]
+    assert service.model == "gemini-3.9-flash-lite"
+    assert len(proposal.proposed_events) == 1
+    assert proposal.proposed_events[0].title == "Ficher le cours"
 
 
 def test_gemini_service_missing_api_key_raises() -> None:
