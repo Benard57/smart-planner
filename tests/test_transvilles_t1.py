@@ -27,6 +27,7 @@ from src.services.transvilles_service import (
     TransvillesT1Service,
     build_official_t1_schedule,
     parse_gtfs_zip_bytes,
+    resolve_campus_stop,
 )
 from src.ui.bridge import SmartPlannerBridge
 
@@ -108,6 +109,7 @@ def test_transvilles_t1_t2_outbound_weekday_08h00_picks_t2_renfort(tmp_path: Pat
     assert trip.day_type == "weekday"
     assert trip.ride_minutes == 9
     assert trip.leave_origin_dt == _dt(2026, 12, 4, 7, 40)
+    assert trip.home_departure_dt == _dt(2026, 12, 4, 7, 40)
     assert trip.tram_departure_dt == _dt(2026, 12, 4, 7, 49)
     assert trip.tram_arrival_dt == _dt(2026, 12, 4, 7, 58)
     assert trip.arrive_destination_dt == _dt(2026, 12, 4, 8, 2)
@@ -258,7 +260,7 @@ def test_scheduler_and_bridge_expose_exact_t1_trip_and_update_endpoint(
     cfg = AppConfig()
     service = TransvillesT1Service(data_dir=tmp_path)
 
-    # Cours à 10:15 -> 12:15 en semaine à Claudin Le Jeune 2 (Campus Mont Houy)
+    # Cours à 10:15 -> 12:15 en semaine à Claudin Le Jeune 2 -> arrêt Moriamez Recherche (11 min de rame)
     course = CalendarEvent(
         title="SYSTÈMES EMBARQUÉS",
         start=_dt(2026, 12, 7, 10, 15),
@@ -276,10 +278,10 @@ def test_scheduler_and_bridge_expose_exact_t1_trip_and_update_endpoint(
     )
     commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
     assert len(commutes) == 2
-    assert commutes[0].title == "Trajet aller · Tram T1 (10:04 Nungesser → 10:13 Mont Houy)"
+    assert commutes[0].title == "Trajet aller · Tram T1 (10:04 Nungesser → 10:15 Moriamez Recherche)"
     assert commutes[0].start == _dt(2026, 12, 7, 9, 55)
-    assert commutes[0].end == _dt(2026, 12, 7, 10, 17)
-    assert commutes[1].title == "Trajet retour · Tram T1 (12:22 Mont Houy → 12:31 Nungesser)"
+    assert commutes[0].end == _dt(2026, 12, 7, 10, 19)
+    assert commutes[1].title == "Trajet retour · Tram T1 (12:20 Moriamez Recherche → 12:31 Nungesser)"
     assert commutes[1].start == _dt(2026, 12, 7, 12, 15)
     assert commutes[1].end == _dt(2026, 12, 7, 12, 40)
 
@@ -319,3 +321,79 @@ def test_scheduler_and_bridge_expose_exact_t1_trip_and_update_endpoint(
     assert resp["ok"] is True
     assert resp["data"]["transvilles_status"]["source"] == "gtfs_transvilles"
     assert resp["data"]["transvilles_status"]["cache_active"] is True
+
+
+def test_campus_stop_mapping_and_9min_walk_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vérifie le mapping des 3 arrêts campus (Mont Houy / Moriamez Recherche / Université)
+    et la migration automatique de 5 min -> 9 min pour Jean Bernier."""
+    assert resolve_campus_stop("CLJ2-AMPHI") == ("Moriamez Recherche", 2)
+    assert resolve_campus_stop("AB2-014 E (ABEL DE PUJOL2)") == ("Moriamez Recherche", 2)
+    assert resolve_campus_stop("AB1-206 S") == ("Moriamez Recherche", 2)
+    assert resolve_campus_stop("AB3-LABO (ABEL DE PUJOL 3)") == ("Université", 3)
+    assert resolve_campus_stop("CARPEAUX - SALLE 102") == ("Campus Mont Houy", 0)
+    assert resolve_campus_stop("MABUSE - TP2") == ("Campus Mont Houy", 0)
+    assert resolve_campus_stop("Louise d'Épinay - S01") == ("Campus Mont Houy", 0)
+
+    service = TransvillesT1Service(data_dir=tmp_path)
+
+    # AB2-014 à 08:00 -> Moriamez Recherche (11 min de rame), Tram T2 07:49 -> 08:00, départ domicile 07:40 (9 min)
+    trip_ab2 = service.find_best_outbound_trip(
+        _dt(2026, 12, 4, 8, 0),
+        location="AB2-014 E (ABEL DE PUJOL2)",
+    )
+    assert trip_ab2.line == "T2"
+    assert trip_ab2.arrival_stop == "Moriamez Recherche"
+    assert trip_ab2.ride_minutes == 11
+    assert trip_ab2.home_departure_dt == _dt(2026, 12, 4, 7, 40)
+    assert trip_ab2.tram_departure_dt == _dt(2026, 12, 4, 7, 49)
+    assert trip_ab2.tram_arrival_dt == _dt(2026, 12, 4, 8, 0)
+    assert trip_ab2.tram_label == "Tram T2 (07:49 Nungesser → 08:00 Moriamez Recherche)"
+
+    # AB3 à 08:00 -> Université (12 min de rame), Tram T2 07:49 -> 08:01, départ domicile 07:40
+    trip_ab3 = service.find_best_outbound_trip(
+        _dt(2026, 12, 4, 8, 0),
+        location="AB3-105",
+        campus="Abel de Pujol 3",
+    )
+    assert trip_ab3.arrival_stop == "Université"
+    assert trip_ab3.ride_minutes == 12
+    assert trip_ab3.home_departure_dt == _dt(2026, 12, 4, 7, 40)
+    assert trip_ab3.tram_arrival_dt == _dt(2026, 12, 4, 8, 1)
+    assert trip_ab3.tram_label == "Tram T2 (07:49 Nungesser → 08:01 Université)"
+
+    # Carpeaux à 08:00 -> Campus Mont Houy (9 min de rame), Tram T2 07:49 -> 07:58, départ domicile 07:40
+    trip_carp = service.find_best_outbound_trip(
+        _dt(2026, 12, 4, 8, 0),
+        location="CARPEAUX - AMPHI",
+        campus="Carpeaux",
+    )
+    assert trip_carp.arrival_stop == "Campus Mont Houy"
+    assert trip_carp.ride_minutes == 9
+    assert trip_carp.home_departure_dt == _dt(2026, 12, 4, 7, 40)
+    assert trip_carp.tram_label == "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)"
+
+    # Migration ConfigManager : ancienne valeur walk_to_tram_minutes=5 (Saint-Waast) -> 9 (Nungesser)
+    monkeypatch.delenv("DEFAULT_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    import json
+
+    legacy_dir = tmp_path / "legacy_walk"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "transport": {
+                    "enabled": True,
+                    "home_address": "14 rue Jean Bernier, Valenciennes",
+                    "nearest_tram_stop": "Saint-Waast / Pont Jacob (Ligne T1)",
+                    "walk_to_tram_minutes": 5,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    migrated_cfg = ConfigManager(data_dir=legacy_dir, env_path=tmp_path / "missing.env").load()
+    assert migrated_cfg.transport.walk_to_tram_minutes == 9
+    assert migrated_cfg.transport.nearest_tram_stop == "Nungesser"

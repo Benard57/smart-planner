@@ -97,6 +97,23 @@ class ConfigManager:
             return config, False
         return config.model_copy(update={"favorite_stores": updated_stores}), True
 
+    def _migrate_transport_config(self, config: AppConfig) -> tuple[AppConfig, bool]:
+        """Migre l'ancien trajet (5 min vers Saint-Waast) vers Nungesser (9 min depuis Jean Bernier)."""
+        transport = config.transport
+        home_lower = (transport.home_address or "").lower()
+        stop_lower = (transport.nearest_tram_stop or "").lower()
+
+        updates: dict[str, Any] = {}
+        if "jean bernier" in home_lower and transport.walk_to_tram_minutes == 5:
+            updates["walk_to_tram_minutes"] = 9
+        if "saint-waast" in stop_lower or "pont jacob" in stop_lower:
+            updates["nearest_tram_stop"] = "Nungesser"
+
+        if not updates:
+            return config, False
+        new_transport = transport.model_copy(update=updates)
+        return config.model_copy(update={"transport": new_transport}), True
+
     def _backup_corrupt_file(self, path: Path) -> Path | None:
         """Renomme un `config.json` illisible afin de ne pas perdre silencieusement le contenu."""
         if not path.is_file():
@@ -137,11 +154,14 @@ class ConfigManager:
 
             config, hydrated = self._hydrate_default_api_key(config)
             config, stores_migrated = self._migrate_default_stores(config)
-            if hydrated or stores_migrated:
+            config, transport_migrated = self._migrate_transport_config(config)
+            if hydrated or stores_migrated or transport_migrated:
                 if hydrated:
                     logger.info("Clé API Gemini par défaut hydratée dans %s", path)
                 if stores_migrated:
                     logger.info("Magasins Chemin Vert (Picard / E.Leclerc Express) mis à jour dans %s", path)
+                if transport_migrated:
+                    logger.info("Paramètres trajet Nungesser (9 min à pied) migrés dans %s", path)
                 return self.save(config)
 
             self._cached_config = config.model_copy(deep=True)

@@ -458,15 +458,18 @@ def _build_commute_blocks(
             walk_campus = transport.campus_walk_minutes if transport is not None else 4
             home_addr = transport.home_address if transport is not None else "14 rue Jean Bernier, Valenciennes"
 
+            first_loc_hint = f"{first_course.location or ''} {first_course.title or ''}".strip()
             outbound = t1_service.find_best_outbound_trip(
                 first_start,
                 walk_to_stop_min=walk_home,
                 campus_walk_min=walk_campus,
                 grace_min=grace_minutes,
                 home_address=home_addr,
+                location=first_loc_hint,
+                campus=first_course.campus,
             )
             aller_end = min(outbound.arrive_destination_dt, first_end)
-            clipped = _clip_interval(outbound.leave_origin_dt, aller_end, window_start, window_end)
+            clipped = _clip_interval(outbound.home_departure_dt, aller_end, window_start, window_end)
             if clipped is not None:
                 blocks.append(
                     CalendarEvent(
@@ -476,17 +479,20 @@ def _build_commute_blocks(
                         end=clipped[1],
                         source=EventSource.CONSTRAINT,
                         constraint_kind=ConstraintKind.COMMUTE,
-                        campus="Campus Mont Houy",
+                        campus=first_course.campus or "Campus Mont Houy",
                         location=first_course.location,
                         description=outbound.detail_description,
                     )
                 )
 
+            last_loc_hint = f"{last_course.location or ''} {last_course.title or ''}".strip()
             retour = t1_service.find_best_return_trip(
                 last_end,
                 walk_to_stop_min=walk_home,
                 campus_walk_min=walk_campus,
                 home_address=home_addr,
+                location=last_loc_hint,
+                campus=last_course.campus,
             )
             clipped_ret = _clip_interval(
                 retour.leave_origin_dt,
@@ -503,7 +509,7 @@ def _build_commute_blocks(
                         end=clipped_ret[1],
                         source=EventSource.CONSTRAINT,
                         constraint_kind=ConstraintKind.COMMUTE,
-                        campus="Campus Mont Houy",
+                        campus=last_course.campus or "Campus Mont Houy",
                         location=last_course.location,
                         description=retour.detail_description,
                     )

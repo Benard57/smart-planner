@@ -92,6 +92,8 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)" in html_text
     assert "Tram T1 / T2 <strong>(9 min)</strong>" in html_text
     assert "Mettre à jour les horaires Transvilles T1 / T2" in html_text
+    assert '<span class="toggle-label">Actif</span>' in html_text
+    assert "white-space: nowrap;" in css_text
     assert "Nungesser" in html_text
     assert "Campus Mont Houy" in html_text
     assert "tertiales" not in html_text.lower()

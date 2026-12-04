@@ -27,6 +27,7 @@ import io
 import json
 import logging
 import os
+import re
 import unicodedata
 import zipfile
 from datetime import date, datetime, time, timedelta
@@ -48,11 +49,37 @@ DEFAULT_USER_AGENT = "SmartPlanner/0.1 (+https://github.com/Benard57/smart-plann
 
 ORIGIN_STOP_NAME = "Nungesser"
 CAMPUS_STOP_NAME = "Campus Mont Houy"
+MORIAMEZ_STOP_NAME = "Moriamez Recherche"
+UNIVERSITE_STOP_NAME = "Université"
 DEFAULT_HOME_ADDRESS = "14 rue Jean Bernier, Valenciennes"
 OFFICIAL_T1_RIDE_MINUTES = 9
 DEFAULT_WALK_TO_STOP_MINUTES = 9
 DEFAULT_CAMPUS_WALK_MINUTES = 4
 DEFAULT_GRACE_MINUTES = 5
+
+_RE_UNIVERSITE_BUILDING = re.compile(r"\bab\s*3\b|abel\s+de\s+pujol\s*3", re.IGNORECASE)
+_RE_MORIAMEZ_BUILDING = re.compile(
+    r"\bclj\s*[123]?\b|claudin\s+le\s+jeune|\bab\s*[12]\b|abel\s+de\s+pujol\s*[12]",
+    re.IGNORECASE,
+)
+
+
+def resolve_campus_stop(
+    location_or_title: str | None = None,
+    campus: str | None = None,
+) -> tuple[str, int]:
+    """Détermine l'arrêt tram T1/T2 optimal sur le campus et le surcroît de temps de rame après Campus Mont Houy.
+
+    - `Campus Mont Houy` (+0 min -> 9 min depuis Nungesser) : Carpeaux, Mabuse, Louise d'Épinay, ou générique.
+    - `Moriamez Recherche` (+2 min -> 11 min depuis Nungesser) : Claudin Le Jeune (CLJ1/2/3), Abel de Pujol 1 & 2 (AB1/AB2).
+    - `Université` (+3 min -> 12 min depuis Nungesser) : Abel de Pujol 3 (AB3).
+    """
+    combined = _normalize_ascii(f"{location_or_title or ''} {campus or ''}")
+    if _RE_UNIVERSITE_BUILDING.search(combined):
+        return (UNIVERSITE_STOP_NAME, 3)
+    if _RE_MORIAMEZ_BUILDING.search(combined):
+        return (MORIAMEZ_STOP_NAME, 2)
+    return (CAMPUS_STOP_NAME, 0)
 
 DayType = Literal["weekday", "saturday", "sunday"]
 TramLine = Literal["T1", "T2"]
@@ -87,6 +114,11 @@ class TramTrip(BaseModel):
     walk_from_stop_minutes: int
     day_type: DayType
     schedule_source: str = "official_builtin"
+
+    @property
+    def home_departure_dt(self) -> datetime:
+        """Heure exacte de départ du domicile (`tram_departure_dt - walk_to_stop_minutes`)."""
+        return self.leave_origin_dt
 
     @property
     def total_minutes(self) -> int:
@@ -582,8 +614,10 @@ class TransvillesT1Service:
         campus_walk_min: int = DEFAULT_CAMPUS_WALK_MINUTES,
         grace_min: int = DEFAULT_GRACE_MINUTES,
         home_address: str = DEFAULT_HOME_ADDRESS,
+        location: str | None = None,
+        campus: str | None = None,
     ) -> TramTrip:
-        """Trouve le dernier tram T1 à Nungesser permettant d'arriver à l'INSA <= `course_start_dt + grace_min`."""
+        """Trouve le dernier tram T1/T2 à Nungesser permettant d'arriver au bâtiment <= `course_start_dt + grace_min`."""
         sched = self.load_schedule()
         start_local = (
             course_start_dt.astimezone(self._tz)
@@ -592,7 +626,8 @@ class TransvillesT1Service:
         )
         day = start_local.date()
         dtype = self._day_type(day)
-        ride_min = sched.ride_minutes
+        arrival_stop, extra_ride_min = resolve_campus_stop(location, campus)
+        ride_min = sched.ride_minutes + extra_ride_min
 
         deadline_insa = start_local + timedelta(minutes=max(0, grace_min))
         latest_stop_arrival = deadline_insa - timedelta(minutes=max(0, campus_walk_min))
@@ -628,7 +663,7 @@ class TransvillesT1Service:
             direction="outbound",
             line=chosen_line,
             departure_stop=sched.origin_stop,
-            arrival_stop=sched.campus_stop,
+            arrival_stop=arrival_stop,
             home_address=home_address,
             leave_origin_dt=leave_home,
             tram_departure_dt=chosen_dep,
@@ -649,8 +684,10 @@ class TransvillesT1Service:
         walk_to_stop_min: int = DEFAULT_WALK_TO_STOP_MINUTES,
         campus_walk_min: int = DEFAULT_CAMPUS_WALK_MINUTES,
         home_address: str = DEFAULT_HOME_ADDRESS,
+        location: str | None = None,
+        campus: str | None = None,
     ) -> TramTrip:
-        """Trouve le premier tram T1 ou T2 au départ de Campus Mont Houy après la fin du dernier cours."""
+        """Trouve le premier tram T1/T2 au départ de l'arrêt du bâtiment après la fin du dernier cours."""
         sched = self.load_schedule()
         end_local = (
             last_course_end_dt.astimezone(self._tz)
@@ -659,7 +696,8 @@ class TransvillesT1Service:
         )
         day = end_local.date()
         dtype = self._day_type(day)
-        ride_min = sched.ride_minutes
+        departure_stop, extra_ride_min = resolve_campus_stop(location, campus)
+        ride_min = sched.ride_minutes + extra_ride_min
 
         earliest_at_stop = end_local + timedelta(minutes=max(0, campus_walk_min))
         departures = sched.inbound.get(dtype, [])
@@ -668,9 +706,10 @@ class TransvillesT1Service:
         chosen_line: TramLine = "T1"
         for dep in departures:
             h, m = divmod(_hhmm_to_minutes(dep.time), 60)
-            cand = datetime.combine(day, time(h, m), tzinfo=self._tz)
-            if cand >= earliest_at_stop:
-                chosen_dep = cand
+            cand_mont_houy = datetime.combine(day, time(h, m), tzinfo=self._tz)
+            cand_at_stop = cand_mont_houy - timedelta(minutes=extra_ride_min)
+            if cand_at_stop >= earliest_at_stop:
+                chosen_dep = cand_at_stop
                 chosen_line = dep.line
                 break
 
@@ -686,7 +725,7 @@ class TransvillesT1Service:
         return TramTrip(
             direction="return",
             line=chosen_line,
-            departure_stop=sched.campus_stop,
+            departure_stop=departure_stop,
             arrival_stop=sched.origin_stop,
             home_address=home_address,
             leave_origin_dt=end_local,

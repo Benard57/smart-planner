@@ -637,14 +637,14 @@ def test_course_start_grace_minutes_default_5min_shifts_aller_to_08h05() -> None
 def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
     cfg = AppConfig()  # Ligne T1 active par défaut (9 min Nungesser + 9 min T1 + 4 min INSA, marge 5 min)
 
-    # Vendredi 4 déc 2026 : 1er cours 08:00 -> dernier cours finit à 16:00
+    # Vendredi 4 déc 2026 : 1er cours 08:00 à AB2-014 (Moriamez Recherche) -> dernier cours finit à 16:00 à CLJ1
     c_start = CalendarEvent(
         title="ALGO",
         start=_dt(2026, 12, 4, 8, 0),
         end=_dt(2026, 12, 4, 10, 0),
         source=EventSource.ICS_TIMETABLE,
-        campus="Campus Mont Houy",
-        location="MONT HOUY - AMPHI",
+        campus="Abel de Pujol 2",
+        location="AB2-014 E (ABEL DE PUJOL2)",
         course_type=CourseType.CM,
     )
     c_end = CalendarEvent(
@@ -653,6 +653,7 @@ def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
         end=_dt(2026, 12, 4, 16, 0),
         source=EventSource.ICS_TIMETABLE,
         campus="Claudin Le Jeune 1",
+        location="CLJ1-TP6",
         course_type=CourseType.TP,
     )
     blocks = build_constraint_blocks(
@@ -664,18 +665,18 @@ def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
     commutes = [b for b in blocks if b.constraint_kind == ConstraintKind.COMMUTE]
     assert len(commutes) == 2
 
-    # Aller pour 08:00 (tolérance 08:05) : renfort Tram T2 07:49 Nungesser -> 07:58 Mont Houy,
-    # départ domicile 07:40, arrivée INSA 08:02
+    # Aller pour 08:00 à AB2 (Moriamez Recherche, 11 min de rame) :
+    # renfort Tram T2 07:49 Nungesser -> 08:00 Moriamez Recherche, départ domicile 07:40 (9 min), arrivée INSA 08:04
     aller, retour = commutes[0], commutes[1]
     assert aller.start == _dt(2026, 12, 4, 7, 40)
-    assert aller.end == _dt(2026, 12, 4, 8, 2)
-    assert "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)" in aller.title
-    assert "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)" in (aller.description or "")
+    assert aller.end == _dt(2026, 12, 4, 8, 4)
+    assert "Tram T2 (07:49 Nungesser → 08:00 Moriamez Recherche)" in aller.title
+    assert "Tram T2 (07:49 Nungesser → 08:00 Moriamez Recherche)" in (aller.description or "")
 
-    # Retour après 16:00 : à l'arrêt 16:04 -> tram T1 16:12 Mont Houy -> 16:21 Nungesser -> domicile 16:30
+    # Retour après 16:00 depuis CLJ1 (Moriamez Recherche) : à l'arrêt 16:04 -> tram T1 16:10 -> Nungesser 16:21 -> domicile 16:30
     assert retour.start == _dt(2026, 12, 4, 16, 0)
     assert retour.end == _dt(2026, 12, 4, 16, 30)
-    assert "Tram T1 (16:12 Mont Houy → 16:21 Nungesser)" in retour.title
+    assert "Tram T1 (16:10 Moriamez Recherche → 16:21 Nungesser)" in retour.title
 
 
 def test_dynamic_recurring_rules_follow_last_course_and_block_free_slots() -> None:

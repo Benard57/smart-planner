@@ -1068,6 +1068,8 @@ select.input {
   align-items: center;
   gap: 9px;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .toggle-control input {
@@ -1112,6 +1114,7 @@ select.input {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .label-party {
