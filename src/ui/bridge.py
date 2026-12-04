@@ -27,6 +27,7 @@ from src.core.scheduler import (
     SmartScheduler,
     build_constraint_blocks,
     build_dynamic_rule_events,
+    build_routine_events,
     compute_free_slots,
     extract_party_context_notes,
     format_french_day_label,
@@ -41,9 +42,11 @@ from src.models import (
     EventSource,
     GoogleCalendarInfo,
     GroceryItemInput,
+    RoutineHabit,
     STORE_PRESETS,
     THEME_PRESETS,
     TaskInput,
+    TaskItem,
     ValidatedProposedEvent,
 )
 from src.services.gemini_service import GeminiSchedulerService
@@ -87,6 +90,8 @@ def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
         return "ai", "IA", False
     if ev.source == EventSource.DYNAMIC_RULE:
         return "dynamic", "Récurrent", False
+    if ev.source == EventSource.ROUTINE:
+        return "routine", "Routine", False
     if ev.is_holiday:
         return "holiday", "Pause", False
     if ev.is_course:
@@ -266,8 +271,17 @@ class SmartPlannerBridge:
         )
         self._constraints = constraints
 
-        free_slots = compute_free_slots(
+        routine_events = build_routine_events(
             events=effective_events,
+            constraint_blocks=constraints,
+            window_start=calc_start,
+            window_end=calc_end,
+            config=self._config,
+        )
+        events_with_routines = effective_events + routine_events
+
+        free_slots = compute_free_slots(
+            events=events_with_routines,
             constraint_blocks=constraints,
             window_start=current_now,
             window_end=current_now + timedelta(days=horizon_days),
@@ -282,8 +296,8 @@ class SmartPlannerBridge:
             config=self._config,
         )
 
-        # Rassembler événements + règles dynamiques + contraintes + aperçus IA
-        all_display: list[CalendarEvent] = list(self._events) + dynamic_events
+        # Rassembler événements + règles dynamiques + routines auto-planifiées + contraintes + aperçus IA
+        all_display: list[CalendarEvent] = list(self._events) + dynamic_events + routine_events
         for prop in self._proposals:
             all_display.append(prop.to_calendar_event())
         all_display.extend(constraints)
@@ -393,6 +407,7 @@ class SmartPlannerBridge:
             "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
             "voice_inbox_tasks": list(self._voice_inbox_tasks),
             "transvilles_status": self._transvilles_service.get_schedule_status(),
+            "routines": self._serialize_routines(today),
             "party_context_notes": party_notes,
             "warnings": list(warnings),
             "dynamic_occurrences": [
@@ -470,6 +485,7 @@ class SmartPlannerBridge:
                         "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
                         "voice_inbox_tasks": agenda["voice_inbox_tasks"],
                         "transvilles_status": agenda["transvilles_status"],
+                        "routines": agenda["routines"],
                         "agenda": agenda,
                     }
                 )
@@ -501,25 +517,128 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de set_week_offset")
             return _err(f"Impossible de charger la semaine demandée : {exc}")
 
+    def _serialize_routines(self, reference_date: Any | None = None) -> list[dict[str, Any]]:
+        tz = self._config.get_zoneinfo()
+        ref = reference_date or datetime.now(tz).date()
+        serialized: list[dict[str, Any]] = []
+        for habit in self._config.routines:
+            d = habit.model_dump(mode="json")
+            d["streak"] = habit.compute_streak(ref)
+            d["completed_today"] = bool(habit.completions.get(ref.isoformat(), False))
+            serialized.append(d)
+        return serialized
+
+    def save_routines(self, routines_list: list[Any]) -> dict[str, Any]:
+        """Enregistre la liste des routines quotidiennes et met à jour les micro-créneaux du planning."""
+        try:
+            if not isinstance(routines_list, list):
+                return _err("Liste de routines invalide.")
+            validated = [RoutineHabit.model_validate(item) for item in routines_list]
+            with self._lock:
+                updated_cfg = self._config.model_copy(update={"routines": validated})
+                self._config = self._config_manager.save(updated_cfg)
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "routines": agenda["routines"],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de save_routines")
+            return _err(f"Impossible d'enregistrer les routines : {exc}")
+
+    def toggle_routine_completion(
+        self,
+        habit_id: str,
+        date_iso: str,
+        completed: bool | None = None,
+    ) -> dict[str, Any]:
+        """Coche ou décoche une routine pour une date `YYYY-MM-DD` et recalcule le streak."""
+        try:
+            hid = str(habit_id or "").strip()
+            d_iso = str(date_iso or "").strip()
+            if not hid or not d_iso:
+                return _err("Identifiant de routine ou date manquant.")
+
+            with self._lock:
+                found = False
+                new_routines: list[RoutineHabit] = []
+                new_state = False
+                new_streak = 0
+                today = datetime.now(self._config.get_zoneinfo()).date()
+
+                for habit in self._config.routines:
+                    if habit.id == hid:
+                        found = True
+                        comp = dict(habit.completions)
+                        current = bool(comp.get(d_iso, False))
+                        target_val = (not current) if completed is None else bool(completed)
+                        if target_val:
+                            comp[d_iso] = True
+                        else:
+                            comp.pop(d_iso, None)
+                        updated_habit = habit.model_copy(update={"completions": comp})
+                        new_state = target_val
+                        new_streak = updated_habit.compute_streak(today)
+                        new_routines.append(updated_habit)
+                    else:
+                        new_routines.append(habit)
+
+                if not found:
+                    return _err(f"Routine introuvable : {hid}")
+
+                updated_cfg = self._config.model_copy(update={"routines": new_routines})
+                self._config = self._config_manager.save(updated_cfg)
+                routines_payload = self._serialize_routines(today)
+                return _ok(
+                    {
+                        "habit_id": hid,
+                        "date_iso": d_iso,
+                        "completed": new_state,
+                        "streak": new_streak,
+                        "routines": routines_payload,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de toggle_routine_completion")
+            return _err(f"Impossible de mettre à jour la routine : {exc}")
+
     def generate_proposal(self, tasks_list: list[Any]) -> dict[str, Any]:
         """Appelle le moteur hybride + Gemini et renvoie propositions, alertes et notes."""
         try:
             if not isinstance(tasks_list, list):
                 return _err("La liste des tâches est invalide.")
 
-            cleaned_tasks: list[TaskInput] = []
+            cleaned_tasks: list[TaskItem] = []
             inbox_links_by_text: dict[str, set[str]] = {}
             for item in tasks_list:
                 if isinstance(item, dict):
-                    raw = str(item.get("raw_text", "")).strip()
+                    raw = str(item.get("raw_text") or item.get("title") or "").strip()
                     inbox_eid = str(item.get("inbox_event_id") or item.get("event_id") or "").strip()
+                    if not raw:
+                        continue
+                    dur_raw = item.get("duration_minutes")
+                    max_raw = item.get("max_session_minutes")
+                    buf_raw = item.get("buffer_before_next_event_min")
+                    task_obj = TaskItem(
+                        raw_text=raw,
+                        duration_minutes=int(dur_raw) if dur_raw not in (None, "", 0) else None,
+                        max_session_minutes=int(max_raw) if max_raw not in (None, "", 0) else None,
+                        cognitive_load=str(item.get("cognitive_load") or "medium"),
+                        avoid_after_courses=bool(item.get("avoid_after_courses", False)),
+                        free_days_only=bool(item.get("free_days_only", False)),
+                        buffer_before_next_event_min=max(0, int(buf_raw)) if buf_raw not in (None, "") else 0,
+                    )
                 else:
                     raw = str(item).strip()
                     inbox_eid = ""
-                if raw:
-                    cleaned_tasks.append(TaskInput(raw_text=raw))
-                    if inbox_eid:
-                        inbox_links_by_text.setdefault(raw.lower(), set()).add(inbox_eid)
+                    if not raw:
+                        continue
+                    task_obj = TaskItem(raw_text=raw)
+                cleaned_tasks.append(task_obj)
+                if inbox_eid:
+                    inbox_links_by_text.setdefault(raw.lower(), set()).add(inbox_eid)
 
             if not cleaned_tasks:
                 return _err("Ajoute au moins une tâche avant de lancer la planification IA.")

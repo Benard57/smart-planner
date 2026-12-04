@@ -42,6 +42,7 @@
     voiceInboxTasks: [],
     dismissedInboxIds: new Set(),
     transvillesStatus: null,
+    routines: [],
     weekOffset: 0,
     isLoadingWeek: false,
     isGenerating: false,
@@ -194,6 +195,9 @@
     if (agenda.transvilles_status) {
       state.transvillesStatus = agenda.transvilles_status;
     }
+    if (Array.isArray(agenda.routines)) {
+      state.routines = agenda.routines;
+    }
     if (typeof agenda.week_offset === "number") {
       state.weekOffset = agenda.week_offset;
     }
@@ -203,6 +207,7 @@
     syncVoiceInboxIntoTasks();
     renderSidebarStatus();
     renderWeekGrid();
+    renderRoutinesPanel();
     renderSettingsGoogleStatus();
     renderSettingsVoiceInbox();
     renderTransvillesStatus();
@@ -215,10 +220,37 @@
   // Vue 1 : Tâches & IA
   // =========================================================================
 
-  function addTask(rawText) {
+  function readTaskOptionsFromForm() {
+    const durVal = $("task-duration-input") ? parseInt($("task-duration-input").value, 10) : NaN;
+    const maxVal = $("task-max-session") ? parseInt($("task-max-session").value, 10) : NaN;
+    const loadVal = $("task-cognitive-load") ? $("task-cognitive-load").value : "medium";
+    const bufVal = $("task-buffer-next") ? parseInt($("task-buffer-next").value, 10) : 0;
+    const avoidAfter = $("task-avoid-after-courses") ? $("task-avoid-after-courses").checked : false;
+    const freeOnly = $("task-free-days-only") ? $("task-free-days-only").checked : false;
+    return {
+      duration_minutes: Number.isFinite(durVal) && durVal >= 5 ? durVal : null,
+      max_session_minutes: Number.isFinite(maxVal) && maxVal >= 15 ? maxVal : null,
+      cognitive_load: loadVal || "medium",
+      avoid_after_courses: Boolean(avoidAfter),
+      free_days_only: Boolean(freeOnly),
+      buffer_before_next_event_min: Number.isFinite(bufVal) && bufVal > 0 ? bufVal : 0,
+    };
+  }
+
+  function addTask(rawText, explicitOptions = null) {
     const cleaned = String(rawText || "").trim();
     if (!cleaned) return;
-    state.tasks.push({ id: `t-${_taskSeq++}`, raw_text: cleaned });
+    const opts = explicitOptions || readTaskOptionsFromForm();
+    state.tasks.push({
+      id: `t-${_taskSeq++}`,
+      raw_text: cleaned,
+      duration_minutes: opts.duration_minutes ?? null,
+      max_session_minutes: opts.max_session_minutes ?? null,
+      cognitive_load: opts.cognitive_load || "medium",
+      avoid_after_courses: Boolean(opts.avoid_after_courses),
+      free_days_only: Boolean(opts.free_days_only),
+      buffer_before_next_event_min: opts.buffer_before_next_event_min || 0,
+    });
     renderTasksList();
   }
 
@@ -281,10 +313,40 @@
           const voiceTag = task.inbox_event_id
             ? `<span class="task-voice-badge">Vocal Android</span>`
             : "";
+          const metaBadges = [];
+          if (task.duration_minutes) {
+            const h = Math.floor(task.duration_minutes / 60);
+            const m = task.duration_minutes % 60;
+            const dLbl = h && m ? `${h}h${String(m).padStart(2, "0")}` : h ? `${h}h` : `${m} min`;
+            metaBadges.push(`<span class="task-meta-badge">⏱ ${dLbl}</span>`);
+          }
+          if (task.max_session_minutes) {
+            metaBadges.push(`<span class="task-meta-badge">max ${task.max_session_minutes}m/bloc</span>`);
+          }
+          if (task.cognitive_load === "heavy") {
+            metaBadges.push(`<span class="task-meta-badge heavy">Charge lourde</span>`);
+          } else if (task.cognitive_load === "light") {
+            metaBadges.push(`<span class="task-meta-badge light">Charge légère</span>`);
+          }
+          if (task.avoid_after_courses) {
+            metaBadges.push(`<span class="task-meta-badge">Pas après cours</span>`);
+          }
+          if (task.free_days_only) {
+            metaBadges.push(`<span class="task-meta-badge">Jours sans cours</span>`);
+          }
+          if (task.buffer_before_next_event_min > 0) {
+            metaBadges.push(`<span class="task-meta-badge">Marge ${task.buffer_before_next_event_min}m</span>`);
+          }
+          const badgesHtml = metaBadges.length
+            ? `<div class="task-meta-badges">${metaBadges.join("")}</div>`
+            : "";
           parts.push(`
             <div class="task-item">
               <span class="task-index">${idx + 1}</span>
-              <div class="task-text selectable">${escapeHtml(task.raw_text)}${voiceTag}</div>
+              <div class="task-text selectable">
+                <div>${escapeHtml(task.raw_text)}${voiceTag}</div>
+                ${badgesHtml}
+              </div>
               <div class="task-actions">
                 <button class="icon-btn" data-action="edit" data-id="${escapeHtml(task.id)}" type="button">Modifier</button>
                 <button class="icon-btn danger" data-action="delete" data-id="${escapeHtml(task.id)}" type="button" title="Supprimer">✕</button>
@@ -613,6 +675,154 @@
         ${subHtml}
       </div>
     `;
+  }
+
+  // =========================================================================
+  // Tracker : Routines & Habitudes quotidiennes
+  // =========================================================================
+
+  function renderRoutinesPanel() {
+    const listEl = $("routines-tracker-list");
+    const badgeEl = $("routines-count-badge");
+    if (!listEl) return;
+
+    const routines = state.routines || [];
+    if (badgeEl) {
+      badgeEl.textContent = `${routines.length} habitude${routines.length > 1 ? "s" : ""}`;
+    }
+
+    if (routines.length === 0) {
+      listEl.innerHTML = `<div class="routines-empty">Aucune routine suivie pour le moment — ajoute par ex. « 5 min de planche » ci-dessus.</div>`;
+      return;
+    }
+
+    const weekDays = (state.agenda && state.agenda.days) ? state.agenda.days : [];
+    const dayLetters = ["L", "M", "M", "J", "V", "S", "D"];
+
+    listEl.innerHTML = routines
+      .map((habit) => {
+        const comps = habit.completions || {};
+        const targets = new Set(Array.isArray(habit.target_days) ? habit.target_days : [0, 1, 2, 3, 4, 5, 6]);
+        const streakVal = Number(habit.streak || 0);
+        const autoPill = habit.auto_schedule
+          ? `<span class="task-meta-badge">Auto · ${habit.duration_minutes}m</span>`
+          : `<span class="task-meta-badge">${habit.duration_minutes}m</span>`;
+
+        const checksHtml = weekDays
+          .map((d, idx) => {
+            const done = Boolean(comps[d.date_iso]);
+            const isTarget = targets.has(idx);
+            const cls = [
+              "routine-day-btn",
+              done ? "done" : "",
+              d.is_today ? "is-today" : "",
+              !isTarget ? "off-target" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return `<button class="${cls}" type="button" data-routine-toggle="${escapeHtml(habit.id)}" data-date-iso="${escapeHtml(d.date_iso)}" title="${escapeHtml(d.full_label)}">${done ? "✓" : dayLetters[idx]}</button>`;
+          })
+          .join("");
+
+        return `
+          <div class="routine-row">
+            <div class="routine-info">
+              <span class="routine-title">${escapeHtml(habit.title)}</span>
+              ${autoPill}
+              <span class="routine-streak-badge" title="Jours consécutifs">🔥 ${streakVal} j</span>
+            </div>
+            <div class="routine-days-checks">${checksHtml}</div>
+            <button class="icon-btn danger" type="button" data-routine-del="${escapeHtml(habit.id)}" title="Supprimer">✕</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function handleAddRoutine() {
+    const titleEl = $("routine-title-input");
+    const durEl = $("routine-duration-input");
+    const daysEl = $("routine-days-select");
+    const autoEl = $("routine-auto-schedule");
+    const title = titleEl ? titleEl.value.trim() : "";
+    if (!title) {
+      showToast("Indique le nom de la routine (ex : 5 min de planche).", "warn");
+      return;
+    }
+
+    const duration = Math.max(5, Math.min(120, parseInt(durEl ? durEl.value : "10", 10) || 10));
+    const daysMode = daysEl ? daysEl.value : "all";
+    const targetDays =
+      daysMode === "weekdays" ? [0, 1, 2, 3, 4] : daysMode === "weekend" ? [5, 6] : [0, 1, 2, 3, 4, 5, 6];
+    const autoSchedule = Boolean(autoEl && autoEl.checked);
+
+    const nextRoutines = [
+      ...(state.routines || []).map((r) => ({
+        id: r.id,
+        title: r.title,
+        duration_minutes: r.duration_minutes,
+        target_days: r.target_days,
+        completions: r.completions || {},
+        auto_schedule: Boolean(r.auto_schedule),
+        preferred_time: r.preferred_time || "08:30",
+        enabled: r.enabled !== false,
+      })),
+      {
+        title,
+        duration_minutes: duration,
+        target_days: targetDays,
+        completions: {},
+        auto_schedule: autoSchedule,
+        preferred_time: "08:30",
+        enabled: true,
+      },
+    ];
+
+    try {
+      const data = await callApi("save_routines", nextRoutines);
+      if (data.routines) state.routines = data.routines;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      if (titleEl) titleEl.value = "";
+      renderRoutinesPanel();
+      showToast(`Routine « ${title} » ajoutée !`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handleDeleteRoutine(habitId) {
+    const nextRoutines = (state.routines || [])
+      .filter((r) => r.id !== habitId)
+      .map((r) => ({
+        id: r.id,
+        title: r.title,
+        duration_minutes: r.duration_minutes,
+        target_days: r.target_days,
+        completions: r.completions || {},
+        auto_schedule: Boolean(r.auto_schedule),
+        preferred_time: r.preferred_time || "08:30",
+        enabled: r.enabled !== false,
+      }));
+    try {
+      const data = await callApi("save_routines", nextRoutines);
+      if (data.routines) state.routines = data.routines;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderRoutinesPanel();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handleToggleRoutineDay(habitId, dateIso) {
+    try {
+      const data = await callApi("toggle_routine_completion", habitId, dateIso);
+      if (data.routines) {
+        state.routines = data.routines;
+        renderRoutinesPanel();
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   }
 
   // =========================================================================
@@ -1444,8 +1654,26 @@
         ev.target.value = "";
       }
     });
-    document.querySelectorAll(".chip").forEach((chip) => {
-      chip.addEventListener("click", () => addTask(chip.dataset.example));
+    document.querySelectorAll("#task-duration-pills .dur-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll("#task-duration-pills .dur-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+        $("task-duration-input").value = pill.dataset.dur || "";
+      });
+    });
+    $("task-duration-input").addEventListener("input", () => {
+      const val = $("task-duration-input").value.trim();
+      document.querySelectorAll("#task-duration-pills .dur-pill").forEach((p) => {
+        p.classList.toggle("active", (p.dataset.dur || "") === val);
+      });
+    });
+    $("task-cognitive-load").addEventListener("change", (ev) => {
+      if (ev.target.value === "heavy") {
+        $("task-avoid-after-courses").checked = true;
+      }
+    });
+    document.querySelectorAll(".chip:not(.grocery-chip)").forEach((chip) => {
+      chip.addEventListener("click", () => addTask(chip.dataset.example, {}));
     });
     $("btn-clear-tasks").addEventListener("click", () => {
       state.tasks = [];
@@ -1506,6 +1734,26 @@
     $("btn-week-today").addEventListener("click", () => handleChangeWeek(0));
     $("btn-week-next").addEventListener("click", () => handleChangeWeek(state.weekOffset + 1));
     $("btn-planning-sync-dynamic").addEventListener("click", handleSyncDynamicRules);
+
+    // Tracker Routines & Habitudes
+    $("btn-add-routine").addEventListener("click", handleAddRoutine);
+    $("routine-title-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        handleAddRoutine();
+      }
+    });
+    $("routines-tracker-list").addEventListener("click", (ev) => {
+      const toggleBtn = ev.target.closest("button[data-routine-toggle]");
+      if (toggleBtn) {
+        handleToggleRoutineDay(toggleBtn.dataset.routineToggle, toggleBtn.dataset.dateIso);
+        return;
+      }
+      const delBtn = ev.target.closest("button[data-routine-del]");
+      if (delBtn) {
+        handleDeleteRoutine(delBtn.dataset.routineDel);
+      }
+    });
 
     // Vue Réglages
     $("btn-connect-google").addEventListener("click", handleConnectGoogle);

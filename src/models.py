@@ -10,16 +10,19 @@ Centralise :
 from __future__ import annotations
 
 import re
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 _HHMM_REGEX = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_DATE_ISO_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+CognitiveLoad = Literal["light", "medium", "heavy"]
 
 
 def normalize_hex_color(value: str) -> str:
@@ -144,6 +147,7 @@ class EventSource(str, Enum):
     GOOGLE_TIMETABLE = "google_timetable"
     CONSTRAINT = "constraint"
     DYNAMIC_RULE = "dynamic_rule"
+    ROUTINE = "routine"
     AI_PROPOSAL = "ai_proposal"
 
 
@@ -277,11 +281,26 @@ class FreeSlot(BaseModel):
 
 
 class TaskInput(BaseModel):
-    """Tâche saisie en langage naturel par l'utilisatrice avant placement IA."""
+    """Tâche saisie par l'utilisatrice avec durée explicite, découpage en sessions et contraintes."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     raw_text: str = Field(..., min_length=1)
+    duration_minutes: Annotated[int, Field(ge=5, le=1440)] | None = None
+    max_session_minutes: Annotated[int, Field(ge=15, le=480)] | None = None
+    cognitive_load: CognitiveLoad = "medium"
+    avoid_after_courses: bool = False
+    free_days_only: bool = False
+    buffer_before_next_event_min: Annotated[int, Field(ge=0, le=180)] = 0
     created_at: datetime = Field(default_factory=lambda: datetime.now().astimezone())
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_title_alias(cls, data: object) -> object:
+        if isinstance(data, dict) and not data.get("raw_text") and data.get("title"):
+            copied = dict(data)
+            copied["raw_text"] = copied["title"]
+            return copied
+        return data
 
     @field_validator("raw_text")
     @classmethod
@@ -290,6 +309,117 @@ class TaskInput(BaseModel):
         if not cleaned:
             raise ValueError("Le texte de la tâche ne peut pas être vide.")
         return cleaned
+
+    @field_validator("cognitive_load", mode="before")
+    @classmethod
+    def _normalize_cognitive_load(cls, value: object) -> str:
+        if isinstance(value, str):
+            norm = value.strip().lower()
+            if norm in ("light", "medium", "heavy"):
+                return norm
+        return "medium"
+
+    @property
+    def title(self) -> str:
+        return self.raw_text
+
+    def split_session_durations(self) -> list[int]:
+        """Découpe `duration_minutes` en sessions <= `max_session_minutes` (ex. 180 / 60 -> [60, 60, 60])."""
+        if self.duration_minutes is None:
+            return []
+        total = int(self.duration_minutes)
+        if self.max_session_minutes is None or total <= self.max_session_minutes:
+            return [total]
+        cap = int(self.max_session_minutes)
+        sessions: list[int] = []
+        remaining = total
+        while remaining > 0:
+            if remaining <= cap:
+                sessions.append(remaining)
+                break
+            if remaining - cap < 15:
+                first = remaining // 2
+                sessions.append(first)
+                sessions.append(remaining - first)
+                break
+            sessions.append(cap)
+            remaining -= cap
+        return sessions
+
+
+TaskItem = TaskInput
+
+
+class RoutineHabit(BaseModel):
+    """Habitude / routine quotidienne suivie avec historique de complétion et streak."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    title: str = Field(..., min_length=1)
+    duration_minutes: Annotated[int, Field(ge=5, le=120)] = 10
+    target_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
+    completions: dict[str, bool] = Field(default_factory=dict)
+    auto_schedule: bool = False
+    preferred_time: str = "08:30"
+    enabled: bool = True
+
+    @field_validator("title")
+    @classmethod
+    def _strip_habit_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Le titre d'une routine ne peut pas être vide.")
+        return cleaned
+
+    @field_validator("target_days")
+    @classmethod
+    def _validate_target_days(cls, values: list[int]) -> list[int]:
+        cleaned = sorted({int(d) for d in values})
+        if not cleaned or any(d < 0 or d > 6 for d in cleaned):
+            raise ValueError("target_days doit contenir des indices entre 0 (Lundi) et 6 (Dimanche).")
+        return cleaned
+
+    @field_validator("completions")
+    @classmethod
+    def _validate_completions(cls, values: dict[str, bool]) -> dict[str, bool]:
+        cleaned: dict[str, bool] = {}
+        for day_key, done in values.items():
+            key_str = str(day_key).strip()
+            if _DATE_ISO_REGEX.match(key_str) and bool(done):
+                cleaned[key_str] = True
+        return cleaned
+
+    @field_validator("preferred_time")
+    @classmethod
+    def _validate_preferred_time(cls, value: str) -> str:
+        return normalize_hhmm(value)
+
+    def compute_streak(self, reference_date: date | None = None) -> int:
+        """Calcule le nombre de jours cibles consécutifs validés jusqu'à `reference_date`.
+
+        Si `reference_date` est un jour cible non encore coché aujourd'hui, repart du jour
+        cible précédent afin de ne pas réinitialiser la série avant la fin de la journée.
+        """
+        ref = reference_date or date.today()
+        target_set = set(self.target_days)
+        if not target_set:
+            return 0
+
+        cursor = ref
+        if cursor.weekday() in target_set and not self.completions.get(cursor.isoformat(), False):
+            cursor = cursor - timedelta(days=1)
+
+        streak = 0
+        # Remonter au maximum 366 jours pour calculer la série en cours
+        for _ in range(366):
+            if cursor.weekday() not in target_set:
+                cursor = cursor - timedelta(days=1)
+                continue
+            if self.completions.get(cursor.isoformat(), False):
+                streak += 1
+                cursor = cursor - timedelta(days=1)
+            else:
+                break
+        return streak
 
 
 # ---------------------------------------------------------------------------
@@ -704,6 +834,7 @@ class AppConfig(BaseModel):
     transport: TransportConfig = Field(default_factory=TransportConfig)
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
     dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
+    routines: list[RoutineHabit] = Field(default_factory=list)
     theme_preset: str = "midnight_indigo"
     category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))
     favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)

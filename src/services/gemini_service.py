@@ -53,9 +53,14 @@ RÈGLES IMPÉRATIVES :
 3. Respecte strictement les échéances (ex: « avant jeudi » = terminé au plus tard mercredi soir ou avant le cours/examen mentionné), les durées demandées (ex: « 2h » = 120 minutes) et les priorités (examens/devoirs urgents en premier).
 4. Si une tâche est longue (> 2h30) ou si aucun créneau continu ne suffit, découpe-la intelligemment en 2 ou 3 sessions équilibrées numérotées (ex: « Chimie — Fiches (1/2) », « Chimie — Fiches (2/2) »).
 5. Privilégie les créneaux confortables (matinée/début d'après-midi pour les révisions exigeantes, fin d'après-midi pour les tâches légères) et évite de surcharger une seule journée si d'autres jours sont libres.
-6. Utilise le format ISO 8601 complet AVEC le même décalage horaire que les créneaux fournis (ex: `2026-12-04T14:00:00+01:00`).
-7. Si une tâche est impossible à placer dans les créneaux disponibles (ou avant sa date limite), ne force pas un créneau invalide : ajoute-la dans `unscheduled_tasks` avec une explication claire en français.
-8. Rédige les champs `title`, `description`, `rationale` et `assistant_summary` en français naturel, concis et encourageant.
+6. Respecte STRICTEMENT les contraintes explicites indiquées entre crochets sur une tâche :
+   - durée totale et durée maximale par session (ex. 180 min avec max 60 min/session -> découpe obligatoire en 3 sessions de 60 min réparties sur des jours différents),
+   - charge cognitive (`heavy` / lourde : éviter après les cours si demandé),
+   - jours sans cours uniquement si indiqué,
+   - marge minimale à conserver libre avant l'événement suivant.
+7. Utilise le format ISO 8601 complet AVEC le même décalage horaire que les créneaux fournis (ex: `2026-12-04T14:00:00+01:00`).
+8. Si une tâche est impossible à placer dans les créneaux disponibles (ou avant sa date limite), ne force pas un créneau invalide : ajoute-la dans `unscheduled_tasks` avec une explication claire en français.
+9. Rédige les champs `title`, `description`, `rationale` et `assistant_summary` en français naturel, concis et encourageant.
 """
 
 
@@ -182,10 +187,38 @@ class GeminiSchedulerService:
                     f"{ev.start.strftime('%H:%M')}-{ev.end.strftime('%H:%M')} : {ev.title}{loc_part}"
                 )
 
-        lines.extend(["", "=== TÂCHES À PLANIFIER (langage naturel) ==="])
+        lines.extend(["", "=== TÂCHES À PLANIFIER (langage naturel & contraintes) ==="])
+        load_labels = {"light": "légère", "medium": "moyenne", "heavy": "lourde"}
         for idx, item in enumerate(tasks, start=1):
-            raw = item.raw_text if isinstance(item, TaskInput) else str(item).strip()
-            lines.append(f"{idx}. {raw}")
+            if isinstance(item, TaskInput):
+                raw = item.raw_text
+                meta_parts: list[str] = []
+                if item.duration_minutes is not None:
+                    sessions = item.split_session_durations()
+                    if len(sessions) > 1:
+                        meta_parts.append(
+                            f"durée totale {item.duration_minutes} min -> découper en {len(sessions)} sessions "
+                            f"de {'+'.join(f'{s} min' for s in sessions)} (max {item.max_session_minutes} min/bloc, "
+                            "réparties sur plusieurs jours)"
+                        )
+                    else:
+                        meta_parts.append(f"durée {item.duration_minutes} min")
+                elif item.max_session_minutes is not None:
+                    meta_parts.append(f"max {item.max_session_minutes} min par session")
+                if item.cognitive_load != "medium":
+                    meta_parts.append(f"charge cognitive {load_labels.get(item.cognitive_load, item.cognitive_load)}")
+                if item.avoid_after_courses:
+                    meta_parts.append("NE PAS placer après les cours")
+                if item.free_days_only:
+                    meta_parts.append("UNIQUEMENT sur un jour sans cours")
+                if item.buffer_before_next_event_min > 0:
+                    meta_parts.append(
+                        f"laisser au moins {item.buffer_before_next_event_min} min libres avant l'événement suivant"
+                    )
+                suffix = f" [{' | '.join(meta_parts)}]" if meta_parts else ""
+                lines.append(f"{idx}. {raw}{suffix}")
+            else:
+                lines.append(f"{idx}. {str(item).strip()}")
 
         lines.extend(
             [

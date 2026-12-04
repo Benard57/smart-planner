@@ -67,6 +67,15 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "btn-week-prev" in parser.ids
     assert "btn-week-today" in parser.ids
     assert "btn-week-next" in parser.ids
+    assert "task-options-bar" in parser.ids
+    assert "task-duration-input" in parser.ids
+    assert "task-max-session" in parser.ids
+    assert "task-cognitive-load" in parser.ids
+    assert "task-avoid-after-courses" in parser.ids
+    assert "task-free-days-only" in parser.ids
+    assert "task-buffer-next" in parser.ids
+    assert "card-routines" in parser.ids
+    assert "routines-tracker-list" in parser.ids
     assert "btn-confirm-proposals" in parser.ids
     assert "input-course-grace" in parser.ids
     assert "card-transit" in parser.ids
@@ -122,6 +131,8 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "get_initial_state",
         "refresh_agenda",
         "set_week_offset",
+        "save_routines",
+        "toggle_routine_completion",
         "generate_proposal",
         "confirm_proposals",
         "connect_google",

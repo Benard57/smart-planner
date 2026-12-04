@@ -119,6 +119,76 @@
             <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
           </div>
 
+          <div class="task-options-bar" id="task-options-bar">
+            <div class="task-opt-group">
+              <span class="task-opt-label">Durée</span>
+              <div class="dur-pills" id="task-duration-pills">
+                <button class="dur-pill active" type="button" data-dur="">Auto</button>
+                <button class="dur-pill" type="button" data-dur="30">30m</button>
+                <button class="dur-pill" type="button" data-dur="45">45m</button>
+                <button class="dur-pill" type="button" data-dur="60">1h</button>
+                <button class="dur-pill" type="button" data-dur="90">1h30</button>
+                <button class="dur-pill" type="button" data-dur="120">2h</button>
+                <button class="dur-pill" type="button" data-dur="180">3h</button>
+              </div>
+              <input
+                type="number"
+                id="task-duration-input"
+                class="input input-compact"
+                min="5"
+                max="1440"
+                step="5"
+                placeholder="min"
+                title="Durée totale libre en minutes"
+              />
+            </div>
+
+            <div class="task-opt-group">
+              <label class="task-opt-label" for="task-max-session">Max/bloc</label>
+              <select id="task-max-session" class="input input-compact">
+                <option value="">Sans limite</option>
+                <option value="30">30 min</option>
+                <option value="45">45 min</option>
+                <option value="60">1h (60 min)</option>
+                <option value="90">1h30</option>
+                <option value="120">2h</option>
+              </select>
+            </div>
+
+            <div class="task-opt-group">
+              <label class="task-opt-label" for="task-cognitive-load">Charge</label>
+              <select id="task-cognitive-load" class="input input-compact">
+                <option value="light">Légère</option>
+                <option value="medium" selected>Moyenne</option>
+                <option value="heavy">Lourde</option>
+              </select>
+            </div>
+
+            <div class="task-opt-group">
+              <label class="task-opt-label" for="task-buffer-next">Marge avant év.</label>
+              <input
+                type="number"
+                id="task-buffer-next"
+                class="input input-compact"
+                min="0"
+                max="180"
+                step="5"
+                value="0"
+                title="Marge minimale en minutes avant le prochain événement"
+              />
+            </div>
+
+            <label class="task-check-opt">
+              <input type="checkbox" id="task-avoid-after-courses" />
+              <span>Pas après les cours</span>
+            </label>
+
+            <label class="task-check-opt">
+              <input type="checkbox" id="task-free-days-only" />
+              <span>Jours sans cours</span>
+            </label>
+          </div>
+
           <div class="composer-footer">
             <div class="examples-bar">
               <span class="examples-label">Exemples :</span>
@@ -187,6 +257,7 @@
           <span class="pill pill-personal">Perso Google</span>
           <span class="pill pill-commute">Trajets</span>
           <span class="pill pill-dynamic">Récurrent dynamique</span>
+          <span class="pill pill-routine">Routine</span>
           <span class="pill pill-courses">Courses</span>
           <span class="pill pill-ai">Propositions IA</span>
           <span class="pill pill-party">Lendemain de soirée</span>
@@ -199,6 +270,46 @@
         <div class="offline-banner hidden" id="planning-offline-banner">
           <span>Google Calendar n'est pas encore connecté — tes cours importés (.ics) s'affichent déjà dans la grille.</span>
           <button class="btn btn-primary btn-sm" id="btn-planning-open-settings" type="button">Configurer</button>
+        </div>
+
+        <!-- Panneau Routines & Habitudes -->
+        <div class="card routines-card" id="card-routines">
+          <div class="routines-header">
+            <div class="routines-title-row">
+              <h2>Routines &amp; Habitudes</h2>
+              <span class="pill pill-routine" id="routines-count-badge">0 habitude</span>
+            </div>
+            <div class="routines-add-row">
+              <input
+                type="text"
+                id="routine-title-input"
+                class="input input-compact"
+                placeholder="Ex : 5 min de planche, Lire 15 min..."
+                autocomplete="off"
+              />
+              <input
+                type="number"
+                id="routine-duration-input"
+                class="input input-compact"
+                min="5"
+                max="120"
+                step="5"
+                value="10"
+                title="Durée en minutes"
+              />
+              <select id="routine-days-select" class="input input-compact">
+                <option value="all" selected>Tous les jours</option>
+                <option value="weekdays">Lun – Ven</option>
+                <option value="weekend">Week-end</option>
+              </select>
+              <label class="task-check-opt" title="Réserver automatiquement un micro-créneau léger dans le planning">
+                <input type="checkbox" id="routine-auto-schedule" />
+                <span>Auto-planifier</span>
+              </label>
+              <button class="btn btn-secondary btn-sm" id="btn-add-routine" type="button">+ Ajouter</button>
+            </div>
+          </div>
+          <div class="routines-list" id="routines-tracker-list"></div>
         </div>
 
         <div class="week-grid-scroll">
