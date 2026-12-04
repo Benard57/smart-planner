@@ -17,7 +17,9 @@ from src.core.scheduler import (
     build_dynamic_rule_events,
     compute_free_slots,
     extract_party_context_notes,
+    format_french_week_label,
     generate_schedule_proposal,
+    get_calendar_week_bounds,
     merge_events,
     round_up_15_minutes,
     validate_and_repair_proposal,
@@ -60,6 +62,28 @@ def test_round_up_15_minutes() -> None:
     assert round_up_15_minutes(_dt(2026, 12, 4, 10, 15, 0)) == _dt(2026, 12, 4, 10, 15, 0)
     assert round_up_15_minutes(_dt(2026, 12, 4, 10, 46, 30)) == _dt(2026, 12, 4, 11, 0, 0)
     assert round_up_15_minutes(_dt(2026, 12, 4, 23, 50, 0)) == _dt(2026, 12, 5, 0, 0, 0)
+
+
+def test_calendar_week_bounds_monday_to_sunday_and_offsets() -> None:
+    # Vendredi 4 décembre 2026 -> Semaine courante : Lundi 30 nov. 2026 au Dimanche 6 déc. 2026
+    friday = _dt(2026, 12, 4, 14, 30)
+    w0_start, w0_end = get_calendar_week_bounds(friday, week_offset=0, tz=PARIS)
+    assert w0_start == _dt(2026, 11, 30, 0, 0)
+    assert w0_end == _dt(2026, 12, 7, 0, 0)
+    assert w0_start.weekday() == 0  # Lundi
+    assert format_french_week_label(w0_start.date()) == "Semaine du 30 nov. au 6 déc. 2026"
+
+    # Semaine précédente (-1) : Lundi 23 nov. -> Lundi 30 nov.
+    wm1_start, wm1_end = get_calendar_week_bounds(friday, week_offset=-1, tz=PARIS)
+    assert wm1_start == _dt(2026, 11, 23, 0, 0)
+    assert wm1_end == _dt(2026, 11, 30, 0, 0)
+    assert format_french_week_label(wm1_start.date()) == "Semaine du 23 au 29 nov. 2026"
+
+    # Semaine suivante (+1) : Lundi 7 déc. -> Lundi 14 déc.
+    wp1_start, wp1_end = get_calendar_week_bounds(friday, week_offset=1, tz=PARIS)
+    assert wp1_start == _dt(2026, 12, 7, 0, 0)
+    assert wp1_end == _dt(2026, 12, 14, 0, 0)
+    assert format_french_week_label(wp1_start.date()) == "Semaine du 7 au 13 déc. 2026"
 
 
 def test_merge_events_deduplicates_ics_and_google_timetable_and_preserves_holidays() -> None:

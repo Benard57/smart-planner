@@ -122,6 +122,60 @@ def format_french_day_label(dt: datetime) -> str:
     return f"{_FRENCH_WEEKDAYS[dt.weekday()]} {dt.day} {_FRENCH_MONTHS[dt.month]}"
 
 
+_SHORT_FRENCH_MONTHS = (
+    "",
+    "janv.",
+    "févr.",
+    "mars",
+    "avr.",
+    "mai",
+    "juin",
+    "juil.",
+    "août",
+    "sept.",
+    "oct.",
+    "nov.",
+    "déc.",
+)
+
+
+def get_calendar_week_bounds(
+    reference_dt: datetime,
+    *,
+    week_offset: int = 0,
+    tz: ZoneInfo | None = None,
+) -> tuple[datetime, datetime]:
+    """Calcule les bornes `[Lundi 00:00, Lundi suivant 00:00)` de la semaine calendaire.
+
+    La 1ʳᵉ colonne (index 0) est toujours le Lundi et la 7ᵉ colonne (index 6) le Dimanche.
+    """
+    ref_local = (
+        reference_dt.astimezone(tz)
+        if (tz is not None and reference_dt.tzinfo is not None)
+        else (reference_dt.replace(tzinfo=tz) if tz is not None else reference_dt)
+    )
+    monday_date = ref_local.date() - timedelta(days=ref_local.weekday()) + timedelta(days=7 * week_offset)
+    week_start = datetime.combine(monday_date, time(0, 0), tzinfo=ref_local.tzinfo)
+    week_end = week_start + timedelta(days=7)
+    return week_start, week_end
+
+
+def format_french_week_label(monday: date) -> str:
+    """Formate un libellé de semaine calendaire (ex: `Semaine du 30 nov. au 6 déc. 2026`)."""
+    sunday = monday + timedelta(days=6)
+    if monday.year != sunday.year:
+        return (
+            f"Semaine du {monday.day} {_SHORT_FRENCH_MONTHS[monday.month]} {monday.year} "
+            f"au {sunday.day} {_SHORT_FRENCH_MONTHS[sunday.month]} {sunday.year}"
+        )
+    if monday.month == sunday.month:
+        return f"Semaine du {monday.day} au {sunday.day} {_SHORT_FRENCH_MONTHS[sunday.month]} {sunday.year}"
+    return (
+        f"Semaine du {monday.day} {_SHORT_FRENCH_MONTHS[monday.month]} "
+        f"au {sunday.day} {_SHORT_FRENCH_MONTHS[sunday.month]} {sunday.year}"
+    )
+
+
 def round_up_15_minutes(dt: datetime, tz: ZoneInfo | None = None) -> datetime:
     """Arrondit `dt` aux 15 minutes supérieures (sans jamais créer d'heure DST invalide)."""
     target_tz = tz or (dt.tzinfo if isinstance(dt.tzinfo, ZoneInfo) else None)
@@ -1358,8 +1412,11 @@ class SmartScheduler:
         *,
         now: datetime | None = None,
         horizon_days: int | None = None,
+        week_offset: int = 0,
+        window_start: datetime | None = None,
+        window_end: datetime | None = None,
     ) -> tuple[list[CalendarEvent], list[str]]:
-        """Collecte et fusionne Google Calendar + EDT `.ics` sur la fenêtre (avec lookback 12h pour soirées)."""
+        """Collecte et fusionne Google Calendar + EDT `.ics` sur la semaine cible (avec lookback 12h)."""
         tz = self._config.get_zoneinfo()
         current_now = (
             now.astimezone(tz)
@@ -1368,9 +1425,20 @@ class SmartScheduler:
         )
         days = horizon_days if horizon_days is not None else self._config.scheduling.horizon_days
 
-        # Lookback 12h avant maintenant afin de détecter une soirée de la veille
-        fetch_start = current_now - timedelta(hours=12)
-        fetch_end = current_now + timedelta(days=days)
+        week_start, week_end = get_calendar_week_bounds(current_now, week_offset=week_offset, tz=tz)
+
+        if window_start is not None:
+            fetch_start = window_start.astimezone(tz) if window_start.tzinfo else window_start.replace(tzinfo=tz)
+        else:
+            # Lookback 12h avant le Lundi 00h00 (ou avant maintenant) pour détecter une soirée de la veille
+            anchor_start = min(week_start, current_now) if week_offset == 0 else week_start
+            fetch_start = anchor_start - timedelta(hours=12)
+
+        if window_end is not None:
+            fetch_end = window_end.astimezone(tz) if window_end.tzinfo else window_end.replace(tzinfo=tz)
+        else:
+            # Sur la semaine courante, couvre au moins J+horizon_days pour la planification IA
+            fetch_end = max(week_end, current_now + timedelta(days=days)) if week_offset == 0 else week_end
 
         warnings: list[str] = []
         ics_events: list[CalendarEvent] = []

@@ -165,10 +165,15 @@
 
       <!-- ========== VIEW 2 : PLANNING 7 JOURS ========== -->
       <section class="view" id="view-planning">
-        <header class="page-header">
+        <header class="page-header planning-header">
           <div>
-            <h1>Planning 7 jours</h1>
-            <p class="page-subtitle" id="planning-range-label">Synchronisation en cours…</p>
+            <h1>Planning hebdomadaire</h1>
+            <div class="week-nav-bar" id="week-nav-bar">
+              <button class="btn btn-secondary btn-icon" id="btn-week-prev" type="button" title="Semaine précédente" aria-label="Semaine précédente">‹</button>
+              <span class="week-nav-label" id="planning-range-label">Synchronisation en cours…</span>
+              <button class="btn btn-secondary btn-sm" id="btn-week-today" type="button" disabled>Aujourd'hui</button>
+              <button class="btn btn-secondary btn-icon" id="btn-week-next" type="button" title="Semaine suivante" aria-label="Semaine suivante">›</button>
+            </div>
           </div>
           <label class="toggle-control">
             <input type="checkbox" id="toggle-extra-constraints" />

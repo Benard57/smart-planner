@@ -30,7 +30,9 @@ from src.core.scheduler import (
     compute_free_slots,
     extract_party_context_notes,
     format_french_day_label,
+    format_french_week_label,
     generate_schedule_proposal,
+    get_calendar_week_bounds,
 )
 from src.models import (
     AppConfig,
@@ -173,6 +175,7 @@ class SmartPlannerBridge:
         self._voice_inbox_tasks: list[dict[str, str]] = []
         self._proposal_inbox_event_ids: dict[str, set[str]] = {}
         self._has_synced_once: bool = False
+        self._week_offset: int = 0
 
     def _attach_window(self, window: Any) -> None:
         """Associe la fenêtre `pywebview` pour les dialogues natifs (ex: `create_file_dialog`)."""
@@ -228,6 +231,7 @@ class SmartPlannerBridge:
         *,
         now: datetime | None = None,
         warnings: Sequence[str] = (),
+        week_offset: int | None = None,
     ) -> dict[str, Any]:
         tz = self._config.get_zoneinfo()
         current_now = (
@@ -235,14 +239,19 @@ class SmartPlannerBridge:
             if (now is not None and now.tzinfo is not None)
             else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
         )
+        offset_weeks = self._week_offset if week_offset is None else int(week_offset)
         horizon_days = self._config.scheduling.horizon_days
         day_start = current_now.replace(hour=0, minute=0, second=0, microsecond=0)
         horizon_end = day_start + timedelta(days=horizon_days)
 
+        week_start, week_end = get_calendar_week_bounds(current_now, week_offset=offset_weeks, tz=tz)
+        calc_start = min(week_start, day_start) if offset_weeks == 0 else week_start
+        calc_end = max(week_end, horizon_end) if offset_weeks == 0 else week_end
+
         dynamic_events = build_dynamic_rule_events(
             events=self._events,
-            window_start=day_start,
-            window_end=horizon_end,
+            window_start=calc_start,
+            window_end=calc_end,
             config=self._config,
         )
         self._dynamic_events = dynamic_events
@@ -250,8 +259,8 @@ class SmartPlannerBridge:
 
         constraints = build_constraint_blocks(
             events=effective_events,
-            window_start=day_start,
-            window_end=horizon_end,
+            window_start=calc_start,
+            window_end=calc_end,
             config=self._config,
             transvilles_service=self._transvilles_service,
         )
@@ -268,8 +277,8 @@ class SmartPlannerBridge:
         )
         party_notes = extract_party_context_notes(
             events=effective_events,
-            window_start=day_start,
-            window_end=horizon_end,
+            window_start=calc_start,
+            window_end=calc_end,
             config=self._config,
         )
 
@@ -280,11 +289,12 @@ class SmartPlannerBridge:
         all_display.extend(constraints)
 
         today = current_now.date()
+        monday_date = week_start.date()
         days_payload: list[dict[str, Any]] = []
 
-        for offset in range(7):
-            day = today + timedelta(days=offset)
-            day_dt = current_now + timedelta(days=offset)
+        for day_idx in range(7):
+            day = monday_date + timedelta(days=day_idx)
+            day_dt = week_start + timedelta(days=day_idx)
 
             day_events = [ev for ev in all_display if ev.start.astimezone(tz).date() == day]
             day_events.sort(key=lambda e: (e.start, e.end, e.title))
@@ -350,7 +360,7 @@ class SmartPlannerBridge:
                     "date_iso": day.isoformat(),
                     "short_label": f"{_SHORT_WEEKDAYS[day_dt.weekday()]} {day_dt.day:02d}",
                     "full_label": format_french_day_label(day_dt),
-                    "is_today": offset == 0,
+                    "is_today": day == today,
                     "is_holiday": bool(holidays),
                     "holiday_title": holidays[0].title if holidays else None,
                     "party_alert": party_alert,
@@ -358,13 +368,19 @@ class SmartPlannerBridge:
                 }
             )
 
-        course_count = sum(1 for e in self._events if e.is_course and e.end > current_now)
-        personal_count = sum(1 for e in self._events if e.is_personal_google and e.end > current_now)
-        end_dt = current_now + timedelta(days=6)
+        week_events = [
+            e for e in self._events if week_start <= e.start.astimezone(tz) < week_end
+        ]
+        course_count = sum(1 for e in week_events if e.is_course)
+        personal_count = sum(1 for e in week_events if e.is_personal_google)
+        sunday_date = monday_date + timedelta(days=6)
 
         return {
             "now_iso": current_now.isoformat(),
-            "range_label": f"{format_french_day_label(current_now)} → {format_french_day_label(end_dt)}",
+            "week_offset": offset_weeks,
+            "week_start_iso": monday_date.isoformat(),
+            "week_end_iso": sunday_date.isoformat(),
+            "range_label": format_french_week_label(monday_date),
             "google_connected": self._google_connected,
             "google_email": self._google_email,
             "calendars": [c.model_dump(mode="json") for c in self._google_calendars],
@@ -397,10 +413,16 @@ class SmartPlannerBridge:
             "days": days_payload,
         }
 
-    def _sync_events_internal(self, *, now: datetime | None = None) -> dict[str, Any]:
+    def _sync_events_internal(
+        self,
+        *,
+        now: datetime | None = None,
+        week_offset: int | None = None,
+    ) -> dict[str, Any]:
+        offset_weeks = self._week_offset if week_offset is None else int(week_offset)
         self._refresh_google_meta()
         scheduler = self._build_scheduler()
-        events, warnings = scheduler.collect_week_events(now=now)
+        events, warnings = scheduler.collect_week_events(now=now, week_offset=offset_weeks)
         self._events = events
 
         # Lecture automatique des tâches vocales Android dans SmartPlanner Inbox
@@ -417,7 +439,7 @@ class SmartPlannerBridge:
             self._voice_inbox_tasks = []
 
         self._has_synced_once = True
-        return self._build_agenda_payload(now=now, warnings=warnings)
+        return self._build_agenda_payload(now=now, warnings=warnings, week_offset=offset_weeks)
 
     # ------------------------------------------------------------------
     # API publique exposée à JavaScript (`window.pywebview.api.*`)
@@ -455,15 +477,29 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de get_initial_state")
             return _err(f"Impossible de charger l'état initial : {exc}")
 
-    def refresh_agenda(self) -> dict[str, Any]:
-        """Recharge le `.ics` (URL/cache) + Google Calendar et retourne le planning 7 jours."""
+    def refresh_agenda(self, week_offset: int | None = None) -> dict[str, Any]:
+        """Recharge le `.ics` (URL/cache) + Google Calendar et retourne le planning Lundi → Dimanche."""
         try:
             with self._lock:
-                agenda = self._sync_events_internal()
+                if week_offset is not None:
+                    self._week_offset = max(-12, min(24, int(week_offset)))
+                agenda = self._sync_events_internal(week_offset=self._week_offset)
                 return _ok(agenda)
         except Exception as exc:
             logger.exception("Erreur lors de refresh_agenda")
             return _err(f"Erreur lors de l'actualisation de l'agenda : {exc}")
+
+    def set_week_offset(self, week_offset: int = 0) -> dict[str, Any]:
+        """Navigue vers une autre semaine calendaire (`-1` précédente, `0` courante, `+1` suivante)."""
+        try:
+            clamped = max(-12, min(24, int(week_offset)))
+            with self._lock:
+                self._week_offset = clamped
+                agenda = self._sync_events_internal(week_offset=clamped)
+                return _ok(agenda)
+        except Exception as exc:
+            logger.exception("Erreur lors de set_week_offset")
+            return _err(f"Impossible de charger la semaine demandée : {exc}")
 
     def generate_proposal(self, tasks_list: list[Any]) -> dict[str, Any]:
         """Appelle le moteur hybride + Gemini et renvoie propositions, alertes et notes."""

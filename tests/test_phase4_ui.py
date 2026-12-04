@@ -63,6 +63,10 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "view-planning" in parser.ids
     assert "view-settings" in parser.ids
     assert "week-grid" in parser.ids
+    assert "week-nav-bar" in parser.ids
+    assert "btn-week-prev" in parser.ids
+    assert "btn-week-today" in parser.ids
+    assert "btn-week-next" in parser.ids
     assert "btn-confirm-proposals" in parser.ids
     assert "input-course-grace" in parser.ids
     assert "card-transit" in parser.ids
@@ -117,6 +121,7 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     for method in (
         "get_initial_state",
         "refresh_agenda",
+        "set_week_offset",
         "generate_proposal",
         "confirm_proposals",
         "connect_google",
@@ -245,14 +250,27 @@ def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(init_data["calendars"]) == 2
     assert len(init_data["agenda"]["days"]) == 7
 
-    # Vérifier la grille 7 jours : cours UPHF J+1, alerte soirée J+2 (11h00), pause péda J+3
+    # Vérifier la grille Lundi -> Dimanche : aujourd'hui est mis en évidence sur sa vraie colonne,
+    # et les événements J+1 / J+2 / J+3 apparaissent sur leurs dates respectives s'ils sont dans la semaine courante
     days = init_data["agenda"]["days"]
-    assert days[0]["is_today"] is True
-    assert any(item["category"] == "course" for item in days[1]["items"])
-    assert any(item["category"] == "commute" for item in days[1]["items"])
-    assert days[2]["party_alert"] is not None
-    assert days[2]["party_alert"]["until"] == "11h00"
-    assert days[3]["is_holiday"] is True
+    today_date = datetime.now(PARIS).date()
+    assert days[0]["short_label"].startswith("Lun ")
+    assert days[6]["short_label"].startswith("Dim ")
+    assert days[today_date.weekday()]["is_today"] is True
+    assert sum(1 for d in days if d["is_today"]) == 1
+
+    days_by_iso = {d["date_iso"]: d for d in days}
+    d1_iso = (today_date + timedelta(days=1)).isoformat()
+    d2_iso = (today_date + timedelta(days=2)).isoformat()
+    d3_iso = (today_date + timedelta(days=3)).isoformat()
+    if d1_iso in days_by_iso:
+        assert any(item["category"] == "course" for item in days_by_iso[d1_iso]["items"])
+        assert any(item["category"] == "commute" for item in days_by_iso[d1_iso]["items"])
+    if d2_iso in days_by_iso:
+        assert days_by_iso[d2_iso]["party_alert"] is not None
+        assert days_by_iso[d2_iso]["party_alert"]["until"] == "11h00"
+    if d3_iso in days_by_iso:
+        assert days_by_iso[d3_iso]["is_holiday"] is True
 
     # 2. generate_proposal() + aperçu IA ajouté dans l'agenda
     gen_resp = bridge.generate_proposal(["Finir le compte-rendu de TP 1h30 avant jeudi"])
@@ -262,7 +280,13 @@ def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(gen_data["proposed_events"]) == 1
     assert len(gen_data["unscheduled_tasks"]) == 1
     prop_id = gen_data["proposed_events"][0]["id"]
-    assert any(item["category"] == "ai" for item in gen_data["agenda"]["days"][2]["items"])
+    # Vérifier que la proposition IA apparaît dans le planning (si day+2 tombe dans la semaine courante)
+    if any(d["date_iso"] == gen_data["proposed_events"][0]["start_iso"][:10] for d in gen_data["agenda"]["days"]):
+        assert any(
+            item["category"] == "ai"
+            for day in gen_data["agenda"]["days"]
+            for item in day["items"]
+        )
 
     # 3. confirm_proposals(selected_ids) pousse uniquement les créneaux sélectionnés
     confirm_resp = bridge.confirm_proposals([prop_id])
@@ -605,3 +629,49 @@ def test_bridge_android_voice_inbox_detection_creation_import_and_cleanup(tmp_pa
     assert confirm_resp["data"]["cleaned_inbox_event_ids"] == ["voice-ev-42"]
     fake_google.delete_event.assert_called_once_with(inbox_cal.id, "voice-ev-42")
     assert confirm_resp["data"]["agenda"]["voice_inbox_tasks"] == []
+
+
+def test_bridge_weekly_grid_monday_to_sunday_and_week_offset_navigation(tmp_path: Path) -> None:
+    """Pour un vendredi (2026-12-04), la grille commence Lundi 2026-11-30 (index 0),
+    place Vendredi 2026-12-04 à l'index 4 (5e colonne, is_today=True), et décale de ±7j avec weekOffset."""
+    bridge, _fake_google, _fake_gemini, _cfg_manager = _build_test_bridge(tmp_path)
+    friday = datetime(2026, 12, 4, 14, 15, tzinfo=PARIS)
+
+    # Semaine courante (offset = 0)
+    agenda_0 = bridge._sync_events_internal(now=friday, week_offset=0)
+    days_0 = agenda_0["days"]
+    assert len(days_0) == 7
+    assert agenda_0["week_offset"] == 0
+    assert agenda_0["week_start_iso"] == "2026-11-30"
+    assert agenda_0["week_end_iso"] == "2026-12-06"
+    assert agenda_0["range_label"] == "Semaine du 30 nov. au 6 déc. 2026"
+    assert days_0[0]["date_iso"] == "2026-11-30"
+    assert days_0[0]["short_label"] == "Lun 30"
+    assert days_0[0]["is_today"] is False
+    assert days_0[4]["date_iso"] == "2026-12-04"
+    assert days_0[4]["short_label"] == "Ven 04"
+    assert days_0[4]["is_today"] is True
+    assert days_0[6]["date_iso"] == "2026-12-06"
+    assert days_0[6]["short_label"] == "Dim 06"
+
+    # Semaine précédente (offset = -1) : Lundi 23 nov. -> Dimanche 29 nov.
+    agenda_prev = bridge._sync_events_internal(now=friday, week_offset=-1)
+    assert agenda_prev["week_offset"] == -1
+    assert agenda_prev["days"][0]["date_iso"] == "2026-11-23"
+    assert agenda_prev["days"][6]["date_iso"] == "2026-11-29"
+    assert all(not d["is_today"] for d in agenda_prev["days"])
+
+    # Semaine suivante (offset = +1) : Lundi 7 déc. -> Dimanche 13 déc.
+    agenda_next = bridge._sync_events_internal(now=friday, week_offset=1)
+    assert agenda_next["week_offset"] == 1
+    assert agenda_next["days"][0]["date_iso"] == "2026-12-07"
+    assert agenda_next["days"][6]["date_iso"] == "2026-12-13"
+    assert all(not d["is_today"] for d in agenda_next["days"])
+
+    # API publique set_week_offset(-1 / +1 / 0)
+    resp_next = bridge.set_week_offset(1)
+    assert resp_next["ok"] is True
+    assert resp_next["data"]["week_offset"] == 1
+    resp_home = bridge.set_week_offset(0)
+    assert resp_home["ok"] is True
+    assert resp_home["data"]["week_offset"] == 0

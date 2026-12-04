@@ -42,6 +42,8 @@
     voiceInboxTasks: [],
     dismissedInboxIds: new Set(),
     transvillesStatus: null,
+    weekOffset: 0,
+    isLoadingWeek: false,
     isGenerating: false,
     isConfirming: false,
     isSyncing: false,
@@ -191,6 +193,9 @@
       : [];
     if (agenda.transvilles_status) {
       state.transvillesStatus = agenda.transvilles_status;
+    }
+    if (typeof agenda.week_offset === "number") {
+      state.weekOffset = agenda.week_offset;
     }
     if (Array.isArray(agenda.calendars)) {
       state.calendars = agenda.calendars;
@@ -497,8 +502,34 @@
   }
 
   // =========================================================================
-  // Vue 2 : Planning 7 jours (Grille 7 colonnes)
+  // Vue 2 : Planning hebdomadaire (Grille 7 colonnes Lundi → Dimanche)
   // =========================================================================
+
+  function renderWeekNavState() {
+    const todayBtn = $("btn-week-today");
+    const prevBtn = $("btn-week-prev");
+    const nextBtn = $("btn-week-next");
+    if (todayBtn) {
+      todayBtn.disabled = state.weekOffset === 0 || state.isLoadingWeek;
+    }
+    if (prevBtn) prevBtn.disabled = state.isLoadingWeek;
+    if (nextBtn) nextBtn.disabled = state.isLoadingWeek;
+  }
+
+  async function handleChangeWeek(targetOffset) {
+    if (state.isLoadingWeek) return;
+    state.isLoadingWeek = true;
+    renderWeekNavState();
+    try {
+      const agenda = await callApi("set_week_offset", targetOffset);
+      applyAgendaPayload(agenda);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    } finally {
+      state.isLoadingWeek = false;
+      renderWeekNavState();
+    }
+  }
 
   function renderWeekGrid() {
     const grid = $("week-grid");
@@ -510,9 +541,14 @@
 
     $("planning-range-label").textContent = agenda.range_label || "";
     $("planning-offline-banner").classList.toggle("hidden", Boolean(agenda.google_connected));
+    renderWeekNavState();
 
     const showExtra = $("toggle-extra-constraints").checked;
     grid.classList.toggle("show-extra", showExtra);
+
+    const nowDate = agenda.now_iso ? new Date(agenda.now_iso) : new Date();
+    const nowTimeLabel = `${String(nowDate.getHours()).padStart(2, "0")}:${String(nowDate.getMinutes()).padStart(2, "0")}`;
+    const nowMs = nowDate.getTime();
 
     grid.innerHTML = (agenda.days || [])
       .map((day) => {
@@ -525,18 +561,29 @@
           ? `<div class="day-micro-badge holiday" title="${escapeHtml(day.holiday_title || "Pause pédagogique")}">Pause péda</div>`
           : "";
 
-        const visibleItems = (day.items || []).filter(
-          (item) => showExtra || !item.is_extra_constraint
-        );
+        const items = day.items || [];
+        const visibleItems = items.filter((item) => showExtra || !item.is_extra_constraint);
+        const nowLineHtml = `<div class="now-time-line" title="Heure actuelle">Maintenant · ${escapeHtml(nowTimeLabel)}</div>`;
 
         let itemsHtml = "";
-        if ((day.items || []).length === 0 || visibleItems.length === 0) {
-          const emptyItems = (day.items || [])
-            .map((item) => renderEventPillHtml(item))
-            .join("");
-          itemsHtml = `${emptyItems}<div class="day-empty">Libre</div>`;
+        if (items.length === 0 || visibleItems.length === 0) {
+          const emptyItems = items.map((item) => renderEventPillHtml(item)).join("");
+          itemsHtml = `${day.is_today ? nowLineHtml : ""}${emptyItems}<div class="day-empty">Libre</div>`;
+        } else if (day.is_today) {
+          let insertedNow = false;
+          const chunks = [];
+          for (const item of items) {
+            const itemStartMs = item.start_iso ? new Date(item.start_iso).getTime() : NaN;
+            if (!insertedNow && !Number.isNaN(itemStartMs) && itemStartMs >= nowMs) {
+              chunks.push(nowLineHtml);
+              insertedNow = true;
+            }
+            chunks.push(renderEventPillHtml(item));
+          }
+          if (!insertedNow) chunks.push(nowLineHtml);
+          itemsHtml = chunks.join("");
         } else {
-          itemsHtml = (day.items || []).map((item) => renderEventPillHtml(item)).join("");
+          itemsHtml = items.map((item) => renderEventPillHtml(item)).join("");
         }
 
         return `
@@ -1451,10 +1498,13 @@
       renderProposalsList();
     });
 
-    // Vue Planning 7 jours (toggle pure CSS zéro-latence)
+    // Vue Planning hebdomadaire (Lundi → Dimanche + navigation semaines)
     $("toggle-extra-constraints").addEventListener("change", () => {
       renderWeekGrid();
     });
+    $("btn-week-prev").addEventListener("click", () => handleChangeWeek(state.weekOffset - 1));
+    $("btn-week-today").addEventListener("click", () => handleChangeWeek(0));
+    $("btn-week-next").addEventListener("click", () => handleChangeWeek(state.weekOffset + 1));
     $("btn-planning-sync-dynamic").addEventListener("click", handleSyncDynamicRules);
 
     // Vue Réglages
