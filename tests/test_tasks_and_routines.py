@@ -386,3 +386,52 @@ def test_auto_duration_heuristics_dishwasher_planned_on_15_min_in_local_mode() -
     ev = result.proposed_events[0]
     assert int((ev.end - ev.start).total_seconds() // 60) == 15
     assert "local" in result.assistant_summary.lower()
+
+
+def test_manual_duration_override_45m_is_strictly_honored_and_prompt_distinguishes_auto_vs_manual() -> None:
+    """En mode manuel (`duration_minutes=45`), la durée choisie est strictement respectée, et le prompt Gemini
+    distingue explicitement mode Auto (estimation réaliste) et durée manuelle imposée."""
+    from src.models import FreeSlot
+    from src.services.gemini_service import GeminiResponseError
+
+    # 1. Vérifier que le prompt Gemini porte bien les consignes Auto vs Manuel
+    svc = GeminiSchedulerService(api_key="AIza-test", client=MagicMock())
+    prompt = svc.build_prompt(
+        now=_dt(2026, 12, 4, 14, 0),
+        tasks=[
+            TaskItem(title="vider le lave vaisselle"),  # mode Auto
+            TaskItem(title="vider le lave vaisselle", duration_minutes=45),  # override manuel 45 min
+        ],
+        free_slots=[
+            FreeSlot(
+                slot_id="S1",
+                start=_dt(2026, 12, 4, 14, 0),
+                end=_dt(2026, 12, 4, 18, 0),
+                day_label="Vendredi 04/12",
+            )
+        ],
+    )
+    assert "durée Auto" in prompt
+    assert "10 à 15 min" in prompt
+    assert "durée explicite 45 min (respect strict)" in prompt
+
+    # 2. Vérifier en repli local qu'un override manuel de 45 min sur « vider le lave vaisselle » reste bien à 45 min
+    cfg = AppConfig(
+        transport=TransportConfig(enabled=False),
+        constraints=ConstraintsConfig(commute_minutes=0),
+    )
+    failing_gemini = MagicMock(spec=GeminiSchedulerService)
+    failing_gemini.propose_schedule.side_effect = GeminiResponseError("429 RESOURCE_EXHAUSTED")
+
+    manual_task = TaskItem(title="vider le lave vaisselle", duration_minutes=45)
+    result = generate_schedule_proposal(
+        tasks=[manual_task],
+        events=[],
+        config=cfg,
+        gemini_service=failing_gemini,
+        now=_dt(2026, 12, 4, 14, 0),
+        horizon_days=2,
+    )
+    assert len(result.proposed_events) == 1
+    ev = result.proposed_events[0]
+    assert int((ev.end - ev.start).total_seconds() // 60) == 45

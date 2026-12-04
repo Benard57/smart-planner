@@ -77,7 +77,7 @@ RÈGLES IMPÉRATIVES :
 1. Place chaque tâche UNIQUEMENT à l'intérieur des créneaux libres (`FreeSlot`) fournis dans la liste.
    Pour chaque événement proposé, tu DOIS respecter : `slot.start <= start_iso < end_iso <= slot.end`, et renseigner exactement le `slot_id` correspondant (ex: "S1", "S2").
 2. Ne fais JAMAIS chevaucher deux événements proposés. Si tu places deux tâches dans un même créneau libre, respecte la pause minimale indiquée entre elles.
-3. Respecte strictement les échéances (ex: « avant jeudi » = terminé au plus tard mercredi soir ou avant le cours/examen mentionné), les durées demandées (ex: « 2h » = 120 minutes) et les priorités (examens/devoirs urgents en premier).
+3. Respecte strictement les échéances (ex: « avant jeudi » = terminé au plus tard mercredi soir ou avant le cours/examen mentionné), les durées explicites demandées (ex: « 2h » = 120 minutes, ou une durée manuelle choisie par l'utilisatrice) et les priorités (examens/devoirs urgents en premier). En mode `Auto` (aucune durée explicite), estime toi-même une durée réaliste selon la nature humaine de la tâche (10–15 min pour une micro-corvée comme vider le lave-vaisselle ou sortir les poubelles, 30–45 min pour ranger/aspirateur/courses d'appoint, 1h–2h en sessions courtes pour réviser ou préparer un TP) et justifie brièvement ce choix dans `rationale`.
 4. Si une tâche est longue (> 2h30) ou si aucun créneau continu ne suffit, découpe-la intelligemment en 2 ou 3 sessions équilibrées numérotées (ex: « Chimie — Fiches (1/2) », « Chimie — Fiches (2/2) »).
 5. Privilégie les créneaux confortables (matinée/début d'après-midi pour les révisions exigeantes, fin d'après-midi pour les tâches légères) et évite de surcharger une seule journée si d'autres jours sont libres.
 6. Respecte STRICTEMENT les contraintes explicites indiquées entre crochets sur une tâche :
@@ -452,7 +452,20 @@ class GeminiSchedulerService:
                     f"{ev.start.strftime('%H:%M')}-{ev.end.strftime('%H:%M')} : {ev.title}{loc_part}"
                 )
 
-        lines.extend(["", "=== TÂCHES À PLANIFIER (langage naturel & contraintes) ==="])
+        lines.extend(
+            [
+                "",
+                "=== RÈGLES DE DURÉE (Auto vs Manuel) ===",
+                "- Si une tâche a une durée explicite renseignée par l'utilisatrice (`durée explicite`), respecte STRICTEMENT cette durée.",
+                "- Si une tâche est en mode `Auto` (aucune durée explicite renseignée), estime toi-même une durée réaliste selon la nature humaine de la tâche :",
+                "  • 10 à 15 min : vider le lave-vaisselle, sortir les poubelles, lancer une lessive, passer un appel, répondre à un mail.",
+                "  • 30 à 45 min : ranger, passer l'aspirateur, faire des courses d'appoint, démarches administratives.",
+                "  • 1h à 2h (en plusieurs sessions courtes si besoin) : réviser un cours, faire des devoirs, préparer un TP ou un projet.",
+                "  Explique brièvement la durée choisie dans le champ `rationale` du créneau.",
+                "",
+                "=== TÂCHES À PLANIFIER (langage naturel & contraintes) ===",
+            ]
+        )
         load_labels = {"light": "légère", "medium": "moyenne", "heavy": "lourde"}
         for idx, item in enumerate(tasks, start=1):
             if isinstance(item, TaskInput):
@@ -462,14 +475,16 @@ class GeminiSchedulerService:
                     sessions = item.split_session_durations()
                     if len(sessions) > 1:
                         meta_parts.append(
-                            f"durée totale {item.duration_minutes} min -> découper en {len(sessions)} sessions "
+                            f"durée explicite totale {item.duration_minutes} min (respect strict) -> découper en {len(sessions)} sessions "
                             f"de {'+'.join(f'{s} min' for s in sessions)} (max {item.max_session_minutes} min/bloc, "
                             "réparties sur plusieurs jours)"
                         )
                     else:
-                        meta_parts.append(f"durée {item.duration_minutes} min")
-                elif item.max_session_minutes is not None:
-                    meta_parts.append(f"max {item.max_session_minutes} min par session")
+                        meta_parts.append(f"durée explicite {item.duration_minutes} min (respect strict)")
+                else:
+                    meta_parts.append("durée Auto — estime une durée réaliste selon la nature de la tâche et explique dans rationale")
+                    if item.max_session_minutes is not None:
+                        meta_parts.append(f"max {item.max_session_minutes} min par session")
                 if item.cognitive_load != "medium":
                     meta_parts.append(f"charge cognitive {load_labels.get(item.cognitive_load, item.cognitive_load)}")
                 if item.avoid_after_courses:
@@ -483,7 +498,9 @@ class GeminiSchedulerService:
                 suffix = f" [{' | '.join(meta_parts)}]" if meta_parts else ""
                 lines.append(f"{idx}. {raw}{suffix}")
             else:
-                lines.append(f"{idx}. {str(item).strip()}")
+                lines.append(
+                    f"{idx}. {str(item).strip()} [durée Auto — estime une durée réaliste selon la nature de la tâche]"
+                )
 
         lines.extend(
             [
