@@ -581,7 +581,12 @@ class GoogleCalendarService:
                     event_id = str(item.get("id") or "").strip()
                     if not event_id or event_id in seen_ids:
                         continue
+                    private_props = item.get("extendedProperties", {}).get("private", {})
+                    if str(private_props.get("smartplanner_inbox_done", "")).lower() == "true":
+                        continue
                     summary = str(item.get("summary") or "").strip()
+                    if summary.lower().startswith("[planifié]"):
+                        continue
                     description = str(item.get("description") or "").strip()
                     if not summary and not description:
                         continue
