@@ -16,6 +16,7 @@ Ce module combine :
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 import unicodedata
@@ -832,7 +833,8 @@ def build_dynamic_rule_events(
       aucun cours ce jour-là.
     - `anchor_mode == "fixed_time"` : place la tâche à `fallback_start_time`.
     """
-    if not config.dynamic_rules:
+    rules = config.get_all_dynamic_rules()
+    if not rules:
         return []
 
     tz = config.get_zoneinfo()
@@ -854,7 +856,7 @@ def build_dynamic_rule_events(
         weekday = current_day.weekday()
         day_courses = courses_by_day.get(current_day, [])
 
-        for rule in config.dynamic_rules:
+        for rule in rules:
             if not rule.enabled or weekday not in rule.days_of_week:
                 continue
 
@@ -946,7 +948,7 @@ def build_constraint_blocks(
         if ev.is_holiday or ev.is_all_day:
             continue
         busy_for_meals.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
-    if config.dynamic_rules and not any(ev.source == EventSource.DYNAMIC_RULE for ev in events):
+    if config.get_all_dynamic_rules() and not any(ev.source == EventSource.DYNAMIC_RULE for ev in events):
         for dyn in build_dynamic_rule_events(events, w_start, w_end, config):
             busy_for_meals.append((dyn.start.astimezone(tz), dyn.end.astimezone(tz)))
     for block in (*sleep_blocks, *commute_blocks, *party_blocks):
@@ -2063,6 +2065,78 @@ def _infer_task_category(raw_text: str) -> str:
     return "personnel"
 
 
+_DESC_SPLIT_RE = re.compile(
+    r"(?:d[eé]couper|diviser|r[eé]partir|fractionner|scinder|faire)?\s*(?:en|sur)\s+(\d+)\s*(?:sessions?|blocs?|fois|s[eé]ances?)",
+    re.IGNORECASE,
+)
+_DESC_DELAY_RE = re.compile(
+    r"(\d+)(?:\s*(?:-|–|à|a)\s*(\d+))?\s*jours?\s+apr[eè]s\s+([a-zA-ZÀ-ÿ0-9 '\-]{3,40})",
+    re.IGNORECASE,
+)
+_IMPORTANCE_ORDER = {"high": 0, "normal": 1, "low": 2}
+
+
+def _extract_description_constraints(
+    task: TaskInput,
+    *,
+    existing_events: Sequence[CalendarEvent],
+    tz: ZoneInfo,
+) -> tuple[int | None, datetime | None, datetime | None]:
+    """Extrait `(session_count, min_start_from_delay, max_due_end)` depuis `task.description` et `task.due_date`."""
+    desc = (task.description or "").strip()
+    session_count: int | None = None
+    min_start: datetime | None = None
+    max_due_end: datetime | None = None
+
+    if task.due_date:
+        try:
+            due_d = date.fromisoformat(task.due_date[:10])
+            max_due_end = datetime.combine(due_d, time(23, 59), tzinfo=tz)
+        except ValueError:
+            max_due_end = None
+
+    if not desc:
+        return session_count, min_start, max_due_end
+
+    m_split = _DESC_SPLIT_RE.search(desc)
+    if m_split:
+        try:
+            cnt = int(m_split.group(1))
+            if 2 <= cnt <= 10:
+                session_count = cnt
+        except ValueError:
+            pass
+
+    m_delay = _DESC_DELAY_RE.search(desc)
+    if m_delay:
+        try:
+            min_days = int(m_delay.group(1))
+            raw_anchor = _normalize_text(m_delay.group(3))
+            # Stop words courants après le mot-clé cible
+            anchor_words = [
+                w
+                for w in re.split(r"[\s,.;:!?]+", raw_anchor)
+                if len(w) >= 3 and w not in ("une", "des", "les", "mon", "mes", "son", "ses", "pour", "avec", "peut")
+            ]
+            if anchor_words and min_days >= 1:
+                stem = anchor_words[0][:5]
+                matched_dates: list[datetime] = []
+                for ev in existing_events:
+                    if ev.is_holiday:
+                        continue
+                    hay = _normalize_text(f"{ev.title} {ev.description or ''}")
+                    if any(w in hay for w in anchor_words) or (len(stem) >= 4 and stem in hay):
+                        matched_dates.append(ev.end.astimezone(tz))
+                if matched_dates:
+                    anchor_dt = min(matched_dates)
+                    target_day = anchor_dt.date() + timedelta(days=min_days)
+                    min_start = datetime.combine(target_day, time(8, 0), tzinfo=tz)
+        except ValueError:
+            pass
+
+    return session_count, min_start, max_due_end
+
+
 def _fallback_deterministic_schedule(
     *,
     tasks: Sequence[TaskInput],
@@ -2116,11 +2190,12 @@ def _fallback_deterministic_schedule(
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
     anchor_dt = free_slots[0].start.astimezone(tz)
 
-    # Trier les tâches : jour souhaité explicite en priorité absolue, puis tâches scolaires (avant lundi 08h), puis contraintes fortes
+    # Trier les tâches : jour souhaité explicite en priorité absolue, puis importance haute, puis tâches scolaires, puis contraintes fortes
     ordered_tasks = sorted(
         tasks,
         key=lambda t: (
             0 if t.preferred_weekday is not None else 1,
+            _IMPORTANCE_ORDER.get(getattr(t, "importance", "normal"), 1),
             0 if is_coursework_priority_task(t.raw_text) else 1,
             0 if t.free_days_only else 1,
             0 if t.avoid_after_courses else 1,
@@ -2142,7 +2217,22 @@ def _fallback_deterministic_schedule(
     for task in ordered_tasks:
         total_dur = task.duration_minutes if task.duration_minutes is not None else _estimate_auto_duration(task.raw_text)
         total_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, total_dur))
-        task_with_dur = task.model_copy(update={"duration_minutes": total_dur})
+
+        desc_sessions, desc_min_start, desc_max_due = _extract_description_constraints(
+            task,
+            existing_events=existing_events,
+            tz=tz,
+        )
+        eff_max_session = task.max_session_minutes
+        if eff_max_session is None and desc_sessions is not None and total_dur >= 30:
+            eff_max_session = max(15, math.ceil(total_dur / desc_sessions))
+
+        task_with_dur = task.model_copy(
+            update={
+                "duration_minutes": total_dur,
+                "max_session_minutes": eff_max_session,
+            }
+        )
         chunk_mins = task_with_dur.split_session_durations()
         total_chunks = len(chunk_mins)
         used_days: set[date] = set()
@@ -2151,14 +2241,29 @@ def _fallback_deterministic_schedule(
         if total_chunks > 1:
             guardrail_notes.append(
                 f"« {task.raw_text} » découpée automatiquement en {total_chunks} sessions "
-                f"(max {task.max_session_minutes} min/bloc)."
+                f"(max {eff_max_session} min/bloc)."
             )
 
+        base_anchor = max(anchor_dt, desc_min_start) if desc_min_start is not None else anchor_dt
         for idx, c_min in enumerate(chunk_mins, start=1):
             chunk_title = f"{task.raw_text.strip()} ({idx}/{total_chunks})" if total_chunks > 1 else task.raw_text.strip()
-            desired_start = anchor_dt + timedelta(days=idx - 1)
+            desired_start = base_anchor + timedelta(days=idx - 1)
+            if desc_max_due is not None and desired_start > desc_max_due:
+                desired_start = base_anchor
+
+            # Filtrer les créneaux selon l'échéance si précisée (en gardant un repli si rien avant due_date)
+            candidate_remaining = remaining
+            if desc_max_due is not None:
+                before_due = [
+                    (sid, s, min(e, desc_max_due))
+                    for sid, s, e in remaining
+                    if s < desc_max_due and (min(e, desc_max_due) - s) >= timedelta(minutes=c_min)
+                ]
+                if before_due:
+                    candidate_remaining = before_due
+
             relocated = _find_nearest_relocation(
-                remaining,
+                candidate_remaining,
                 desired_start,
                 timedelta(minutes=c_min),
                 break_minutes=break_minutes,
@@ -2169,6 +2274,7 @@ def _fallback_deterministic_schedule(
                 busy_intervals=busy_intervals,
                 avoid_dates=set(used_days) if total_chunks > 1 else set(),
                 weekend_tracker=weekend_tracker,
+                min_start=desc_min_start,
                 use_smart_preferences=True,
             )
             if relocated is not None:
@@ -2176,10 +2282,15 @@ def _fallback_deterministic_schedule(
                 remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days.add(new_start.date())
                 weekend_tracker.record(new_start, new_end, task_text=task.raw_text)
+                ev_desc = (
+                    f"{task.description} ({c_min} min)"
+                    if task.description
+                    else f"Planifié automatiquement par SmartPlanner ({c_min} min)."
+                )
                 validated.append(
                     ValidatedProposedEvent(
                         title=chunk_title,
-                        description=f"Planifié automatiquement par SmartPlanner ({c_min} min).",
+                        description=ev_desc,
                         start=new_start,
                         end=new_end,
                         slot_id=sid,
@@ -2961,6 +3072,91 @@ def advance_proposed_event(
         list(other_proposals),
         f"Aucun créneau libre compatible plus tôt n'a été trouvé avant le {format_french_day_label(c_start).lower()} pour « {title} ».",
     )
+
+
+def schedule_task_immediately(
+    *,
+    task: TaskInput,
+    events: Sequence[CalendarEvent],
+    config: AppConfig,
+    transvilles_service: TransvillesT1Service | None = None,
+    now: datetime | None = None,
+) -> tuple[ValidatedProposedEvent | None, str]:
+    """Place immédiatement `task` sur le tout premier créneau libre disponible (« créneau creux »)."""
+    tz = config.get_zoneinfo()
+    current_now = (
+        now.astimezone(tz)
+        if (now is not None and now.tzinfo is not None)
+        else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
+    )
+    window_start = round_up_15_minutes(current_now, tz)
+    window_end = window_start + timedelta(days=config.scheduling.horizon_days)
+
+    dynamic_events = build_dynamic_rule_events(
+        events=events,
+        window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
+        window_end=window_end,
+        config=config,
+    )
+    effective_events = list(events) + dynamic_events
+    constraint_blocks = build_constraint_blocks(
+        events=effective_events,
+        window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
+        window_end=window_end,
+        config=config,
+        transvilles_service=transvilles_service,
+    )
+    routine_events = build_routine_events(
+        events=effective_events,
+        constraint_blocks=constraint_blocks,
+        window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
+        window_end=window_end,
+        config=config,
+    )
+    free_slots = compute_free_slots(
+        events=effective_events + routine_events,
+        constraint_blocks=constraint_blocks,
+        window_start=window_start,
+        window_end=window_end,
+        tz=tz,
+        min_slot_minutes=config.scheduling.min_free_slot_minutes,
+        round_start=False,
+    )
+    if not free_slots:
+        return None, "Aucun créneau libre disponible dans les prochains jours."
+
+    desired_dur = task.duration_minutes or _estimate_auto_duration(task.raw_text)
+    desired_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, desired_dur))
+
+    # 1. Chercher le premier créneau libre pouvant contenir toute la durée
+    chosen_slot: FreeSlot | None = next(
+        (s for s in free_slots if s.duration_minutes >= desired_dur),
+        None,
+    )
+    eff_dur = desired_dur
+    if chosen_slot is None:
+        # Sinon utiliser le tout premier créneau creux disponible (minimum 15 min)
+        chosen_slot = free_slots[0]
+        eff_dur = min(desired_dur, chosen_slot.duration_minutes)
+
+    start_dt = chosen_slot.start.astimezone(tz)
+    end_dt = start_dt + timedelta(minutes=eff_dur)
+    day_lbl = format_french_day_label(start_dt).lower()
+    desc = task.description or f"Placé sur le créneau creux disponible ({eff_dur} min)."
+
+    proposed = ValidatedProposedEvent(
+        title=task.raw_text,
+        description=desc,
+        start=start_dt,
+        end=end_dt,
+        slot_id=chosen_slot.slot_id,
+        original_task=task.raw_text,
+        rationale=f"Placé immédiatement sur le prochain créneau creux ({day_lbl}, {start_dt.strftime('%H:%M')}–{end_dt.strftime('%H:%M')}).",
+        category=_infer_task_category(task.raw_text),
+        selected=True,
+        warning=None,
+    )
+    return proposed, f"« {task.raw_text} » placé {day_lbl} de {start_dt.strftime('%H:%M')} à {end_dt.strftime('%H:%M')}."
 
 
 def generate_schedule_proposal(

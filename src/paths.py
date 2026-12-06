@@ -89,6 +89,13 @@ def get_ics_cache_path(data_dir: Path | None = None) -> Path:
     return get_cache_dir(data_dir) / "timetable.ics"
 
 
+def get_browser_profile_dir(data_dir: Path | None = None) -> Path:
+    """Dossier de profil navigateur persistant Playwright (`%LOCALAPPDATA%\\SmartPlanner\\browser_profile`)."""
+    profile_dir = get_app_data_dir(data_dir) / "browser_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    return profile_dir
+
+
 def get_edt_watch_dirs(override_dirs: list[Path] | None = None) -> list[Path]:
     """Retourne les dossiers `EDT` surveillés pour l'auto-import `.ics` (projet `EDT/` et `~/EDT`)."""
     if override_dirs is not None:

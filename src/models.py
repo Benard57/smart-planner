@@ -315,10 +315,14 @@ class FreeSlot(BaseModel):
 
 
 class TaskInput(BaseModel):
-    """Tâche saisie par l'utilisatrice avec durée explicite, découpage en sessions et contraintes."""
+    """Tâche saisie par l'utilisatrice avec durée explicite, description, importance, échéance et contraintes."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     raw_text: str = Field(..., min_length=1)
+    description: str = ""
+    importance: Literal["high", "normal", "low"] = "normal"
+    due_date: str | None = None
+    completed: bool = False
     duration_minutes: Annotated[int, Field(ge=5, le=1440)] | None = None
     max_session_minutes: Annotated[int, Field(ge=15, le=480)] | None = None
     cognitive_load: CognitiveLoad = "medium"
@@ -344,6 +348,40 @@ class TaskInput(BaseModel):
         if not cleaned:
             raise ValueError("Le texte de la tâche ne peut pas être vide.")
         return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str) -> str:
+        return (value or "").strip()
+
+    @field_validator("importance", mode="before")
+    @classmethod
+    def _normalize_importance(cls, value: object) -> str:
+        raw = str(value or "").strip().lower()
+        mapping = {
+            "high": "high",
+            "haute": "high",
+            "urgente": "high",
+            "normal": "normal",
+            "normale": "normal",
+            "moyenne": "normal",
+            "low": "low",
+            "basse": "low",
+            "faible": "low",
+        }
+        return mapping.get(raw, "normal")
+
+    @field_validator("due_date", mode="before")
+    @classmethod
+    def _validate_due_date(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned:
+            return None
+        # Vérifie le format YYYY-MM-DD
+        date.fromisoformat(cleaned[:10])
+        return cleaned[:10]
 
     @field_validator("preferred_weekday", mode="before")
     @classmethod
@@ -684,7 +722,7 @@ class DynamicAnchorMode(str, Enum):
 
 
 class DynamicRecurringRule(BaseModel):
-    """Tâche récurrente dynamique qui suit la fin des cours (ex: cours particulier)."""
+    """Tâche récurrente dynamique qui suit la fin des cours (ex: cours particulier avec Louanne)."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     title: str = Field(..., min_length=1)
@@ -696,6 +734,36 @@ class DynamicRecurringRule(BaseModel):
     fallback_start_time: str = "17:30"
     location: str = ""
     description: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_v2_aliases(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        copied = dict(data)
+        if "weekday" in copied and "days_of_week" not in copied and copied["weekday"] is not None:
+            copied["days_of_week"] = [int(copied["weekday"])]
+        if "buffer_minutes" in copied and "offset_minutes" not in copied and copied["buffer_minutes"] is not None:
+            copied["offset_minutes"] = int(copied["buffer_minutes"])
+        if "anchor" in copied and "anchor_mode" not in copied and copied["anchor"]:
+            raw_anchor = str(copied["anchor"]).strip().lower()
+            if raw_anchor in ("after_last_class", "after_last_course"):
+                copied["anchor_mode"] = DynamicAnchorMode.AFTER_LAST_COURSE.value
+            elif raw_anchor in ("fixed_time", "fixed"):
+                copied["anchor_mode"] = DynamicAnchorMode.FIXED_TIME.value
+        return copied
+
+    @property
+    def weekday(self) -> int:
+        return self.days_of_week[0] if self.days_of_week else 0
+
+    @property
+    def anchor(self) -> str:
+        return "after_last_class" if self.anchor_mode == DynamicAnchorMode.AFTER_LAST_COURSE else "fixed_time"
+
+    @property
+    def buffer_minutes(self) -> int:
+        return self.offset_minutes
 
     @field_validator("title", "location", "description")
     @classmethod
@@ -883,6 +951,43 @@ class UserIdentity(BaseModel):
         return value.strip()
 
 
+class RecurringGroceryItem(BaseModel):
+    """Article de courses récurrent (Picnic / E.Leclerc Drive) avec fréquence."""
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:10])
+    name: str = Field(..., min_length=1)
+    quantity: str = "1"
+    store: str = "Picnic"
+    frequency: Literal["weekly", "biweekly", "monthly"] = "weekly"
+    enabled: bool = True
+    aisle: str = ""
+
+    @field_validator("name", "quantity", "store", "aisle")
+    @classmethod
+    def _strip_rec_grocery(cls, value: str) -> str:
+        return (value or "").strip()
+
+    @field_validator("name")
+    @classmethod
+    def _require_rec_grocery_name(cls, value: str) -> str:
+        if not value:
+            raise ValueError("Le nom de l'article récurrent ne peut pas être vide.")
+        return value
+
+
+class DriveCartFillResult(BaseModel):
+    """Résultat du remplissage automatique du panier Drive (Picnic / E.Leclerc Drive)."""
+
+    provider: str
+    status: Literal["ready_for_checkout", "paused_login", "playwright_unavailable", "failed"]
+    added_items: list[str] = Field(default_factory=list)
+    missing_items: list[str] = Field(default_factory=list)
+    message: str = ""
+    profile_dir: str = ""
+    checkout_url: str = ""
+    screenshot_path: str | None = None
+
+
 class AppointmentRequest(BaseModel):
     """Demande de recherche et prise de rendez-vous externe avec contraintes EDT."""
 
@@ -897,6 +1002,8 @@ class AppointmentRequest(BaseModel):
     no_courses_same_day: bool = True
     min_gap_before_next_event_minutes: Annotated[int, Field(ge=0, le=360)] = 60
     preferred_time_range: tuple[str, str] = ("09:30", "18:30")
+    is_recurring: bool = False
+    recurrence_weeks: Annotated[int, Field(ge=1, le=52)] = 4
     status: Literal["pending", "matched", "booked", "paused_verification"] = "pending"
 
     @field_validator("title", "provider_name", "service_label", "booking_url")
@@ -1027,15 +1134,30 @@ class AppConfig(BaseModel):
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
     work_intensity: Literal["relax", "balanced", "productive"] = "balanced"
     dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
+    recurring_dynamic_events: list[DynamicRecurringRule] = Field(default_factory=list)
+    todo_tasks: list[TaskInput] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
     ui_theme: str = DEFAULT_UI_THEME
     theme_preset: str = DEFAULT_UI_THEME
     category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))
     favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)
     grocery_items: list[GroceryItemInput] = Field(default_factory=list)
+    recurring_groceries: list[RecurringGroceryItem] = Field(default_factory=list)
+    recurring_grocery_reminder_enabled: bool = True
+    last_drive_provider: str = "Picnic"
     meal_plan: list[MealPlanEntry] = Field(default_factory=list)
     user_identity: UserIdentity = Field(default_factory=UserIdentity)
     appointment_requests: list[AppointmentRequest] = Field(default_factory=list)
+
+    def get_all_dynamic_rules(self) -> list[DynamicRecurringRule]:
+        """Retourne l'union dédupliquée de `dynamic_rules` et `recurring_dynamic_events`."""
+        combined: list[DynamicRecurringRule] = []
+        seen_ids: set[str] = set()
+        for rule in (*self.dynamic_rules, *self.recurring_dynamic_events):
+            if rule.id not in seen_ids:
+                seen_ids.add(rule.id)
+                combined.append(rule)
+        return combined
 
     @field_validator("work_intensity", mode="before")
     @classmethod

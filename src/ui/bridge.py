@@ -37,6 +37,7 @@ from src.core.scheduler import (
     generate_schedule_proposal,
     get_calendar_week_bounds,
     postpone_proposed_event,
+    schedule_task_immediately,
 )
 from src.models import (
     AppConfig,
@@ -48,6 +49,7 @@ from src.models import (
     GoogleCalendarInfo,
     GroceryItemInput,
     MealPlanEntry,
+    RecurringGroceryItem,
     RoutineHabit,
     STORE_PRESETS,
     THEME_PRESETS,
@@ -56,6 +58,15 @@ from src.models import (
     ValidatedProposedEvent,
 )
 from src.services.appointment_service import AppointmentService
+from src.services.booking_automation import (
+    BookingAutomationService,
+    detect_proactive_appointment_proposals,
+)
+from src.services.drive_automation import (
+    DriveAutomationService,
+    collect_drive_cart_items,
+    prepare_recurring_cart_reminder,
+)
 from src.services.gemini_service import (
     GeminiSchedulerService,
     _norm_grocery_key,
@@ -159,6 +170,8 @@ class SmartPlannerBridge:
         gemini_service: GeminiSchedulerService | None = None,
         transvilles_service: TransvillesT1Service | None = None,
         appointment_service: AppointmentService | None = None,
+        booking_automation: BookingAutomationService | None = None,
+        drive_automation: DriveAutomationService | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._window: Any | None = None
@@ -183,6 +196,13 @@ class SmartPlannerBridge:
         self._appointment_service = appointment_service or AppointmentService(
             data_dir=data_dir,
             timezone=self._config.timezone,
+        )
+        self._booking_automation = booking_automation or BookingAutomationService(
+            data_dir=data_dir,
+            timezone=self._config.timezone,
+        )
+        self._drive_automation = drive_automation or DriveAutomationService(
+            data_dir=data_dir,
         )
         self._custom_gemini_service = gemini_service
 
@@ -427,6 +447,72 @@ class SmartPlannerBridge:
         personal_count = sum(1 for e in week_events if e.is_personal_google)
         sunday_date = monday_date + timedelta(days=6)
 
+        # Vue d'ensemble : événements chronologiques sur les 14 prochains jours (cours ENT, Transvilles, Louanne, Google)
+        horizon_14d_end = current_now + timedelta(days=14)
+        dyn_14d = build_dynamic_rule_events(
+            events=self._events,
+            window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
+            window_end=horizon_14d_end,
+            config=self._config,
+        )
+        eff_14d = list(self._events) + dyn_14d
+        cons_14d = build_constraint_blocks(
+            events=eff_14d,
+            window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
+            window_end=horizon_14d_end,
+            config=self._config,
+            transvilles_service=self._transvilles_service,
+        )
+        rout_14d = build_routine_events(
+            events=eff_14d,
+            constraint_blocks=cons_14d,
+            window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
+            window_end=horizon_14d_end,
+            config=self._config,
+        )
+        upcoming_raw = [
+            ev
+            for ev in (*eff_14d, *cons_14d, *rout_14d, *(p.to_calendar_event() for p in self._proposals))
+            if ev.end > current_now
+            and ev.start < horizon_14d_end
+            and not ev.is_holiday
+            and not (
+                ev.source == EventSource.CONSTRAINT
+                and ev.constraint_kind in (ConstraintKind.SLEEP, ConstraintKind.LUNCH, ConstraintKind.DINNER)
+            )
+        ]
+        upcoming_raw.sort(key=lambda e: (e.start, e.end, e.title))
+        upcoming_14d: list[dict[str, Any]] = []
+        for ev in upcoming_raw:
+            cat, pref, _is_ex = _classify_event(ev)
+            ev_s = ev.start.astimezone(tz)
+            ev_e = ev.end.astimezone(tz)
+            upcoming_14d.append(
+                {
+                    "id": ev.id,
+                    "title": ev.title,
+                    "display_title": _compact_title(ev.title, pref),
+                    "category": cat,
+                    "badge": pref,
+                    "day_label": format_french_day_label(ev_s),
+                    "time_label": "Journée" if ev.is_all_day else f"{ev_s.strftime('%H:%M')} - {ev_e.strftime('%H:%M')}",
+                    "start_iso": ev_s.isoformat(),
+                    "end_iso": ev_e.isoformat(),
+                    "location": ev.location or ev.campus or "",
+                    "subtitle": ev.description or ev.location or ev.campus or "",
+                }
+            )
+
+        proactive_appts = detect_proactive_appointment_proposals(
+            self._config.appointment_requests,
+            events=self._events,
+            config=self._config,
+            appointment_service=self._appointment_service,
+            transvilles_service=self._transvilles_service,
+            now=current_now,
+        )
+        drive_reminder = prepare_recurring_cart_reminder(self._config)
+
         return {
             "now_iso": current_now.isoformat(),
             "week_offset": offset_weeks,
@@ -446,6 +532,10 @@ class SmartPlannerBridge:
             "voice_inbox_tasks": list(self._voice_inbox_tasks),
             "transvilles_status": self._transvilles_service.get_schedule_status(),
             "routines": self._serialize_routines(today),
+            "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+            "upcoming_14d_events": upcoming_14d,
+            "proactive_appointment_proposals": proactive_appts,
+            "drive_reminder": drive_reminder,
             "party_context_notes": party_notes,
             "warnings": list(warnings),
             "dynamic_occurrences": [
@@ -665,16 +755,24 @@ class SmartPlannerBridge:
                     if wd_raw not in (None, "", "auto") and str(wd_raw).strip().isdigit()
                     else None
                 )
-                task_obj = TaskItem(
-                    raw_text=raw,
-                    duration_minutes=int(dur_raw) if dur_raw not in (None, "", 0) else None,
-                    max_session_minutes=int(max_raw) if max_raw not in (None, "", 0) else None,
-                    cognitive_load=str(item.get("cognitive_load") or "medium"),
-                    avoid_after_courses=bool(item.get("avoid_after_courses", False)),
-                    free_days_only=bool(item.get("free_days_only", False)),
-                    buffer_before_next_event_min=max(0, int(buf_raw)) if buf_raw not in (None, "") else 0,
-                    preferred_weekday=pref_wd,
-                )
+                task_id = str(item.get("id") or "").strip()
+                task_kwargs: dict[str, Any] = {
+                    "raw_text": raw,
+                    "description": str(item.get("description") or ""),
+                    "importance": str(item.get("importance") or "normal"),
+                    "due_date": item.get("due_date") or None,
+                    "completed": bool(item.get("completed", False)),
+                    "duration_minutes": int(dur_raw) if dur_raw not in (None, "", 0) else None,
+                    "max_session_minutes": int(max_raw) if max_raw not in (None, "", 0) else None,
+                    "cognitive_load": str(item.get("cognitive_load") or "medium"),
+                    "avoid_after_courses": bool(item.get("avoid_after_courses", False)),
+                    "free_days_only": bool(item.get("free_days_only", False)),
+                    "buffer_before_next_event_min": max(0, int(buf_raw)) if buf_raw not in (None, "") else 0,
+                    "preferred_weekday": pref_wd,
+                }
+                if task_id:
+                    task_kwargs["id"] = task_id
+                task_obj = TaskItem(**task_kwargs)
             else:
                 raw = str(item).strip()
                 inbox_eid = ""
@@ -1892,3 +1990,237 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de confirm_and_book_appointment")
             return _err(f"Impossible de confirmer le rendez-vous : {exc}")
+
+    # ------------------------------------------------------------------
+    # V2 : Vue d'ensemble (À faire, Faire maintenant), RDV proactif, Panier Drive
+    # ------------------------------------------------------------------
+
+    def save_todo_tasks(self, tasks_list: list[Any]) -> dict[str, Any]:
+        """Persiste les tâches (avec description, importance, échéance) dans `config.json`."""
+        try:
+            if not isinstance(tasks_list, list):
+                return _err("Liste de tâches invalide.")
+            parsed_tasks, _ = self._parse_tasks_payload(tasks_list)
+            with self._lock:
+                updated_cfg = self._config.model_copy(update={"todo_tasks": parsed_tasks})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de save_todo_tasks")
+            return _err(f"Impossible d'enregistrer les tâches : {exc}")
+
+    def schedule_task_now(self, task_payload: dict[str, Any]) -> dict[str, Any]:
+        """Insère immédiatement une tâche sur le créneau libre en cours (« Faire maintenant »)
+        et met à jour l'EDT + Google Calendar (si connecté).
+        """
+        try:
+            if not isinstance(task_payload, dict):
+                return _err("Tâche invalide.")
+            parsed, _ = self._parse_tasks_payload([task_payload])
+            if not parsed:
+                return _err("Le titre de la tâche est vide.")
+            task = parsed[0]
+
+            with self._lock:
+                if not self._has_synced_once:
+                    self._sync_events_internal()
+
+                proposed, msg = schedule_task_immediately(
+                    task=task,
+                    events=self._events,
+                    config=self._config,
+                    transvilles_service=self._transvilles_service,
+                )
+                if proposed is None:
+                    return _err(msg)
+
+                pushed_to_google = False
+                if self._google_service.is_authenticated():
+                    self._google_service.create_event(
+                        proposed,
+                        calendar_id=self._config.google_target_calendar_id,
+                    )
+                    pushed_to_google = True
+                    self._sync_events_internal()
+                else:
+                    # Ajout immédiat sur la grille locale si Google Calendar n'est pas connecté
+                    local_ev = proposed.to_calendar_event()
+                    self._events.append(local_ev)
+
+                # Marquer la tâche comme terminée dans `todo_tasks` si elle y figure
+                updated_todos = [
+                    t.model_copy(update={"completed": True})
+                    if (t.id == task.id or t.raw_text.strip().lower() == task.raw_text.strip().lower())
+                    else t
+                    for t in self._config.todo_tasks
+                ]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"todo_tasks": updated_todos})
+                )
+                agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "scheduled_event": _serialize_proposal(proposed),
+                        "pushed_to_google": pushed_to_google,
+                        "message": msg,
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de schedule_task_now")
+            return _err(f"Impossible de planifier immédiatement : {exc}")
+
+    def assist_book_appointment(
+        self,
+        request_id: str,
+        slot_payload: dict[str, Any],
+        *,
+        headless: bool = False,
+    ) -> dict[str, Any]:
+        """Lance l'automatisation Playwright (`BookingAutomationService`) jusqu'à l'écran final
+        et ajoute simultanément le RDV dans Google Calendar.
+        """
+        try:
+            if not isinstance(slot_payload, dict):
+                return _err("Créneau de rendez-vous invalide.")
+
+            with self._lock:
+                req = next((r for r in self._config.appointment_requests if r.id == request_id), None)
+                if req is None:
+                    return _err("Demande de rendez-vous introuvable.")
+
+                tz = self._config.get_zoneinfo()
+                s_raw = str(slot_payload.get("start") or slot_payload.get("start_iso") or "").strip()
+                e_raw = str(slot_payload.get("end") or slot_payload.get("end_iso") or "").strip()
+                s_dt = datetime.fromisoformat(s_raw.replace("Z", "+00:00"))
+                e_dt = datetime.fromisoformat(e_raw.replace("Z", "+00:00"))
+                if s_dt.tzinfo is None:
+                    s_dt = s_dt.replace(tzinfo=tz)
+                if e_dt.tzinfo is None:
+                    e_dt = e_dt.replace(tzinfo=tz)
+
+                slot = ExternalAppointmentSlot(
+                    slot_id=str(slot_payload.get("slot_id") or "proactive"),
+                    start=s_dt.astimezone(tz),
+                    end=e_dt.astimezone(tz),
+                    provider_name=str(slot_payload.get("provider_name") or req.provider_name),
+                    booking_url=str(slot_payload.get("booking_url") or req.booking_url),
+                    raw_label=str(slot_payload.get("raw_label") or ""),
+                )
+
+                booking = self._booking_automation.assist_booking(
+                    req,
+                    slot,
+                    user_identity=self._config.user_identity,
+                    headless=headless,
+                )
+
+                calendar_event_id: str | None = None
+                if self._google_service.is_authenticated():
+                    cal_ev = ValidatedProposedEvent(
+                        title=req.title,
+                        description=f"Prestataire : {req.provider_name or 'Institut'}\n{req.booking_url}".strip(),
+                        start=slot.start,
+                        end=slot.end,
+                        slot_id=slot.slot_id,
+                        original_task=req.title,
+                        rationale=booking.message,
+                        category="perso",
+                        selected=True,
+                    )
+                    created = self._google_service.create_event(
+                        cal_ev,
+                        calendar_id=self._config.google_target_calendar_id,
+                    )
+                    calendar_event_id = str(created.get("id", "")) if isinstance(created, dict) else None
+                    booking = booking.model_copy(update={"calendar_event_id": calendar_event_id})
+
+                new_status = "booked" if booking.status == "booked" else "paused_verification"
+                updated_reqs = [
+                    r.model_copy(update={"status": new_status}) if r.id == req.id else r
+                    for r in self._config.appointment_requests
+                ]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"appointment_requests": updated_reqs})
+                )
+                agenda = self._sync_events_internal()
+
+                return _ok(
+                    {
+                        "booking": booking.model_dump(mode="json"),
+                        "calendar_event_id": calendar_event_id,
+                        "appointment_requests": [r.model_dump(mode="json") for r in self._config.appointment_requests],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de assist_book_appointment")
+            return _err(f"Impossible de lancer la réservation assistée : {exc}")
+
+    def save_recurring_groceries(
+        self,
+        items_list: list[Any],
+        reminder_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Enregistre la liste des articles récurrents (Picnic / E.Leclerc Drive)."""
+        try:
+            if not isinstance(items_list, list):
+                return _err("Liste d'articles récurrents invalide.")
+            validated = [RecurringGroceryItem.model_validate(item) for item in items_list]
+            with self._lock:
+                updates: dict[str, Any] = {"recurring_groceries": validated}
+                if reminder_enabled is not None:
+                    updates["recurring_grocery_reminder_enabled"] = bool(reminder_enabled)
+                self._config = self._config_manager.save(self._config.model_copy(update=updates))
+                reminder = prepare_recurring_cart_reminder(self._config)
+                return _ok(
+                    {
+                        "recurring_groceries": [r.model_dump(mode="json") for r in self._config.recurring_groceries],
+                        "drive_reminder": reminder,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de save_recurring_groceries")
+            return _err(f"Impossible d'enregistrer les courses récurrentes : {exc}")
+
+    def launch_drive_cart_automation(
+        self,
+        provider: str = "Picnic",
+        extra_items: list[Any] | None = None,
+        include_weekly_groceries: bool = True,
+        headless: bool = False,
+    ) -> dict[str, Any]:
+        """Prépare la liste finale (récurrents + menu/liste + ajouts de dernière minute)
+        et lance le remplissage automatique du panier Drive via Playwright.
+        """
+        try:
+            with self._lock:
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"last_drive_provider": provider})
+                )
+                items_to_fill = collect_drive_cart_items(
+                    self._config,
+                    provider=provider,
+                    include_weekly_groceries=include_weekly_groceries,
+                    extra_items=extra_items or (),
+                )
+                result = self._drive_automation.fill_drive_cart(
+                    provider=provider,
+                    items=items_to_fill,
+                    headless=headless,
+                )
+                return _ok(
+                    {
+                        "result": result.model_dump(mode="json"),
+                        "items_count": len(items_to_fill),
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de launch_drive_cart_automation")
+            return _err(f"Erreur lors du remplissage du panier Drive : {exc}")

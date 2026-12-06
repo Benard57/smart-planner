@@ -40,6 +40,14 @@
           <span>Tâches &amp; IA</span>
         </button>
 
+        <button class="nav-item" data-view="overview" id="nav-overview" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="8" height="16" rx="2"/>
+            <rect x="13" y="4" width="8" height="16" rx="2"/>
+          </svg>
+          <span>Vue d'ensemble</span>
+        </button>
+
         <button class="nav-item" data-view="planning" id="nav-planning" type="button">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="18" rx="3"/>
@@ -137,6 +145,27 @@
               autocomplete="off"
             />
             <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
+          </div>
+
+          <div class="composer-desc-row">
+            <input
+              type="text"
+              id="task-description-input"
+              class="input"
+              placeholder="Description / Contraintes de placement (optionnel : ex. Doit être fait 2-3 jours après rasage, peut se découper en 2 sessions)"
+              autocomplete="off"
+            />
+            <select id="task-importance-select" class="input input-compact" title="Importance">
+              <option value="high">Importance : Haute</option>
+              <option value="normal" selected>Importance : Normale</option>
+              <option value="low">Importance : Basse</option>
+            </select>
+            <input
+              type="date"
+              id="task-due-date-input"
+              class="input input-compact"
+              title="Échéance cible (optionnel)"
+            />
           </div>
 
           <div class="task-options-bar" id="task-options-bar">
@@ -385,6 +414,35 @@
         </div>
       </section>
 
+      <!-- ========== VIEW 1b : VUE D'ENSEMBLE (À FAIRE & AGENDA 14 JOURS) ========== -->
+      <section class="view" id="view-overview">
+        <header class="page-header">
+          <div>
+            <h1>Vue d'ensemble : À faire &amp; Agenda</h1>
+            <p class="page-subtitle">Gère tes priorités et échéances à gauche, ou clique sur « Faire maintenant » pour exploiter un créneau creux.</p>
+          </div>
+          <span class="pill pill-accent" id="overview-summary-badge">Synchronisé</span>
+        </header>
+
+        <div class="split-grid">
+          <div class="card split-panel">
+            <div class="panel-header">
+              <h2 id="overview-todos-title">Tâches encore à faire (0)</h2>
+              <button class="btn-link" id="btn-overview-add-redirect" type="button">+ Nouvelle tâche</button>
+            </div>
+            <div class="panel-scroll" id="overview-todos-list"></div>
+          </div>
+
+          <div class="card split-panel">
+            <div class="panel-header">
+              <h2>Événements à venir (14 jours)</h2>
+              <span class="pill pill-course" id="overview-upcoming-count">0 événement</span>
+            </div>
+            <div class="panel-scroll" id="overview-upcoming-list"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- ========== VIEW 2b : COURSES & TRAJET ========== -->
       <section class="view" id="view-groceries">
         <header class="page-header">
@@ -527,6 +585,59 @@
             <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
             <div class="panel-scroll" id="groceries-plan-container"></div>
           </div>
+        </div>
+
+        <!-- Panier récurrent & automatisation Drive (Picnic / E.Leclerc Drive) -->
+        <div class="card settings-card drive-recurring-card" id="card-recurring-drive">
+          <div class="card-head-row">
+            <div>
+              <h2>Panier récurrent &amp; Drive (Picnic / E.Leclerc Drive)</h2>
+              <p class="card-desc">Gère tes articles habituels et lance le remplissage automatique du panier dans un navigateur persistant (tu gardes la main sur le créneau et le paiement).</p>
+            </div>
+            <div class="btn-group">
+              <select id="sel-drive-provider" class="input input-compact">
+                <option value="Picnic">Picnic</option>
+                <option value="E.Leclerc Drive">E.Leclerc Drive</option>
+              </select>
+              <button class="btn btn-primary btn-sm" id="btn-launch-drive-cart" type="button">
+                <span class="btn-spinner hidden" id="drive-cart-spinner"></span>
+                <span id="drive-cart-btn-label">Lancer le remplissage automatique du panier</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="drive-reminder-banner hidden" id="drive-reminder-banner">
+            <div class="drive-reminder-text" id="drive-reminder-text"></div>
+            <div class="drive-last-minute-row">
+              <input type="text" id="drive-last-minute-input" class="input input-compact" placeholder="Ajout de dernière minute (ex: Yaourts vanille)..." autocomplete="off" />
+              <button class="btn btn-secondary btn-sm" id="btn-drive-add-last-minute" type="button">+ Ajouter</button>
+            </div>
+          </div>
+
+          <div class="drive-add-row">
+            <input type="text" id="rec-grocery-name" class="input" placeholder="Article récurrent (ex : Lait demi-écrémé, Pain de mie, Œufs)" autocomplete="off" />
+            <input type="text" id="rec-grocery-qty" class="input" placeholder="Qté (ex: 6, 500 g)" autocomplete="off" />
+            <select id="rec-grocery-store" class="input">
+              <option value="Picnic">Picnic</option>
+              <option value="E.Leclerc Drive">E.Leclerc Drive</option>
+            </select>
+            <select id="rec-grocery-freq" class="input">
+              <option value="weekly">Hebdomadaire</option>
+              <option value="biweekly">Toutes les 2 sem.</option>
+              <option value="monthly">Mensuel</option>
+            </select>
+            <button class="btn btn-secondary" id="btn-add-rec-grocery" type="button">+ Récurrent</button>
+          </div>
+
+          <div class="drive-options-row">
+            <label class="task-check-opt">
+              <input type="checkbox" id="chk-drive-include-weekly" checked />
+              <span>Inclure aussi les ingrédients/articles de la semaine</span>
+            </label>
+          </div>
+
+          <div class="rec-groceries-list" id="rec-groceries-list"></div>
+          <div class="hint-text hidden" id="drive-cart-result-box"></div>
         </div>
       </section>
 
@@ -856,7 +967,10 @@
                   <button class="weekday-chip" type="button" data-day="5">Sam</button>
                   <button class="weekday-chip" type="button" data-day="6">Dim</button>
                 </div>
-                <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
+                <div class="btn-group">
+                  <button class="btn btn-dynamic-soft btn-sm" id="btn-preset-louanne" type="button">+ Cours avec Louanne (Lun +30m)</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
+                </div>
               </div>
             </div>
 
@@ -922,7 +1036,17 @@
             <h1>Rendez-vous externes intelligents</h1>
             <p class="page-subtitle">Croise les créneaux disponibles (Planity, Treatwell ou créneaux collés) avec tes cours, trajets Transvilles et marges de confort.</p>
           </div>
+          <button class="btn btn-secondary btn-sm" id="btn-preset-estheticienne" type="button">+ Modèle RDV Esthéticienne</button>
         </header>
+
+        <!-- Propositions proactives automatiques -->
+        <div class="card proactive-appts-card" id="card-proactive-appointments">
+          <div class="panel-header">
+            <h2>Propositions proactives (journées libres &amp; institut)</h2>
+            <span class="pill pill-ai" id="proactive-appts-badge">Analyse auto</span>
+          </div>
+          <div id="proactive-appointments-list"></div>
+        </div>
 
         <div class="card composer-card" id="card-appointment-builder">
           <div class="form-grid-4">

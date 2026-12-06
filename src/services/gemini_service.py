@@ -606,6 +606,13 @@ class GeminiSchedulerService:
                     meta_parts.append(
                         f"JOUR SOUHAITÉ IMPÉRATIF : {day_name} (priorité absolue sur ce jour, même s'il faut décaler une tâche Auto)"
                     )
+                if item.description:
+                    meta_parts.append(f"description / contraintes : {item.description}")
+                if item.importance != "normal":
+                    imp_label = "haute (prioritaire)" if item.importance == "high" else "basse"
+                    meta_parts.append(f"importance : {imp_label}")
+                if item.due_date:
+                    meta_parts.append(f"échéance au plus tard le {item.due_date}")
                 if _is_coursework_priority(raw):
                     meta_parts.append("priorité scolaire haute — échéance implicite avant le prochain lundi 08:00")
                 suffix = f" [{' | '.join(meta_parts)}]" if meta_parts else ""

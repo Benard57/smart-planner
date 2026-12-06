@@ -2608,3 +2608,145 @@ select.input {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* ==================== V2 : COMPOSER DESCRIPTION, OVERVIEW, PROACTIVE APPT, DRIVE ==================== */
+
+.composer-desc-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.task-desc-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.overview-todo-item {
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.overview-todo-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.overview-todo-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.overview-todo-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overview-event-row {
+  padding: 9px 11px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 7px;
+}
+
+.overview-event-row.cat-course { border-left-color: var(--course); }
+.overview-event-row.cat-commute { border-left-color: var(--commute); }
+.overview-event-row.cat-dynamic { border-left-color: var(--dynamic); }
+.overview-event-row.cat-personal { border-left-color: var(--personal); }
+.overview-event-row.cat-courses { border-left-color: var(--courses); }
+.overview-event-row.cat-ai { border-left-color: var(--ai); }
+
+.overview-event-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.proactive-appts-card {
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.proactive-appt-row {
+  padding: 10px 12px;
+  background: var(--ai-bg);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--radius-control);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.drive-recurring-card {
+  margin-top: 14px;
+  flex-shrink: 0;
+}
+
+.drive-reminder-banner {
+  padding: 11px 14px;
+  background: var(--courses-bg);
+  border: 1px solid var(--courses-border);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drive-reminder-text {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--courses-text);
+}
+
+.drive-last-minute-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.drive-add-row {
+  display: grid;
+  grid-template-columns: 2fr 0.9fr 1.1fr 1.1fr auto;
+  gap: 8px;
+}
+
+.rec-groceries-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rec-grocery-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

@@ -63,6 +63,12 @@
     isOptimizingGroceries: false,
     isCreatingVoiceInbox: false,
     isUpdatingTransvilles: false,
+    upcoming14dEvents: [],
+    proactiveAppointments: [],
+    recurringGroceries: [],
+    driveReminder: null,
+    isLaunchingDrive: false,
+    editingDynamicRuleId: null,
   };
 
   let _taskSeq = 1;
@@ -215,9 +221,25 @@
     if (Array.isArray(agenda.calendars)) {
       state.calendars = agenda.calendars;
     }
+    state.upcoming14dEvents = Array.isArray(agenda.upcoming_14d_events)
+      ? agenda.upcoming_14d_events
+      : [];
+    state.proactiveAppointments = Array.isArray(agenda.proactive_appointment_proposals)
+      ? agenda.proactive_appointment_proposals
+      : [];
+    if (agenda.drive_reminder) {
+      state.driveReminder = agenda.drive_reminder;
+    }
+    if (Array.isArray(agenda.todo_tasks) && agenda.todo_tasks.length > 0 && state.tasks.length === 0) {
+      state.tasks = agenda.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      renderTasksList();
+    }
     syncVoiceInboxIntoTasks();
     renderSidebarStatus();
     renderWeekGrid();
+    renderOverviewPanel();
+    renderProactiveAppointments();
+    renderDriveReminder();
     renderRoutinesPanel();
     renderSettingsGoogleStatus();
     renderSettingsVoiceInbox();
@@ -244,7 +266,13 @@
     const activeWdPill = document.querySelector("#task-weekday-pills .dur-pill.active");
     const rawWd = activeWdPill ? activeWdPill.dataset.wd : "";
     const parsedWd = rawWd !== "" && rawWd !== undefined ? parseInt(rawWd, 10) : NaN;
+    const descVal = $("task-description-input") ? $("task-description-input").value.trim() : "";
+    const impVal = $("task-importance-select") ? $("task-importance-select").value : "normal";
+    const dueVal = $("task-due-date-input") ? $("task-due-date-input").value.trim() : "";
     return {
+      description: descVal,
+      importance: impVal || "normal",
+      due_date: dueVal || null,
       duration_minutes: Number.isFinite(durVal) && durVal >= 5 ? durVal : null,
       max_session_minutes: Number.isFinite(maxVal) && maxVal >= 15 ? maxVal : null,
       cognitive_load: loadVal || "medium",
@@ -255,6 +283,14 @@
     };
   }
 
+  async function persistTodoTasks() {
+    try {
+      await callApi("save_todo_tasks", state.tasks);
+    } catch (_err) {
+      // Sauvegarde silencieuse non bloquante
+    }
+  }
+
   function addTask(rawText, explicitOptions = null) {
     const cleaned = String(rawText || "").trim();
     if (!cleaned) return;
@@ -262,6 +298,10 @@
     state.tasks.push({
       id: `t-${_taskSeq++}`,
       raw_text: cleaned,
+      description: opts.description || "",
+      importance: opts.importance || "normal",
+      due_date: opts.due_date || null,
+      completed: false,
       duration_minutes: opts.duration_minutes ?? null,
       max_session_minutes: opts.max_session_minutes ?? null,
       cognitive_load: opts.cognitive_load || "medium",
@@ -270,7 +310,13 @@
       buffer_before_next_event_min: opts.buffer_before_next_event_min || 0,
       preferred_weekday: opts.preferred_weekday ?? null,
     });
+    if (!explicitOptions) {
+      if ($("task-description-input")) $("task-description-input").value = "";
+      if ($("task-due-date-input")) $("task-due-date-input").value = "";
+    }
     renderTasksList();
+    renderOverviewPanel();
+    persistTodoTasks();
   }
 
   function removeTask(taskId) {
@@ -281,6 +327,8 @@
     state.tasks = state.tasks.filter((t) => t.id !== taskId);
     if (state.editingTaskId === taskId) state.editingTaskId = null;
     renderTasksList();
+    renderOverviewPanel();
+    persistTodoTasks();
   }
 
   function startEditTask(taskId) {
@@ -293,15 +341,23 @@
     }
   }
 
-  function commitEditTask(taskId, newText) {
+  function commitEditTask(taskId, newText, newDesc = null) {
     const cleaned = String(newText || "").trim();
     if (cleaned) {
       state.tasks = state.tasks.map((t) =>
-        t.id === taskId ? { ...t, raw_text: cleaned } : t
+        t.id === taskId
+          ? {
+              ...t,
+              raw_text: cleaned,
+              description: newDesc !== null ? String(newDesc).trim() : (t.description || ""),
+            }
+          : t
       );
     }
     state.editingTaskId = null;
     renderTasksList();
+    renderOverviewPanel();
+    persistTodoTasks();
   }
 
   function renderTasksList() {
@@ -322,7 +378,10 @@
           parts.push(`
             <div class="task-item">
               <span class="task-index">${idx + 1}</span>
-              <input class="task-edit-input" data-id="${escapeHtml(task.id)}" value="${escapeHtml(task.raw_text)}" />
+              <div style="flex:1; display:flex; flex-direction:column; gap:5px;">
+                <input class="task-edit-input" data-id="${escapeHtml(task.id)}" value="${escapeHtml(task.raw_text)}" />
+                <input class="input input-compact task-edit-desc-input" data-id="${escapeHtml(task.id)}" placeholder="Description / contraintes de placement..." value="${escapeHtml(task.description || "")}" />
+              </div>
               <div class="task-actions">
                 <button class="btn btn-primary btn-sm" data-action="save-edit" data-id="${escapeHtml(task.id)}" type="button">OK</button>
               </div>
@@ -333,6 +392,14 @@
             ? `<span class="task-voice-badge">Vocal Android</span>`
             : "";
           const metaBadges = [];
+          if (task.importance === "high") {
+            metaBadges.push(`<span class="task-meta-badge heavy">Haute</span>`);
+          } else if (task.importance === "low") {
+            metaBadges.push(`<span class="task-meta-badge light">Basse</span>`);
+          }
+          if (task.due_date) {
+            metaBadges.push(`<span class="task-meta-badge">Échéance ${escapeHtml(task.due_date)}</span>`);
+          }
           if (task.preferred_weekday !== null && task.preferred_weekday !== undefined && FULL_WEEKDAY_NAMES[task.preferred_weekday]) {
             metaBadges.push(`<span class="task-meta-badge weekday">${FULL_WEEKDAY_NAMES[task.preferred_weekday]}</span>`);
           }
@@ -359,6 +426,9 @@
           if (task.buffer_before_next_event_min > 0) {
             metaBadges.push(`<span class="task-meta-badge">Marge ${task.buffer_before_next_event_min}m</span>`);
           }
+          const descHtml = task.description
+            ? `<div class="task-desc-sub">${escapeHtml(task.description)}</div>`
+            : "";
           const badgesHtml = metaBadges.length
             ? `<div class="task-meta-badges">${metaBadges.join("")}</div>`
             : "";
@@ -367,6 +437,7 @@
               <span class="task-index">${idx + 1}</span>
               <div class="task-text selectable">
                 <div>${escapeHtml(task.raw_text)}${voiceTag}</div>
+                ${descHtml}
                 ${badgesHtml}
               </div>
               <div class="task-actions">
@@ -1137,6 +1208,7 @@
                 <input type="checkbox" class="dyn-rule-toggle" data-rule-id="${escapeHtml(rule.id)}" ${checkedAttr} />
                 <span class="toggle-track"><span class="toggle-thumb"></span></span>
               </label>
+              <button class="icon-btn dyn-rule-edit" data-rule-id="${escapeHtml(rule.id)}" type="button" title="Modifier">Modifier</button>
               <button class="icon-btn danger dyn-rule-delete" data-rule-id="${escapeHtml(rule.id)}" type="button" title="Supprimer">✕</button>
             </div>
           </div>
@@ -1199,9 +1271,29 @@
     $("toggle-tram-enabled").checked = t.enabled !== false;
     renderTransvillesStatus();
 
-    state.dynamicRules = Array.isArray(cfg.dynamic_rules) ? cfg.dynamic_rules.map((r) => ({ ...r })) : [];
+    const dynRulesA = Array.isArray(cfg.dynamic_rules) ? cfg.dynamic_rules : [];
+    const dynRulesB = Array.isArray(cfg.recurring_dynamic_events) ? cfg.recurring_dynamic_events : [];
+    const seenDyn = new Set();
+    state.dynamicRules = [...dynRulesA, ...dynRulesB]
+      .filter((r) => {
+        if (!r || seenDyn.has(r.id)) return false;
+        seenDyn.add(r.id);
+        return true;
+      })
+      .map((r) => ({ ...r }));
     renderDynamicRulesList();
     renderDynamicOccurrencesSummary();
+
+    state.recurringGroceries = Array.isArray(cfg.recurring_groceries)
+      ? cfg.recurring_groceries.map((g) => ({ ...g }))
+      : [];
+    if ($("sel-drive-provider") && cfg.last_drive_provider) {
+      $("sel-drive-provider").value = cfg.last_drive_provider;
+    }
+    if (Array.isArray(cfg.todo_tasks) && cfg.todo_tasks.length > 0 && state.tasks.length === 0) {
+      state.tasks = cfg.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      renderTasksList();
+    }
 
     $("input-gemini-key").value = cfg.gemini_api_key || "";
     $("settings-model-badge").textContent = cfg.gemini_model || "gemini-3.5-flash-lite";
@@ -1229,6 +1321,10 @@
     renderMealsList();
     renderMealIngredientsPreview();
     renderGroceryList();
+    renderRecurringGroceriesList();
+    renderDriveReminder();
+    renderOverviewPanel();
+    renderProactiveAppointments();
     renderAppointmentRequests();
     renderAppointmentMatches();
     renderAppointmentBanner();
@@ -2082,8 +2178,9 @@
       return;
     }
 
+    const existingIdx = state.dynamicRules.findIndex((r) => r.id === state.editingDynamicRuleId);
     const newRule = {
-      id: `dyn-${Date.now().toString(36)}`,
+      id: existingIdx >= 0 ? state.editingDynamicRuleId : `dyn-${Date.now().toString(36)}`,
       title,
       enabled: true,
       days_of_week: days,
@@ -2095,11 +2192,54 @@
       description: "",
     };
 
-    state.dynamicRules.push(newRule);
+    if (existingIdx >= 0) {
+      state.dynamicRules[existingIdx] = newRule;
+      state.editingDynamicRuleId = null;
+      if ($("btn-add-dynamic-rule")) $("btn-add-dynamic-rule").textContent = "+ Ajouter la règle";
+    } else {
+      state.dynamicRules.push(newRule);
+    }
     $("input-dyn-title").value = "";
     renderDynamicRulesList();
     await persistDynamicRules();
-    showToast(`Règle dynamique « ${title} » ajoutée au planning !`, "success");
+    showToast(`Règle dynamique « ${title} » enregistrée dans le planning !`, "success");
+  }
+
+  function startEditDynamicRule(ruleId) {
+    const rule = (state.dynamicRules || []).find((r) => r.id === ruleId);
+    if (!rule) return;
+    state.editingDynamicRuleId = ruleId;
+    if ($("input-dyn-title")) $("input-dyn-title").value = rule.title || "";
+    if ($("input-dyn-duration")) $("input-dyn-duration").value = rule.duration_minutes ?? 60;
+    if ($("sel-dyn-anchor")) $("sel-dyn-anchor").value = rule.anchor_mode || "after_last_course";
+    if ($("input-dyn-offset")) $("input-dyn-offset").value = rule.offset_minutes ?? 30;
+    if ($("input-dyn-fallback")) $("input-dyn-fallback").value = rule.fallback_start_time || "17:30";
+    if ($("input-dyn-location")) $("input-dyn-location").value = rule.location || "";
+    const activeDays = new Set(rule.days_of_week || []);
+    document.querySelectorAll("#dyn-weekdays-picker .weekday-chip").forEach((chip) => {
+      chip.classList.toggle("active", activeDays.has(parseInt(chip.dataset.day, 10)));
+    });
+    if ($("btn-add-dynamic-rule")) $("btn-add-dynamic-rule").textContent = "Enregistrer la modification";
+    if ($("input-dyn-title")) $("input-dyn-title").focus();
+  }
+
+  async function handleAddPresetLouanne() {
+    const rule = {
+      id: `louanne-${Date.now().toString(36)}`,
+      title: "Cours particulier avec Louanne",
+      enabled: true,
+      days_of_week: [0],
+      duration_minutes: 60,
+      anchor_mode: "after_last_course",
+      offset_minutes: 30,
+      fallback_start_time: "17:30",
+      location: "",
+      description: "Chaque lundi après le dernier cours ENT (+30 min de trajet)",
+    };
+    state.dynamicRules.push(rule);
+    renderDynamicRulesList();
+    await persistDynamicRules();
+    showToast("Cours particulier avec Louanne (lundi après le dernier cours) ajouté !", "success");
   }
 
   async function handleSyncDynamicRules() {
@@ -2124,6 +2264,320 @@
     } finally {
       state.isSyncingDynamic = false;
       renderDynamicOccurrencesSummary();
+    }
+  }
+
+  // =========================================================================
+  // Vue d'ensemble : À faire & Agenda 14 jours
+  // =========================================================================
+
+  function renderOverviewPanel() {
+    const todosContainer = $("overview-todos-list");
+    const todosTitle = $("overview-todos-title");
+    const upcomingContainer = $("overview-upcoming-list");
+    const upcomingBadge = $("overview-upcoming-count");
+    if (!todosContainer || !upcomingContainer) return;
+
+    const impOrder = { high: 0, normal: 1, low: 2 };
+    const pending = (state.tasks || [])
+      .filter((t) => !t.completed)
+      .slice()
+      .sort((a, b) => {
+        const ia = impOrder[a.importance || "normal"] ?? 1;
+        const ib = impOrder[b.importance || "normal"] ?? 1;
+        if (ia !== ib) return ia - ib;
+        if (a.due_date && b.due_date) return a.due_date.localeCompare(b.due_date);
+        if (a.due_date) return -1;
+        if (b.due_date) return 1;
+        return 0;
+      });
+
+    if (todosTitle) todosTitle.textContent = `Tâches encore à faire (${pending.length})`;
+    if (pending.length === 0) {
+      todosContainer.innerHTML = `<div class="empty-state">Aucune tâche en attente.<br/>Ajoute tes objectifs dans « Tâches & IA ».</div>`;
+    } else {
+      todosContainer.innerHTML = pending
+        .map((task) => {
+          const durLbl = task.duration_minutes ? `${task.duration_minutes} min` : "Durée Auto";
+          const descHtml = task.description
+            ? `<div class="task-desc-sub">${escapeHtml(task.description)}</div>`
+            : "";
+          return `
+            <div class="overview-todo-item" data-todo-id="${escapeHtml(task.id)}">
+              <div class="overview-todo-top">
+                <div>
+                  <div class="overview-todo-title">${escapeHtml(task.raw_text)}</div>
+                  ${descHtml}
+                </div>
+                <span class="pill pill-accent">${escapeHtml(durLbl)}</span>
+              </div>
+              <div class="overview-todo-controls">
+                <select class="input input-compact overview-imp-select" data-todo-id="${escapeHtml(task.id)}" title="Importance">
+                  <option value="high" ${task.importance === "high" ? "selected" : ""}>Haute</option>
+                  <option value="normal" ${(task.importance || "normal") === "normal" ? "selected" : ""}>Normale</option>
+                  <option value="low" ${task.importance === "low" ? "selected" : ""}>Basse</option>
+                </select>
+                <input type="date" class="input input-compact overview-due-input" data-todo-id="${escapeHtml(task.id)}" value="${escapeHtml(task.due_date || "")}" title="Échéance" />
+                <button class="btn btn-primary btn-sm" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">
+                  Faire maintenant (créneau creux)
+                </button>
+                <button class="btn btn-secondary btn-sm" type="button" data-overview-action="complete" data-todo-id="${escapeHtml(task.id)}" title="Marquer terminée">
+                  ✓
+                </button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    const upcoming = state.upcoming14dEvents || [];
+    if (upcomingBadge) {
+      upcomingBadge.textContent = `${upcoming.length} événement${upcoming.length > 1 ? "s" : ""}`;
+    }
+    if (upcoming.length === 0) {
+      upcomingContainer.innerHTML = `<div class="empty-state">Aucun événement planifié sur les 14 prochains jours.</div>`;
+    } else {
+      upcomingContainer.innerHTML = upcoming
+        .map(
+          (ev) => `
+            <div class="overview-event-row cat-${escapeHtml(ev.category || "accent")}">
+              <div class="overview-event-meta">
+                <strong>${escapeHtml(ev.day_label)} · ${escapeHtml(ev.time_label)}</strong>
+                ${ev.badge ? `<span class="pill pill-accent">${escapeHtml(ev.badge)}</span>` : ""}
+              </div>
+              <div class="event-title">${escapeHtml(ev.display_title || ev.title)}</div>
+              ${ev.subtitle ? `<div class="event-sub">${escapeHtml(ev.subtitle)}</div>` : ""}
+            </div>
+          `
+        )
+        .join("");
+    }
+  }
+
+  async function handleScheduleTaskNow(taskId) {
+    const target = state.tasks.find((t) => t.id === taskId);
+    if (!target) return;
+    try {
+      const data = await callApi("schedule_task_now", target);
+      state.tasks = state.tasks.filter((t) => t.id !== taskId);
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTasksList();
+      renderOverviewPanel();
+      const extra = data.pushed_to_google ? " (ajouté sur Google Agenda)" : " (ajouté sur ton planning local)";
+      showToast(`${data.message || "Tâche placée !"}${extra}`, "success", 4800);
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    }
+  }
+
+  // =========================================================================
+  // Propositions proactives de RDV & réservation assistée
+  // =========================================================================
+
+  function renderProactiveAppointments() {
+    const container = $("proactive-appointments-list");
+    const badge = $("proactive-appts-badge");
+    if (!container) return;
+    const items = state.proactiveAppointments || [];
+    if (badge) {
+      badge.textContent = items.length > 0 ? `${items.length} proposition(s)` : "Aucune alerte";
+    }
+    if (items.length === 0) {
+      container.innerHTML = `<div class="hint-text">Enregistre une demande (ex : « + Modèle RDV Esthéticienne ») pour détecter automatiquement le meilleur créneau sans cours.</div>`;
+      return;
+    }
+    container.innerHTML = items
+      .map(
+        (prop, idx) => `
+          <div class="proactive-appt-row">
+            <div>
+              <div class="proposal-title">${escapeHtml(prop.headline)}</div>
+              <div class="hint-text">${escapeHtml(prop.request_title)}${prop.provider_name ? ` · ${escapeHtml(prop.provider_name)}` : ""} — ${escapeHtml(prop.rationale || "")}</div>
+            </div>
+            <button class="btn btn-primary btn-sm" type="button" data-proactive-book-idx="${idx}">
+              Valider et réserver
+            </button>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  async function handleAssistBookAppointment(idx) {
+    const prop = (state.proactiveAppointments || [])[idx];
+    if (!prop || state.isBookingAppointment) return;
+    state.isBookingAppointment = true;
+    try {
+      const data = await callApi("assist_book_appointment", prop.request_id, prop.slot);
+      if (data.appointment_requests) state.appointmentRequests = data.appointment_requests;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderAppointmentRequests();
+      renderProactiveAppointments();
+      const booking = data.booking || {};
+      showToast(booking.message || "Réservation assistée lancée & ajoutée à Google Calendar !", "success", 6500);
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isBookingAppointment = false;
+    }
+  }
+
+  async function handleAddPresetEstheticienne() {
+    const req = {
+      title: "RDV Esthéticienne",
+      provider_name: "Institut Valenciennes",
+      service_label: "Épilation",
+      booking_url: "https://www.planity.com/",
+      duration_minutes: 45,
+      target_window_days: 14,
+      min_gap_before_next_event_minutes: 60,
+      preferred_time_range: ["09:30", "18:30"],
+      no_courses_same_day: true,
+      is_recurring: true,
+      recurrence_weeks: 4,
+    };
+    try {
+      const data = await callApi("save_appointment_requests", [...(state.appointmentRequests || []), req]);
+      state.appointmentRequests = data.appointment_requests || [];
+      await refreshAgenda(true);
+      renderAppointmentRequests();
+      renderProactiveAppointments();
+      showToast("Modèle « RDV Esthéticienne » ajouté — proposition proactive calculée !", "success");
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  // =========================================================================
+  // Courses récurrentes & automatisation panier Drive (Picnic / Leclerc Drive)
+  // =========================================================================
+
+  function renderDriveReminder() {
+    const banner = $("drive-reminder-banner");
+    const textEl = $("drive-reminder-text");
+    if (!banner || !textEl) return;
+
+    const enabledCount = (state.recurringGroceries || []).filter((g) => g.enabled !== false).length;
+    const reminder = state.driveReminder;
+    if (reminder && reminder.ready) {
+      banner.classList.remove("hidden");
+      textEl.textContent = reminder.message;
+    } else if (enabledCount > 0) {
+      const provider = ($("sel-drive-provider") && $("sel-drive-provider").value) || "Picnic";
+      banner.classList.remove("hidden");
+      textEl.textContent = `Ta commande récurrente ${provider} est prête (${enabledCount} article(s)) — veux-tu ajouter quelque chose avant que je remplisse le panier ?`;
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  function renderRecurringGroceriesList() {
+    const container = $("rec-groceries-list");
+    if (!container) return;
+    const list = state.recurringGroceries || [];
+    if (list.length === 0) {
+      container.innerHTML = `<span class="hint-text">Aucun article récurrent configuré (ex : Lait demi-écrémé hebdomadaire chez Picnic ou E.Leclerc Drive).</span>`;
+      renderDriveReminder();
+      return;
+    }
+    const freqLabels = { weekly: "Hebdo", biweekly: "2 sem.", monthly: "Mensuel" };
+    container.innerHTML = list
+      .map((item) => {
+        const freqLbl = freqLabels[item.frequency] || item.frequency;
+        const checkedAttr = item.enabled !== false ? "checked" : "";
+        return `
+          <div class="rec-grocery-row">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <input type="checkbox" class="rec-grocery-toggle" data-rec-id="${escapeHtml(item.id)}" ${checkedAttr} />
+              <strong>${escapeHtml(item.name)}</strong>
+              ${item.quantity ? `<span class="hint-text">(${escapeHtml(item.quantity)})</span>` : ""}
+              <span class="pill pill-courses">${escapeHtml(item.store)}</span>
+              <span class="task-meta-badge">${escapeHtml(freqLbl)}</span>
+            </div>
+            <button class="icon-btn danger" type="button" data-rec-del="${escapeHtml(item.id)}" title="Supprimer">✕</button>
+          </div>
+        `;
+      })
+      .join("");
+    renderDriveReminder();
+  }
+
+  async function persistRecurringGroceries() {
+    try {
+      const data = await callApi("save_recurring_groceries", state.recurringGroceries);
+      if (data.recurring_groceries) state.recurringGroceries = data.recurring_groceries;
+      if (data.drive_reminder) state.driveReminder = data.drive_reminder;
+      renderRecurringGroceriesList();
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleAddRecurringGrocery() {
+    const name = ($("rec-grocery-name") ? $("rec-grocery-name").value : "").trim();
+    if (!name) {
+      showToast("Indique un article récurrent à ajouter.", "warn");
+      return;
+    }
+    const item = {
+      id: `rec-${Date.now().toString(36)}`,
+      name,
+      quantity: ($("rec-grocery-qty") ? $("rec-grocery-qty").value : "").trim() || "1",
+      store: ($("rec-grocery-store") ? $("rec-grocery-store").value : "Picnic") || "Picnic",
+      frequency: ($("rec-grocery-freq") ? $("rec-grocery-freq").value : "weekly") || "weekly",
+      enabled: true,
+    };
+    state.recurringGroceries.push(item);
+    if ($("rec-grocery-name")) $("rec-grocery-name").value = "";
+    if ($("rec-grocery-qty")) $("rec-grocery-qty").value = "";
+    renderRecurringGroceriesList();
+    await persistRecurringGroceries();
+    showToast(`Article récurrent « ${name} » ajouté !`, "success");
+  }
+
+  function handleDriveAddLastMinute() {
+    const inp = $("drive-last-minute-input");
+    if (!inp) return;
+    const raw = inp.value.trim();
+    if (!raw) return;
+    const provider = ($("sel-drive-provider") && $("sel-drive-provider").value) || "Picnic";
+    addGroceryItem(raw, provider, "1");
+    inp.value = "";
+    showToast(`« ${raw} » ajouté pour le remplissage ${provider} !`, "success", 2500);
+  }
+
+  async function handleLaunchDriveCart() {
+    if (state.isLaunchingDrive) return;
+    state.isLaunchingDrive = true;
+    const btn = $("btn-launch-drive-cart");
+    const spinner = $("drive-cart-spinner");
+    const label = $("drive-cart-btn-label");
+    const resultBox = $("drive-cart-result-box");
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+    if (label) label.textContent = "Remplissage du panier…";
+
+    try {
+      const provider = ($("sel-drive-provider") && $("sel-drive-provider").value) || "Picnic";
+      const includeWeekly = $("chk-drive-include-weekly") ? $("chk-drive-include-weekly").checked : true;
+      const lastMinute = ($("drive-last-minute-input") && $("drive-last-minute-input").value.trim()) || "";
+      const extra = lastMinute ? [lastMinute] : [];
+      const data = await callApi("launch_drive_cart_automation", provider, extra, includeWeekly, false);
+      const res = data.result || {};
+      if (resultBox) {
+        resultBox.classList.remove("hidden");
+        resultBox.textContent = res.message || "Panier préparé.";
+      }
+      const kind = res.status === "ready_for_checkout" ? "success" : "warn";
+      showToast(res.message || "Remplissage terminé.", kind, 7000);
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isLaunchingDrive = false;
+      if (btn) btn.disabled = false;
+      if (spinner) spinner.classList.add("hidden");
+      if (label) label.textContent = "Lancer le remplissage automatique du panier";
     }
   }
 
@@ -2292,13 +2746,17 @@
       if (action === "edit") startEditTask(id);
       if (action === "save-edit") {
         const inp = document.querySelector(`.task-edit-input[data-id="${id}"]`);
-        commitEditTask(id, inp ? inp.value : "");
+        const descInp = document.querySelector(`.task-edit-desc-input[data-id="${id}"]`);
+        commitEditTask(id, inp ? inp.value : "", descInp ? descInp.value : null);
       }
     });
     $("tasks-list-container").addEventListener("keydown", (ev) => {
-      if (ev.target.classList.contains("task-edit-input")) {
+      if (ev.target.classList.contains("task-edit-input") || ev.target.classList.contains("task-edit-desc-input")) {
+        const tid = ev.target.dataset.id;
         if (ev.key === "Enter") {
-          commitEditTask(ev.target.dataset.id, ev.target.value);
+          const inp = document.querySelector(`.task-edit-input[data-id="${tid}"]`);
+          const descInp = document.querySelector(`.task-edit-desc-input[data-id="${tid}"]`);
+          commitEditTask(tid, inp ? inp.value : "", descInp ? descInp.value : null);
         } else if (ev.key === "Escape") {
           state.editingTaskId = null;
           renderTasksList();
@@ -2441,6 +2899,9 @@
       if (chip) chip.classList.toggle("active");
     });
     $("btn-add-dynamic-rule").addEventListener("click", handleAddDynamicRule);
+    if ($("btn-preset-louanne")) {
+      $("btn-preset-louanne").addEventListener("click", handleAddPresetLouanne);
+    }
     $("btn-sync-dynamic-rules").addEventListener("click", handleSyncDynamicRules);
     $("dynamic-rules-list").addEventListener("change", async (ev) => {
       const toggle = ev.target.closest(".dyn-rule-toggle");
@@ -2453,6 +2914,11 @@
       await persistDynamicRules();
     });
     $("dynamic-rules-list").addEventListener("click", async (ev) => {
+      const editBtn = ev.target.closest(".dyn-rule-edit");
+      if (editBtn) {
+        startEditDynamicRule(editBtn.dataset.ruleId);
+        return;
+      }
       const delBtn = ev.target.closest(".dyn-rule-delete");
       if (!delBtn) return;
       const rid = delBtn.dataset.ruleId;
@@ -2551,8 +3017,92 @@
       if (btn) handleConfirmGrocerySlot(parseInt(btn.dataset.slotIdx, 10));
     });
 
-    // Vue Rendez-vous externes & bannière prioritaire
+    // Vue Rendez-vous externes, propositions proactives & bannière prioritaire
+    if ($("btn-preset-estheticienne")) {
+      $("btn-preset-estheticienne").addEventListener("click", handleAddPresetEstheticienne);
+    }
+    if ($("proactive-appointments-list")) {
+      $("proactive-appointments-list").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-proactive-book-idx]");
+        if (btn) handleAssistBookAppointment(parseInt(btn.dataset.proactiveBookIdx, 10));
+      });
+    }
     $("btn-add-appointment-req").addEventListener("click", handleAddAppointmentRequest);
+
+    // Vue d'ensemble : À faire & Agenda 14 jours
+    if ($("btn-overview-add-redirect")) {
+      $("btn-overview-add-redirect").addEventListener("click", () => {
+        navigate("tasks");
+        if ($("task-input")) $("task-input").focus();
+      });
+    }
+    if ($("overview-todos-list")) {
+      $("overview-todos-list").addEventListener("change", (ev) => {
+        const impSel = ev.target.closest(".overview-imp-select");
+        if (impSel) {
+          const tid = impSel.dataset.todoId;
+          state.tasks = state.tasks.map((t) => (t.id === tid ? { ...t, importance: impSel.value } : t));
+          renderTasksList();
+          renderOverviewPanel();
+          persistTodoTasks();
+          return;
+        }
+        const dueInp = ev.target.closest(".overview-due-input");
+        if (dueInp) {
+          const tid = dueInp.dataset.todoId;
+          state.tasks = state.tasks.map((t) => (t.id === tid ? { ...t, due_date: dueInp.value || null } : t));
+          renderTasksList();
+          renderOverviewPanel();
+          persistTodoTasks();
+        }
+      });
+      $("overview-todos-list").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-overview-action]");
+        if (!btn) return;
+        const action = btn.dataset.overviewAction;
+        const tid = btn.dataset.todoId;
+        if (action === "do-now") {
+          handleScheduleTaskNow(tid);
+        } else if (action === "complete") {
+          removeTask(tid);
+          showToast("Tâche marquée comme terminée ✓", "success", 2400);
+        }
+      });
+    }
+
+    // Panier récurrent & Drive (Picnic / E.Leclerc Drive)
+    if ($("btn-add-rec-grocery")) {
+      $("btn-add-rec-grocery").addEventListener("click", handleAddRecurringGrocery);
+    }
+    if ($("btn-drive-add-last-minute")) {
+      $("btn-drive-add-last-minute").addEventListener("click", handleDriveAddLastMinute);
+    }
+    if ($("btn-launch-drive-cart")) {
+      $("btn-launch-drive-cart").addEventListener("click", handleLaunchDriveCart);
+    }
+    if ($("sel-drive-provider")) {
+      $("sel-drive-provider").addEventListener("change", renderDriveReminder);
+    }
+    if ($("rec-groceries-list")) {
+      $("rec-groceries-list").addEventListener("change", async (ev) => {
+        const tgl = ev.target.closest(".rec-grocery-toggle");
+        if (!tgl) return;
+        const rid = tgl.dataset.recId;
+        state.recurringGroceries = state.recurringGroceries.map((g) =>
+          g.id === rid ? { ...g, enabled: tgl.checked } : g
+        );
+        renderRecurringGroceriesList();
+        await persistRecurringGroceries();
+      });
+      $("rec-groceries-list").addEventListener("click", async (ev) => {
+        const del = ev.target.closest("button[data-rec-del]");
+        if (!del) return;
+        const rid = del.dataset.recDel;
+        state.recurringGroceries = state.recurringGroceries.filter((g) => g.id !== rid);
+        renderRecurringGroceriesList();
+        await persistRecurringGroceries();
+      });
+    }
     $("appointments-requests-list").addEventListener("click", (ev) => {
       const searchBtn = ev.target.closest("button[data-appt-search]");
       if (searchBtn) {
@@ -2619,11 +3169,15 @@
   async function bootstrap() {
     bindEvents();
     renderTasksList();
+    renderOverviewPanel();
     renderProposalsList();
     renderRoutinesPanel();
     renderMealsList();
     renderGroceryList();
+    renderRecurringGroceriesList();
+    renderDriveReminder();
     renderGroceryPlan();
+    renderProactiveAppointments();
     renderAppointmentRequests();
     renderAppointmentMatches();
 
