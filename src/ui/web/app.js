@@ -2957,9 +2957,9 @@
       ? `<div class="task-desc-sub">${escapeHtml(task.description)}</div>`
       : "";
     const ctaBtnHtml = isPrimaryCta
-      ? `<button class="btn btn-primary btn-sm overview-todo-primary-cta" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Planifier / Faire maintenant</button>`
+      ? `<button class="btn btn-primary btn-sm overview-todo-primary-cta" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Faire maintenant</button>`
       : (showQuickActionOnTop
-        ? `<button class="btn btn-ghost btn-sm overview-todo-primary-cta" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Faire maintenant</button>`
+        ? `<button class="btn btn-secondary btn-sm overview-todo-primary-cta" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Faire maintenant</button>`
         : "");
     const secondaryDoNowHtml = !isPrimaryCta && !showQuickActionOnTop
       ? `<button class="btn btn-ghost btn-sm" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Faire maintenant</button>`
@@ -3048,14 +3048,16 @@
             ? formatRelativeMinutes(minsUntil)
             : escapeHtml(nextMainEvent.day_label || "À venir"));
 
-        const metaBits = [`${nextMainEvent.day_label || ""} · ${nextMainEvent.time_label || ""}`.replace(/^ · /, "")];
-        if (room) metaBits.push(room);
+        const timeText = `${nextMainEvent.day_label || ""} · ${nextMainEvent.time_label || ""}`.replace(/^ · /, "");
 
         focusCard.innerHTML = `
           <div class="today-focus-left">
             <span class="today-focus-kicker">${escapeHtml(kicker)}</span>
             <div class="today-focus-title">${escapeHtml(nextMainEvent.display_title || nextMainEvent.title)}</div>
-            <div class="today-focus-meta">${escapeHtml(metaBits.join(" · "))}</div>
+            <div class="today-focus-meta">
+              <span class="today-focus-time">${escapeHtml(timeText)}</span>
+              ${room ? `<span class="today-focus-room">· ${escapeHtml(room)}</span>` : ""}
+            </div>
           </div>
           <div class="today-focus-right">
             <span class="pill pill-neutral">${escapeHtml(statusPill)}</span>
@@ -3233,8 +3235,10 @@
 
         if (isCommuteEvent(ev)) {
           const compactTitle = ev.display_title || ev.title || "Trajet";
+          const commuteTip = [ev.time_label || "", compactTitle, ev.subtitle || ""].filter(Boolean).join(" · ");
           chunks.push(`
-            <div class="commute-compact-line" title="${escapeHtml(`${ev.time_label || ""} · ${compactTitle}`)}">
+            <div class="commute-compact-line" title="${escapeHtml(commuteTip)}">
+              <span class="commute-compact-icon" aria-hidden="true">🚊</span>
               <span class="commute-compact-time">${escapeHtml(ev.time_label || "")}</span>
               <span class="commute-compact-label">· ${escapeHtml(compactTitle)}</span>
             </div>

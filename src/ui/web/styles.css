@@ -4402,3 +4402,46 @@ select.input {
 .overview-event-row:focus-within .btn-dismiss-course {
   opacity: 1;
 }
+
+.today-focus-time {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.today-focus-room {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.overview-todo-item .overview-todo-controls {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  margin-top: 0;
+  pointer-events: none;
+  transition: max-height var(--ease), opacity var(--ease), margin-top var(--ease);
+}
+
+.overview-todo-item:hover .overview-todo-controls,
+.overview-todo-item:focus-within .overview-todo-controls {
+  max-height: 48px;
+  opacity: 1;
+  margin-top: 6px;
+  pointer-events: auto;
+}
+
+.commute-compact-icon {
+  font-size: 12.5px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+#proposals-list-container:has(.empty-state) {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+}
+
+#proposals-list-container .empty-state {
+  padding: 12px;
+}
