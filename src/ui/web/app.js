@@ -1379,8 +1379,11 @@
     const preset = (state.themePresets && state.themePresets[validKey]) || null;
     const isLight = Boolean(preset && preset.mode === "light");
 
-    // Appliquer le thème complet via l'attribut CSS [data-theme="..."]
+    // Appliquer le thème complet via l'attribut CSS [data-theme="..."] et synchroniser localStorage
     root.setAttribute("data-theme", validKey);
+    try {
+      window.localStorage.setItem("smartplanner_theme", validKey);
+    } catch (_e) {}
 
     // Nettoyer les éventuels overrides inline d'accent hérités pour laisser [data-theme] piloter la palette
     root.style.removeProperty("--accent");
@@ -3182,7 +3185,8 @@
     renderAppointmentMatches();
 
     try {
-      const initData = await callApi("get_initial_state");
+      // 1. Démarrage cache-first instantané (< 100 ms, zéro blocage réseau Google)
+      const initData = await callApi("get_initial_state", true);
       state.config = initData.config;
       state.themePresets = initData.theme_presets || {};
       state.googleConnected = Boolean(initData.google_connected);
@@ -3198,6 +3202,25 @@
           "info",
           3800
         );
+      }
+
+      // 2. Synchronisation réseau Google Calendar + .ics distant en arrière-plan (non bloquante)
+      if (initData.sync_pending) {
+        const statusTextEl = $("sidebar-google-status");
+        if (statusTextEl && state.googleConnected) {
+          statusTextEl.textContent = "Synchronisation Google…";
+        }
+        callApi("refresh_agenda", state.weekOffset)
+          .then((freshAgenda) => {
+            if (freshAgenda) {
+              applyAgendaPayload(freshAgenda);
+              renderSettingsGoogleStatus();
+              renderSettingsSubcalendars();
+            }
+          })
+          .catch(() => {
+            renderSidebarStatus();
+          });
       }
     } catch (err) {
       showToast(err.message, "error", 6000);

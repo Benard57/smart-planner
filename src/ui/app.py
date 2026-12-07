@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ctypes
+import inspect
 import logging
 import sys
 from pathlib import Path
 
 import webview
 
+from src.models import DEFAULT_UI_THEME, THEME_PRESETS
 from src.paths import get_resource_path
 from src.ui.bridge import SmartPlannerBridge
 
@@ -23,8 +25,28 @@ def get_web_index_path() -> Path:
     return get_resource_path("src", "ui", "web", "index.html")
 
 
-def _apply_windows_dark_titlebar() -> None:
-    """Active la barre de titre sombre Windows 11 (`DWMWA_USE_IMMERSIVE_DARK_MODE`)."""
+def get_app_icon_path() -> Path:
+    """Résout l'icône Windows officielle (`src/ui/web/assets/smartplanner.ico`, repli `assets/icon.ico`)."""
+    official = get_resource_path("src", "ui", "web", "assets", "smartplanner.ico")
+    if official.is_file():
+        return official
+    return get_resource_path("assets", "icon.ico")
+
+
+def get_theme_window_appearance(theme_key: str | None) -> tuple[str, str, bool]:
+    """Retourne `(theme_key_valide, bg_hex, is_dark)` depuis `THEME_PRESETS` pour éviter tout flash au démarrage."""
+    key = (theme_key or "").strip() or DEFAULT_UI_THEME
+    if key not in THEME_PRESETS:
+        key = DEFAULT_UI_THEME
+    preset = THEME_PRESETS[key]
+    swatches = preset.get("swatches")
+    bg_hex = str(swatches[0]) if isinstance(swatches, list) and swatches else BG_COLOR
+    is_dark = str(preset.get("mode", "dark")).lower() != "light"
+    return key, bg_hex, is_dark
+
+
+def _apply_windows_titlebar_theme(is_dark: bool = True) -> None:
+    """Aligne la barre de titre Windows 11 (`DWMWA_USE_IMMERSIVE_DARK_MODE`) sur le thème choisi."""
     if sys.platform != "win32":
         return
     try:
@@ -33,7 +55,7 @@ def _apply_windows_dark_titlebar() -> None:
         hwnd = user32.FindWindowW(None, WINDOW_TITLE)
         if not hwnd:
             return
-        use_dark = ctypes.c_int(1)
+        use_dark = ctypes.c_int(1 if is_dark else 0)
         # 20 = Windows 11 / Win10 20H1+, 19 = anciennes builds Win10
         for attr in (20, 19):
             res = dwmapi.DwmSetWindowAttribute(
@@ -45,38 +67,47 @@ def _apply_windows_dark_titlebar() -> None:
             if res == 0:
                 break
     except Exception:
-        logger.debug("Barre de titre sombre Windows non appliquée.")
+        logger.debug("Style de barre de titre Windows non appliqué.")
 
 
 def launch_app(*, debug: bool = False) -> None:
-    """Initialise le pont Python/JS et ouvre la fenêtre native Edge WebView2."""
+    """Initialise le pont Python/JS et ouvre la fenêtre native Edge WebView2 sans flash de thème."""
     index_path = get_web_index_path()
     if not index_path.is_file():
         raise FileNotFoundError(f"Interface web introuvable : {index_path}")
 
     bridge = SmartPlannerBridge()
-    window = webview.create_window(
-        title=WINDOW_TITLE,
-        url=str(index_path),
-        js_api=bridge,
-        width=1280,
-        height=820,
-        min_size=(1020, 660),
-        background_color=BG_COLOR,
-        text_select=True,
+    theme_key, bg_color, is_dark = get_theme_window_appearance(
+        getattr(bridge._config, "ui_theme", DEFAULT_UI_THEME)
     )
+    start_url = f"{index_path.as_uri()}?theme={theme_key}"
+
+    icon_file = get_app_icon_path()
+    icon_arg = str(icon_file) if icon_file.is_file() else None
+
+    window_kwargs: dict[str, object] = {
+        "title": WINDOW_TITLE,
+        "url": start_url,
+        "js_api": bridge,
+        "width": 1280,
+        "height": 820,
+        "min_size": (1020, 660),
+        "background_color": bg_color,
+        "text_select": True,
+    }
+    if icon_arg and "icon" in inspect.signature(webview.create_window).parameters:
+        window_kwargs["icon"] = icon_arg
+
+    window = webview.create_window(**window_kwargs)
     bridge._attach_window(window)
 
     if window is not None and hasattr(window, "events"):
-        window.events.shown += _apply_windows_dark_titlebar
+        window.events.shown += lambda: _apply_windows_titlebar_theme(is_dark=is_dark)
 
-    icon_file = get_resource_path("assets", "icon.ico")
-    icon_arg = str(icon_file) if icon_file.is_file() else None
-
-    logger.info("Ouverture de la fenêtre pywebview (%s).", index_path)
+    logger.info("Ouverture de la fenêtre pywebview (%s, thème=%s, fond=%s).", index_path, theme_key, bg_color)
     webview.start(
         gui="edgechromium" if sys.platform == "win32" else None,
         icon=icon_arg,
         debug=debug,
-        private_mode=True,
+        private_mode=False,
     )

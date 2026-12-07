@@ -556,6 +556,52 @@ class SmartPlannerBridge:
             "days": days_payload,
         }
 
+    def _load_cached_events_internal(
+        self,
+        *,
+        now: datetime | None = None,
+        week_offset: int | None = None,
+    ) -> dict[str, Any]:
+        """Charge immédiatement l'état local en cache (.ics local + statut token Google) sans appel réseau."""
+        offset_weeks = self._week_offset if week_offset is None else int(week_offset)
+        tz = self._config.get_zoneinfo()
+        current_now = (
+            now.astimezone(tz)
+            if (now is not None and now.tzinfo is not None)
+            else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
+        )
+        days = self._config.scheduling.horizon_days
+        week_start, week_end = get_calendar_week_bounds(current_now, week_offset=offset_weeks, tz=tz)
+        anchor_start = min(week_start, current_now) if offset_weeks == 0 else week_start
+        fetch_start = anchor_start - timedelta(hours=12)
+        fetch_end = max(week_end, current_now + timedelta(days=days)) if offset_weeks == 0 else week_end
+
+        # Statut local du jeton Google (aucun appel réseau calendarList/events)
+        try:
+            self._google_connected = self._google_service.is_authenticated()
+        except Exception:
+            self._google_connected = False
+
+        warnings: list[str] = []
+        cached_events: list[CalendarEvent] = []
+        if self._ics_service.cache_path.is_file():
+            try:
+                ics_res = self._ics_service.fetch_events(
+                    fetch_start,
+                    fetch_end,
+                    ics_url="",
+                    allow_cache_fallback=True,
+                )
+                cached_events = ics_res.events
+                warnings.extend(ics_res.warnings)
+            except Exception as exc:
+                logger.warning("Lecture cache .ics impossible au démarrage rapide : %s", exc)
+
+        self._events = cached_events
+        payload = self._build_agenda_payload(now=current_now, warnings=warnings, week_offset=offset_weeks)
+        payload["sync_pending"] = True
+        return payload
+
     def _sync_events_internal(
         self,
         *,
@@ -582,19 +628,29 @@ class SmartPlannerBridge:
             self._voice_inbox_tasks = []
 
         self._has_synced_once = True
-        return self._build_agenda_payload(now=now, warnings=warnings, week_offset=offset_weeks)
+        payload = self._build_agenda_payload(now=now, warnings=warnings, week_offset=offset_weeks)
+        payload["sync_pending"] = False
+        return payload
 
     # ------------------------------------------------------------------
     # API publique exposée à JavaScript (`window.pywebview.api.*`)
     # ------------------------------------------------------------------
 
-    def get_initial_state(self) -> dict[str, Any]:
-        """Retourne AppConfig, état Google Calendar, nombre de cours et sous-calendriers."""
+    def get_initial_state(self, fast_boot: bool = False) -> dict[str, Any]:
+        """Retourne AppConfig, état Google Calendar, nombre de cours et sous-calendriers.
+
+        Avec `fast_boot=True`, renvoie immédiatement les données locales en cache (< 100 ms)
+        sans bloquer sur le réseau Google Calendar ; l'UI lance ensuite `refresh_agenda()` en arrière-plan.
+        """
         try:
             with self._lock:
                 self._config = self._config_manager.load()
                 auto_imported = self._check_auto_import_ics()
-                agenda = self._sync_events_internal()
+                agenda = (
+                    self._load_cached_events_internal()
+                    if fast_boot
+                    else self._sync_events_internal()
+                )
                 agenda["auto_imported_ics"] = auto_imported
                 return _ok(
                     {
@@ -611,6 +667,7 @@ class SmartPlannerBridge:
                         "free_slot_count": agenda["free_slot_count"],
                         "ics_cache_active": agenda["ics_cache_active"],
                         "auto_imported_ics": auto_imported,
+                        "sync_pending": bool(agenda.get("sync_pending", False)),
                         "voice_inbox_exists": agenda["voice_inbox_exists"],
                         "voice_inbox_calendar_id": agenda["voice_inbox_calendar_id"],
                         "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,

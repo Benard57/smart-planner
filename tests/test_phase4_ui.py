@@ -797,3 +797,52 @@ def test_v1_full_ui_integrity_and_edt_auto_import_on_startup_and_refresh(
     assert ref2["ok"] is True
     assert ref2["data"]["auto_imported_ics"] is not None
     assert ref2["data"]["auto_imported_ics"]["file_name"] == "UPHF_EDT_v2.ics"
+
+
+def test_official_smartplanner_ico_theme_anti_flash_and_fast_boot_cache(tmp_path: Path) -> None:
+    """Vérifie l'icône officielle multi-résolutions `.ico`, l'anti-flash de thème et le démarrage cache-first."""
+    from PIL import Image
+
+    from src.ui.app import get_app_icon_path, get_theme_window_appearance
+
+    # 1. Icône officielle multi-résolutions `src/ui/web/assets/smartplanner.ico`
+    ico_path = get_web_index_path().parent / "assets" / "smartplanner.ico"
+    assert ico_path.is_file()
+    assert get_app_icon_path() == ico_path
+    with Image.open(ico_path) as img:
+        assert img.format == "ICO"
+        sizes = img.info.get("sizes", set())
+        for expected_size in ((16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)):
+            assert expected_size in sizes
+
+    # 2. Anti-flash thème : <script> synchrone dans <head> AVANT styles.css + couleurs de fond fenêtre
+    html = get_web_index_path().read_text(encoding="utf-8")
+    script_pos = html.find("smartplanner_theme")
+    css_pos = html.find('href="styles.css"')
+    assert script_pos != -1 and css_pos != -1 and script_pos < css_pos
+    assert "document.documentElement.dataset.theme" in html
+
+    assert get_theme_window_appearance("night-bordeaux") == ("night-bordeaux", "#0F0406", True)
+    assert get_theme_window_appearance("jungle-brass") == ("jungle-brass", "#0C1519", True)
+    assert get_theme_window_appearance("botanical-cream") == ("botanical-cream", "#FFF7E6", False)
+    assert get_theme_window_appearance("matcha-bone") == ("matcha-bone", "#E5D7C4", False)
+
+    # 3. Démarrage cache-first (`fast_boot=True`) : aucun appel réseau Google Calendar
+    data_dir = tmp_path / "appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = True
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+
+    fast_resp = bridge.get_initial_state(fast_boot=True)
+    assert fast_resp["ok"] is True
+    assert fast_resp["data"]["sync_pending"] is True
+    assert fast_resp["data"]["google_connected"] is True
+    fake_google.list_calendars.assert_not_called()
+    fake_google.fetch_events.assert_not_called()

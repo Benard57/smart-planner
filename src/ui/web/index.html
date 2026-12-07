@@ -3,7 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      try {
+        var valid = { "night-bordeaux": 1, "jungle-brass": 1, "botanical-cream": 1, "matcha-bone": 1 };
+        var params = new URLSearchParams(window.location.search || "");
+        var fromUrl = params.get("theme") || "";
+        var fromLs = "";
+        try { fromLs = window.localStorage.getItem("smartplanner_theme") || ""; } catch (_e) {}
+        var chosen = valid[fromUrl] ? fromUrl : (valid[fromLs] ? fromLs : "night-bordeaux");
+        document.documentElement.dataset.theme = chosen;
+        try { window.localStorage.setItem("smartplanner_theme", chosen); } catch (_e) {}
+      } catch (_err) {}
+    })();
+  </script>
   <title>SmartPlanner — Assistant planning</title>
+  <link rel="icon" type="image/x-icon" href="assets/smartplanner.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
