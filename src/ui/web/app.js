@@ -386,7 +386,7 @@
                 <input class="input input-compact task-edit-desc-input" data-id="${escapeHtml(task.id)}" placeholder="Description / contraintes de placement..." value="${escapeHtml(task.description || "")}" />
               </div>
               <div class="task-actions">
-                <button class="btn btn-primary btn-sm" data-action="save-edit" data-id="${escapeHtml(task.id)}" type="button">OK</button>
+                <button class="btn btn-secondary btn-sm" data-action="save-edit" data-id="${escapeHtml(task.id)}" type="button">OK</button>
               </div>
             </div>
           `);
@@ -523,8 +523,8 @@
               <div class="proposal-time-editor" data-prop-id="${escapeHtml(prop.id)}">
                 <input type="date" class="input input-compact prop-edit-date" value="${escapeHtml(startDatePart)}" aria-label="Date" />
                 <input type="time" class="input input-compact prop-edit-time" value="${escapeHtml(startTimePart)}" step="300" aria-label="Heure de début" />
-                <button class="btn btn-primary btn-sm" type="button" data-action="save-proposal-time" data-prop-id="${escapeHtml(prop.id)}">OK</button>
-                <button class="btn btn-secondary btn-sm" type="button" data-action="cancel-proposal-time" data-prop-id="${escapeHtml(prop.id)}">Annuler</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-action="save-proposal-time" data-prop-id="${escapeHtml(prop.id)}">OK</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-proposal-time" data-prop-id="${escapeHtml(prop.id)}">Annuler</button>
               </div>
             `
           : "";
@@ -1473,7 +1473,7 @@
             ? `<span class="pill pill-ai">Réservé ✓</span>`
             : r.status === "paused_verification"
               ? `<span class="pill pill-commute">Vérif. requise</span>`
-              : `<span class="pill pill-accent">En recherche</span>`;
+              : `<span class="pill pill-neutral">En recherche</span>`;
         return `
           <div class="appt-req-card">
             <div class="appt-card-head">
@@ -1491,7 +1491,7 @@
               ${r.min_gap_before_next_event_minutes > 0 ? `<span class="task-meta-badge">Marge ${r.min_gap_before_next_event_minutes}m</span>` : ""}
             </div>
             <div class="btn-group">
-              <button class="btn btn-primary btn-sm" type="button" data-appt-search="${escapeHtml(r.id)}">Rechercher le créneau optimal</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-appt-search="${escapeHtml(r.id)}">Rechercher le créneau optimal</button>
               <button class="icon-btn danger" type="button" data-appt-del="${escapeHtml(r.id)}" title="Supprimer">✕</button>
             </div>
           </div>
@@ -1514,11 +1514,11 @@
           <div class="appt-match-card">
             <div class="appt-card-head">
               <strong>${escapeHtml(m.headline)}</strong>
-              <span class="pill pill-ai">Score ${m.score}</span>
+              <span class="pill pill-neutral">Score ${m.score}</span>
             </div>
             <div class="hint-text">${escapeHtml(m.rationale || "")}</div>
             <div>
-              <button class="btn btn-primary btn-sm" type="button" data-appt-book-idx="${idx}">
+              <button class="btn btn-secondary btn-sm" type="button" data-appt-book-idx="${idx}">
                 Confirmer et réserver automatiquement
               </button>
             </div>
@@ -1911,7 +1911,7 @@
               <div class="proposal-time">${escapeHtml(slot.start_iso.slice(11, 16))} – ${escapeHtml(slot.end_iso.slice(11, 16))}</div>
               <div class="proposal-rationale">${escapeHtml(slot.rationale)}</div>
             </div>
-            <button class="btn btn-primary btn-sm btn-confirm-grocery-slot" data-slot-idx="${idx}" type="button">
+            <button class="btn btn-secondary btn-sm btn-confirm-grocery-slot" data-slot-idx="${idx}" type="button">
               Ajouter à Google
             </button>
           </div>
@@ -2344,15 +2344,118 @@
   }
 
   // =========================================================================
-  // Vue d'ensemble : À faire & Agenda 14 jours
+  // Écran « Aujourd'hui » : Focus immédiat, Priorités & Agenda épuré
   // =========================================================================
+
+  function isCommuteEvent(ev) {
+    if (!ev) return false;
+    if (ev.category === "commute") return true;
+    const t = String(ev.display_title || ev.title || "");
+    return /\b(tram|trajet|marche|nungesser|transvilles)\b/i.test(t);
+  }
+
+  function extractEventRoomAndIcs(ev) {
+    const rawLoc = String(ev.location || "").trim();
+    const rawSub = String(ev.subtitle || "").trim();
+    const hasIcsMeta = /(enseignement|prof|enseignant|groupe|salle|matière|matiere|type)\s*:/i.test(rawSub)
+      || rawSub.includes("\n")
+      || rawSub.length > 52;
+
+    let room = rawLoc;
+    if (!room && rawSub) {
+      const salleMatch = rawSub.match(/salle\s*:\s*([^\n·|;]+)/i);
+      if (salleMatch) {
+        room = salleMatch[1].trim();
+      } else if (!hasIcsMeta) {
+        room = rawSub;
+      }
+    }
+
+    let details = "";
+    if (rawSub && (hasIcsMeta || (room && rawSub !== room))) {
+      details = rawSub;
+    }
+    return { room, details };
+  }
+
+  function classifyTodoBucket(task, nowDate) {
+    const imp = task.importance || "normal";
+    if (imp === "high") return "urgent";
+    if (task.due_date) {
+      const due = new Date(`${task.due_date}T23:59:59`);
+      if (!Number.isNaN(due.getTime())) {
+        const diffDays = (due.getTime() - nowDate.getTime()) / (1000 * 60 * 60 * 24);
+        if (diffDays <= 2) return "urgent";
+        if (diffDays <= 7) return "week";
+        return "later";
+      }
+    }
+    return imp === "low" ? "later" : "week";
+  }
+
+  function formatRelativeMinutes(mins) {
+    if (mins <= 1) return "Imminent";
+    if (mins < 60) return `Dans ${mins} min`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `Dans ${h}h${String(m).padStart(2, "0")}` : `Dans ${h}h`;
+  }
+
+  function renderTodayTodoRowHtml(task, isPrimaryCta, showQuickActionOnTop) {
+    const durLbl = task.duration_minutes ? `${task.duration_minutes} min` : "Auto";
+    const impLabel = task.importance === "high" ? "Haute" : task.importance === "low" ? "Basse" : "";
+    const metaParts = [durLbl];
+    if (impLabel) metaParts.push(`Priorité ${impLabel}`);
+    if (task.due_date) metaParts.push(`Échéance ${task.due_date}`);
+    const descHtml = task.description
+      ? `<div class="task-desc-sub">${escapeHtml(task.description)}</div>`
+      : "";
+    const ctaBtnHtml = isPrimaryCta
+      ? `<button class="btn btn-primary btn-sm overview-todo-primary-cta" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Planifier / Faire maintenant</button>`
+      : (showQuickActionOnTop
+        ? `<button class="btn btn-ghost btn-sm overview-todo-primary-cta" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Faire maintenant</button>`
+        : "");
+    const secondaryDoNowHtml = !isPrimaryCta && !showQuickActionOnTop
+      ? `<button class="btn btn-ghost btn-sm" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">Faire maintenant</button>`
+      : "";
+
+    return `
+      <div class="overview-todo-item ${isPrimaryCta ? "is-top-priority" : ""}" data-todo-id="${escapeHtml(task.id)}">
+        <div class="overview-todo-top">
+          <div class="overview-todo-main">
+            <div class="overview-todo-title">${escapeHtml(task.raw_text)}</div>
+            <div class="overview-todo-meta-line">${escapeHtml(metaParts.join(" · "))}</div>
+            ${descHtml}
+          </div>
+          ${ctaBtnHtml}
+        </div>
+        <div class="overview-todo-controls">
+          <select class="input input-compact overview-imp-select" data-todo-id="${escapeHtml(task.id)}" title="Importance">
+            <option value="high" ${task.importance === "high" ? "selected" : ""}>Haute</option>
+            <option value="normal" ${(task.importance || "normal") === "normal" ? "selected" : ""}>Normale</option>
+            <option value="low" ${task.importance === "low" ? "selected" : ""}>Basse</option>
+          </select>
+          <input type="date" class="input input-compact overview-due-input" data-todo-id="${escapeHtml(task.id)}" value="${escapeHtml(task.due_date || "")}" title="Échéance" />
+          ${secondaryDoNowHtml}
+          <button class="btn btn-ghost btn-sm" type="button" data-overview-action="complete" data-todo-id="${escapeHtml(task.id)}" title="Marquer terminée">
+            ✓ Terminer
+          </button>
+        </div>
+      </div>
+    `;
+  }
 
   function renderOverviewPanel() {
     const todosContainer = $("overview-todos-list");
     const todosTitle = $("overview-todos-title");
     const upcomingContainer = $("overview-upcoming-list");
     const upcomingBadge = $("overview-upcoming-count");
+    const focusCard = $("overview-next-slot-card");
     if (!todosContainer || !upcomingContainer) return;
+
+    const nowDate = state.agenda && state.agenda.now_iso ? new Date(state.agenda.now_iso) : new Date();
+    const nowMs = nowDate.getTime();
+    const todayIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
 
     const impOrder = { high: 0, normal: 1, low: 2 };
     const pending = (state.tasks || [])
@@ -2368,81 +2471,177 @@
         return 0;
       });
 
-    if (todosTitle) todosTitle.textContent = `Tâches encore à faire (${pending.length})`;
-    if (pending.length === 0) {
-      todosContainer.innerHTML = `<div class="empty-state">Aucune tâche en attente.<br/>Ajoute tes objectifs dans « Tâches & IA ».</div>`;
-    } else {
-      todosContainer.innerHTML = pending
-        .map((task) => {
-          const durLbl = task.duration_minutes ? `${task.duration_minutes} min` : "Durée Auto";
-          const descHtml = task.description
-            ? `<div class="task-desc-sub">${escapeHtml(task.description)}</div>`
-            : "";
-          return `
-            <div class="overview-todo-item" data-todo-id="${escapeHtml(task.id)}">
-              <div class="overview-todo-top">
-                <div>
-                  <div class="overview-todo-title">${escapeHtml(task.raw_text)}</div>
-                  ${descHtml}
-                </div>
-                <span class="pill pill-accent">${escapeHtml(durLbl)}</span>
-              </div>
-              <div class="overview-todo-controls">
-                <select class="input input-compact overview-imp-select" data-todo-id="${escapeHtml(task.id)}" title="Importance">
-                  <option value="high" ${task.importance === "high" ? "selected" : ""}>Haute</option>
-                  <option value="normal" ${(task.importance || "normal") === "normal" ? "selected" : ""}>Normale</option>
-                  <option value="low" ${task.importance === "low" ? "selected" : ""}>Basse</option>
-                </select>
-                <input type="date" class="input input-compact overview-due-input" data-todo-id="${escapeHtml(task.id)}" value="${escapeHtml(task.due_date || "")}" title="Échéance" />
-                <button class="btn btn-primary btn-sm" type="button" data-overview-action="do-now" data-todo-id="${escapeHtml(task.id)}">
-                  Faire maintenant (créneau creux)
-                </button>
-                <button class="btn btn-secondary btn-sm" type="button" data-overview-action="complete" data-todo-id="${escapeHtml(task.id)}" title="Marquer terminée">
-                  ✓
-                </button>
-              </div>
-            </div>
-          `;
-        })
-        .join("");
+    const upcoming = state.upcoming14dEvents || [];
+
+    // 1. Carte Focus immédiat : Prochain créneau / Prochain événement
+    if (focusCard) {
+      const nextMainEvent = upcoming.find((ev) => {
+        if (isCommuteEvent(ev)) return false;
+        const endMs = ev.end_iso ? new Date(ev.end_iso).getTime() : NaN;
+        return Number.isNaN(endMs) || endMs > nowMs;
+      }) || upcoming[0] || null;
+
+      if (nextMainEvent) {
+        const startMs = nextMainEvent.start_iso ? new Date(nextMainEvent.start_iso).getTime() : NaN;
+        const endMs = nextMainEvent.end_iso ? new Date(nextMainEvent.end_iso).getTime() : NaN;
+        const { room } = extractEventRoomAndIcs(nextMainEvent);
+        const isOngoing = !Number.isNaN(startMs) && !Number.isNaN(endMs) && startMs <= nowMs && nowMs < endMs;
+        const minsUntil = !Number.isNaN(startMs) ? Math.max(0, Math.round((startMs - nowMs) / 60000)) : null;
+        const minsLeft = !Number.isNaN(endMs) ? Math.max(1, Math.round((endMs - nowMs) / 60000)) : null;
+
+        const kicker = isOngoing ? "En cours maintenant" : "Prochain événement";
+        const statusPill = isOngoing
+          ? `Encore ${minsLeft} min`
+          : (minsUntil !== null && minsUntil <= 12 * 60
+            ? formatRelativeMinutes(minsUntil)
+            : escapeHtml(nextMainEvent.day_label || "À venir"));
+
+        const metaBits = [`${nextMainEvent.day_label || ""} · ${nextMainEvent.time_label || ""}`.replace(/^ · /, "")];
+        if (room) metaBits.push(room);
+
+        focusCard.innerHTML = `
+          <div class="today-focus-left">
+            <span class="today-focus-kicker">${escapeHtml(kicker)}</span>
+            <div class="today-focus-title">${escapeHtml(nextMainEvent.display_title || nextMainEvent.title)}</div>
+            <div class="today-focus-meta">${escapeHtml(metaBits.join(" · "))}</div>
+          </div>
+          <div class="today-focus-right">
+            <span class="pill pill-neutral">${escapeHtml(statusPill)}</span>
+          </div>
+        `;
+      } else {
+        focusCard.innerHTML = `
+          <div class="today-focus-left">
+            <span class="today-focus-kicker">Prochain créneau</span>
+            <div class="today-focus-title">Aucun événement imminent</div>
+            <div class="today-focus-meta">Créneau libre disponible — choisis une priorité ci-dessous pour avancer maintenant.</div>
+          </div>
+          <div class="today-focus-right">
+            <span class="pill pill-neutral">Libre</span>
+          </div>
+        `;
+      }
     }
 
-    const upcoming = state.upcoming14dEvents || [];
+    // 2. Colonne gauche : Max 3 priorités mises en avant + reste en accordéon par priorité
+    if (todosTitle) todosTitle.textContent = `Priorités & Tâches (${pending.length})`;
+    if (pending.length === 0) {
+      todosContainer.innerHTML = `<div class="empty-state">Aucune tâche en attente.<br/>Ajoute tes objectifs dans « Tâches &amp; IA ».</div>`;
+    } else {
+      const topTasks = pending.slice(0, 3);
+      const restTasks = pending.slice(3);
+
+      const topHtml = `
+        <div class="today-section-label">Priorités suggérées (${topTasks.length})</div>
+        <div class="today-priority-section">
+          ${topTasks.map((task, idx) => renderTodayTodoRowHtml(task, idx === 0, true)).join("")}
+        </div>
+      `;
+
+      let backlogHtml = "";
+      if (restTasks.length > 0) {
+        const groups = { urgent: [], week: [], later: [] };
+        for (const t of restTasks) {
+          groups[classifyTodoBucket(t, nowDate)].push(t);
+        }
+        const groupDefs = [
+          { key: "urgent", label: "Urgent" },
+          { key: "week", label: "Cette semaine" },
+          { key: "later", label: "Plus tard" },
+        ];
+        const groupsHtml = groupDefs
+          .filter((g) => groups[g.key].length > 0)
+          .map(
+            (g) => `
+              <div class="today-priority-group">
+                <div class="today-group-heading">${escapeHtml(g.label)} (${groups[g.key].length})</div>
+                ${groups[g.key].map((t) => renderTodayTodoRowHtml(t, false, false)).join("")}
+              </div>
+            `
+          )
+          .join("");
+
+        backlogHtml = `
+          <details class="today-backlog-details">
+            <summary class="today-backlog-summary">
+              <span>Autres tâches par priorité (${restTasks.length})</span>
+            </summary>
+            <div class="today-backlog-body">${groupsHtml}</div>
+          </details>
+        `;
+      }
+
+      todosContainer.innerHTML = `${topHtml}${backlogHtml}`;
+    }
+
+    // 3. Colonne droite : Agenda du jour (2 lignes propres + détails ICS en accordéon + trajets 28px)
+    const nonCommuteCount = upcoming.filter((ev) => !isCommuteEvent(ev)).length;
     if (upcomingBadge) {
-      upcomingBadge.textContent = `${upcoming.length} événement${upcoming.length > 1 ? "s" : ""}`;
+      upcomingBadge.textContent = `${nonCommuteCount} événement${nonCommuteCount > 1 ? "s" : ""}`;
     }
     if (upcoming.length === 0) {
       upcomingContainer.innerHTML = `<div class="empty-state">Aucun événement planifié sur les 14 prochains jours.</div>`;
     } else {
-      upcomingContainer.innerHTML = upcoming
-        .map(
-          (ev) => {
-            const dismissBtn = ev.can_dismiss && ev.dismiss_key
-              ? `<button
-                   class="btn-dismiss-course"
-                   type="button"
-                   data-action="dismiss-course"
-                   data-dismiss-key="${escapeHtml(ev.dismiss_key)}"
-                   data-title="${escapeHtml(ev.title || ev.display_title)}"
-                   title="Annuler / masquer ce cours de l'emploi du temps et libérer le créneau"
-                 >Annuler ce cours</button>`
-              : "";
-            return `
-              <div class="overview-event-row cat-${escapeHtml(ev.category || "accent")}">
-                <div class="overview-event-meta">
-                  <strong>${escapeHtml(ev.day_label)} · ${escapeHtml(ev.time_label)}</strong>
-                  <div class="overview-event-actions">
-                    ${ev.badge ? `<span class="pill pill-accent">${escapeHtml(ev.badge)}</span>` : ""}
-                    ${dismissBtn}
-                  </div>
-                </div>
-                <div class="event-title">${escapeHtml(ev.display_title || ev.title)}</div>
-                ${ev.subtitle ? `<div class="event-sub">${escapeHtml(ev.subtitle)}</div>` : ""}
-              </div>
-            `;
-          }
-        )
-        .join("");
+      const chunks = [];
+      let lastDayKey = "";
+      for (const ev of upcoming) {
+        const evDateIso = ev.start_iso ? String(ev.start_iso).slice(0, 10) : "";
+        const dayKey = evDateIso || ev.day_label || "";
+        if (dayKey && dayKey !== lastDayKey) {
+          lastDayKey = dayKey;
+          const dayHeading = evDateIso === todayIso
+            ? `Aujourd'hui · ${ev.day_label || ""}`.replace(/ · $/, "")
+            : (ev.day_label || dayKey);
+          chunks.push(`<div class="agenda-day-heading">${escapeHtml(dayHeading)}</div>`);
+        }
+
+        if (isCommuteEvent(ev)) {
+          const compactTitle = ev.display_title || ev.title || "Trajet";
+          chunks.push(`
+            <div class="commute-compact-line" title="${escapeHtml(`${ev.time_label || ""} · ${compactTitle}`)}">
+              <span class="commute-compact-time">${escapeHtml(ev.time_label || "")}</span>
+              <span class="commute-compact-label">· ${escapeHtml(compactTitle)}</span>
+            </div>
+          `);
+          continue;
+        }
+
+        const { room, details } = extractEventRoomAndIcs(ev);
+        const dismissBtn = ev.can_dismiss && ev.dismiss_key
+          ? `<button
+               class="btn-dismiss-course"
+               type="button"
+               data-action="dismiss-course"
+               data-dismiss-key="${escapeHtml(ev.dismiss_key)}"
+               data-title="${escapeHtml(ev.title || ev.display_title)}"
+               title="Annuler / masquer ce cours de l'emploi du temps et libérer le créneau"
+             >Annuler</button>`
+          : "";
+        const line2Parts = [ev.time_label || ""];
+        if (room) line2Parts.push(room);
+        const detailsHtml = details
+          ? `
+              <details class="agenda-ics-details">
+                <summary class="agenda-ics-summary">Détails ▾</summary>
+                <div class="agenda-ics-body">${escapeHtml(details)}</div>
+              </details>
+            `
+          : "";
+
+        chunks.push(`
+          <div class="overview-event-row cat-${escapeHtml(ev.category || "accent")}">
+            <div class="overview-event-line1">
+              <div class="event-title">${escapeHtml(ev.display_title || ev.title)}</div>
+              <div class="overview-event-actions">${dismissBtn}</div>
+            </div>
+            <div class="overview-event-meta">
+              <span class="overview-event-room">${escapeHtml(line2Parts.filter(Boolean).join(" · "))}</span>
+            </div>
+            ${detailsHtml}
+          </div>
+        `);
+      }
+      upcomingContainer.innerHTML = chunks.join("");
     }
   }
 
@@ -2486,7 +2685,7 @@
               <div class="proposal-title">${escapeHtml(prop.headline)}</div>
               <div class="hint-text">${escapeHtml(prop.request_title)}${prop.provider_name ? ` · ${escapeHtml(prop.provider_name)}` : ""} — ${escapeHtml(prop.rationale || "")}</div>
             </div>
-            <button class="btn btn-primary btn-sm" type="button" data-proactive-book-idx="${idx}">
+            <button class="btn btn-secondary btn-sm" type="button" data-proactive-book-idx="${idx}">
               Valider et réserver
             </button>
           </div>
@@ -3177,14 +3376,21 @@
       });
       $("overview-todos-list").addEventListener("click", (ev) => {
         const btn = ev.target.closest("button[data-overview-action]");
-        if (!btn) return;
-        const action = btn.dataset.overviewAction;
-        const tid = btn.dataset.todoId;
-        if (action === "do-now") {
-          handleScheduleTaskNow(tid);
-        } else if (action === "complete") {
-          removeTask(tid);
-          showToast("Tâche marquée comme terminée ✓", "success", 2400);
+        if (btn) {
+          const action = btn.dataset.overviewAction;
+          const tid = btn.dataset.todoId;
+          if (action === "do-now") {
+            handleScheduleTaskNow(tid);
+          } else if (action === "complete") {
+            removeTask(tid);
+            showToast("Tâche marquée comme terminée ✓", "success", 2400);
+          }
+          return;
+        }
+        if (ev.target.closest("select, input, button, summary, a")) return;
+        const row = ev.target.closest(".overview-todo-item");
+        if (row) {
+          row.classList.toggle("is-expanded");
         }
       });
     }

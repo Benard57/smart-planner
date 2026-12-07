@@ -60,7 +60,7 @@
             <rect x="3" y="4" width="8" height="16" rx="2"/>
             <rect x="13" y="4" width="8" height="16" rx="2"/>
           </svg>
-          <span>Vue d'ensemble</span>
+          <span>Aujourd'hui</span>
         </button>
 
         <button class="nav-item" data-view="planning" id="nav-planning" type="button">
@@ -147,7 +147,7 @@
             <h1>Tâches &amp; Planification IA</h1>
             <p class="page-subtitle">Décris ce que tu dois faire en français naturel — SmartPlanner trouve tes meilleurs créneaux libres.</p>
           </div>
-          <span class="pill pill-accent" id="tasks-free-slots-badge">Analyse en cours…</span>
+          <span class="pill pill-neutral" id="tasks-free-slots-badge">Analyse en cours…</span>
         </header>
 
         <div class="card composer-card">
@@ -444,20 +444,23 @@
         </div>
       </section>
 
-      <!-- ========== VIEW 1b : VUE D'ENSEMBLE (À FAIRE & AGENDA 14 JOURS) ========== -->
+      <!-- ========== VIEW 1b : AUJOURD'HUI (FOCUS, PRIORITÉS & AGENDA DU JOUR) ========== -->
       <section class="view" id="view-overview">
         <header class="page-header">
           <div>
-            <h1>Vue d'ensemble : À faire &amp; Agenda</h1>
-            <p class="page-subtitle">Gère tes priorités et échéances à gauche, ou clique sur « Faire maintenant » pour exploiter un créneau creux.</p>
+            <h1>Aujourd'hui</h1>
+            <p class="page-subtitle">Qu'est-ce que je fais maintenant ? Focus immédiat, priorités du jour et agenda épuré.</p>
           </div>
-          <span class="pill pill-accent" id="overview-summary-badge">Synchronisé</span>
+          <span class="pill pill-neutral" id="overview-summary-badge">Synchronisé</span>
         </header>
 
-        <div class="split-grid">
+        <!-- Focus immédiat : Prochain créneau / Prochain événement -->
+        <div class="card today-focus-card" id="overview-next-slot-card"></div>
+
+        <div class="split-grid today-split-grid">
           <div class="card split-panel">
             <div class="panel-header">
-              <h2 id="overview-todos-title">Tâches encore à faire (0)</h2>
+              <h2 id="overview-todos-title">Priorités &amp; Tâches (0)</h2>
               <button class="btn-link" id="btn-overview-add-redirect" type="button">+ Nouvelle tâche</button>
             </div>
             <div class="panel-scroll" id="overview-todos-list"></div>
@@ -465,8 +468,8 @@
 
           <div class="card split-panel">
             <div class="panel-header">
-              <h2>Événements à venir (14 jours)</h2>
-              <span class="pill pill-course" id="overview-upcoming-count">0 événement</span>
+              <h2>Agenda du jour &amp; à venir</h2>
+              <span class="pill pill-neutral" id="overview-upcoming-count">0 événement</span>
             </div>
             <div class="panel-scroll" id="overview-upcoming-list"></div>
           </div>
@@ -531,7 +534,7 @@
               <button class="chip meal-chip" type="button" data-dish="Poêlée de légumes & steaks hachés" data-type="lunch" data-servings="2">+ Poêlée &amp; steaks</button>
               <button class="chip meal-chip" type="button" data-dish="Quiche lorraine" data-type="dinner" data-servings="4">+ Quiche lorraine</button>
             </div>
-            <button class="btn btn-primary btn-sm" id="btn-meals-to-groceries" type="button">
+            <button class="btn btn-secondary btn-sm" id="btn-meals-to-groceries" type="button">
               <span class="btn-spinner hidden" id="meals-groceries-spinner"></span>
               <span id="meals-groceries-btn-label">Générer les ingrédients vers ma liste de courses</span>
             </button>
@@ -544,8 +547,8 @@
             <div class="meal-preview-header">
               <strong id="meal-preview-summary">Aperçu des ingrédients générés</strong>
               <div class="btn-group">
-                <button class="btn btn-primary btn-sm" id="btn-confirm-meal-groceries" type="button">Confirmer et ajouter à ma liste de courses</button>
-                <button class="btn btn-secondary btn-sm" id="btn-cancel-meal-preview" type="button">Annuler</button>
+                <button class="btn btn-secondary btn-sm" id="btn-confirm-meal-groceries" type="button">Confirmer et ajouter à ma liste de courses</button>
+                <button class="btn btn-ghost btn-sm" id="btn-cancel-meal-preview" type="button">Annuler</button>
               </div>
             </div>
             <div class="meal-preview-items" id="meal-preview-list"></div>
@@ -629,7 +632,7 @@
                 <option value="Picnic">Picnic</option>
                 <option value="E.Leclerc Drive">E.Leclerc Drive</option>
               </select>
-              <button class="btn btn-primary btn-sm" id="btn-launch-drive-cart" type="button">
+              <button class="btn btn-secondary btn-sm" id="btn-launch-drive-cart" type="button">
                 <span class="btn-spinner hidden" id="drive-cart-spinner"></span>
                 <span id="drive-cart-btn-label">Lancer le remplissage automatique du panier</span>
               </button>
@@ -692,10 +695,10 @@
                 </p>
               </div>
               <div class="btn-group">
-                <button class="btn btn-primary btn-sm" id="btn-settings-quick-louanne" type="button">
+                <button class="btn btn-secondary btn-sm" id="btn-settings-quick-louanne" type="button">
                   + Ajouter « Cours Complétude avec Louanne » (Lun +30m)
                 </button>
-                <button class="btn btn-secondary btn-sm" id="btn-settings-jump-dynamic" type="button">
+                <button class="btn btn-ghost btn-sm" id="btn-settings-jump-dynamic" type="button">
                   Configurer toutes les règles ↓
                 </button>
               </div>
@@ -709,7 +712,7 @@
                 <h2>Direction artistique &amp; Thème</h2>
                 <p class="card-desc">Choisis ta palette éditoriale en un clic (sombre ou claire) ou ajuste les couleurs sémantiques de ton planning.</p>
               </div>
-              <span class="pill pill-accent" id="settings-preset-badge">Night Bordeaux</span>
+              <span class="pill pill-neutral" id="settings-preset-badge">Night Bordeaux</span>
             </div>
 
             <div class="field-block">
@@ -823,9 +826,9 @@
             </div>
 
             <div class="btn-group">
-              <button class="btn btn-primary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
+              <button class="btn btn-secondary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
               <button class="btn btn-danger hidden" id="btn-disconnect-google" type="button">Déconnecter</button>
-              <button class="btn btn-secondary" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
+              <button class="btn btn-ghost" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
             </div>
 
             <div class="field-block">
@@ -850,7 +853,7 @@
             </div>
 
             <div class="btn-group">
-              <button class="btn btn-primary" id="btn-create-voice-inbox" type="button">
+              <button class="btn btn-secondary" id="btn-create-voice-inbox" type="button">
                 <span class="btn-spinner hidden" id="voice-inbox-spinner"></span>
                 <span id="voice-inbox-btn-label">Créer mon agenda vocal Android (SmartPlanner Inbox)</span>
               </button>
@@ -1063,7 +1066,7 @@
                 <h2>Assistant IA Gemini</h2>
                 <p class="card-desc">Clé API Gemini pré-configurée automatiquement au lancement et modifiable à tout moment.</p>
               </div>
-              <span class="pill pill-accent" id="settings-model-badge">gemini-3.5-flash-lite</span>
+              <span class="pill pill-neutral" id="settings-model-badge">gemini-3.5-flash-lite</span>
             </div>
 
             <div class="api-key-row">
