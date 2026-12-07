@@ -47,20 +47,20 @@
 
       <div class="nav-label">NAVIGATION</div>
       <nav class="nav-list" aria-label="Navigation principale">
-        <button class="nav-item active" data-view="tasks" id="nav-tasks" type="button">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3z"/>
-            <path d="M19 3l.8 2.2L22 6l-2.2.8L19 9l-.8-2.2L16 6l2.2-.8L19 3z"/>
-          </svg>
-          <span>Tâches &amp; IA</span>
-        </button>
-
-        <button class="nav-item" data-view="overview" id="nav-overview" type="button">
+        <button class="nav-item active" data-view="overview" id="nav-overview" type="button">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="8" height="16" rx="2"/>
             <rect x="13" y="4" width="8" height="16" rx="2"/>
           </svg>
           <span>Aujourd'hui</span>
+        </button>
+
+        <button class="nav-item" data-view="tasks" id="nav-tasks" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3z"/>
+            <path d="M19 3l.8 2.2L22 6l-2.2.8L19 9l-.8-2.2L16 6l2.2-.8L19 3z"/>
+          </svg>
+          <span>Tâches</span>
         </button>
 
         <button class="nav-item" data-view="planning" id="nav-planning" type="button">
@@ -69,7 +69,7 @@
             <path d="M16 2v4M8 2v4M3 10h18"/>
             <path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/>
           </svg>
-          <span>Planning 7 jours</span>
+          <span>Semaine</span>
         </button>
 
         <button class="nav-item" data-view="groceries" id="nav-groceries" type="button">
@@ -78,15 +78,7 @@
             <circle cx="18" cy="20" r="1.5"/>
             <path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.4-1.1L21 8H7"/>
           </svg>
-          <span>Courses &amp; Trajet</span>
-        </button>
-
-        <button class="nav-item" data-view="appointments" id="nav-appointments" type="button">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"/>
-            <polyline points="12 7 12 12 15.5 14"/>
-          </svg>
-          <span>Rendez-vous</span>
+          <span>Courses &amp; RDV</span>
         </button>
 
         <button class="nav-item" data-view="settings" id="nav-settings" type="button">
@@ -175,224 +167,266 @@
       </div>
 
       <div class="views-stage">
-      <!-- ========== VIEW 1 : TÂCHES & IA ========== -->
-      <section class="view active" id="view-tasks">
+      <!-- ========== VIEW 2 : TÂCHES (SOUS-ONGLETS : À FAIRE & IDÉES) ========== -->
+      <section class="view" id="view-tasks">
         <header class="page-header">
           <div>
-            <h1>Tâches &amp; Planification IA</h1>
-            <p class="page-subtitle">Décris ce que tu dois faire en français naturel — SmartPlanner trouve tes meilleurs créneaux libres.</p>
+            <h1>Tâches</h1>
+            <p class="page-subtitle">Capture tes objectifs, planifie avec l'IA ou dépose tes idées en vrac sans friction.</p>
           </div>
-          <span class="pill pill-neutral" id="tasks-free-slots-badge">Analyse en cours…</span>
+          <div class="header-right-cluster">
+            <div class="subtab-bar" id="tasks-subtabs" role="tablist" aria-label="Sous-onglets Tâches">
+              <button class="subtab-btn active" type="button" role="tab" data-tasks-subtab="todo" aria-selected="true">À faire</button>
+              <button class="subtab-btn" type="button" role="tab" data-tasks-subtab="ideas" aria-selected="false">Idées <span class="subtab-count" id="ideas-tab-count">0</span></button>
+            </div>
+            <span class="pill pill-neutral" id="tasks-free-slots-badge">Analyse en cours…</span>
+          </div>
         </header>
 
-        <div class="card composer-card">
-          <div class="composer-row">
-            <input
-              type="text"
-              id="task-input"
-              class="input input-lg"
-              placeholder="Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain"
-              autocomplete="off"
-            />
-            <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
-          </div>
-
-          <div class="composer-desc-row">
-            <input
-              type="text"
-              id="task-description-input"
-              class="input"
-              placeholder="Description / Contraintes de placement (optionnel : ex. Doit être fait 2-3 jours après rasage, peut se découper en 2 sessions)"
-              autocomplete="off"
-            />
-            <select id="task-importance-select" class="input input-compact" title="Importance">
-              <option value="high">Importance : Haute</option>
-              <option value="normal" selected>Importance : Normale</option>
-              <option value="low">Importance : Basse</option>
-            </select>
-            <div class="deadline-pill-wrap" id="task-deadline-wrap">
-              <button class="deadline-pill" id="btn-task-deadline-pill" type="button" aria-haspopup="true" aria-expanded="false" title="Choisir une échéance">
-                <span id="task-deadline-pill-label">Pour le…</span>
-                <span class="deadline-pill-clear hidden" id="btn-task-deadline-clear" role="button" tabindex="0" title="Effacer l'échéance">×</span>
-              </button>
-              <div class="deadline-popover hidden" id="task-deadline-popover" role="menu">
-                <button class="deadline-opt" type="button" data-deadline-preset="today">Aujourd'hui</button>
-                <button class="deadline-opt" type="button" data-deadline-preset="tomorrow">Demain</button>
-                <button class="deadline-opt" type="button" data-deadline-preset="weekend">Ce week-end</button>
-                <button class="deadline-opt" type="button" data-deadline-preset="custom">Choisir une date…</button>
-              </div>
+        <!-- Sous-onglet 1 : À faire -->
+        <div class="subtab-pane active" id="tasks-pane-todo">
+          <div class="card composer-card">
+            <div class="composer-row">
               <input
-                type="date"
-                id="task-due-date-input"
-                class="deadline-native-input"
-                title="Échéance cible (optionnel)"
+                type="text"
+                id="task-input"
+                class="input input-lg"
+                placeholder="Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain"
+                autocomplete="off"
               />
-            </div>
-          </div>
-
-          <div class="task-options-bar" id="task-options-bar">
-            <div class="task-opt-group">
-              <span class="task-opt-label">Durée</span>
-              <div class="dur-pills" id="task-duration-pills">
-                <button class="dur-pill active" type="button" data-dur="">Auto</button>
-                <button class="dur-pill" type="button" data-dur="10">10m</button>
-                <button class="dur-pill" type="button" data-dur="15">15m</button>
-                <button class="dur-pill" type="button" data-dur="30">30m</button>
-                <button class="dur-pill" type="button" data-dur="45">45m</button>
-                <button class="dur-pill" type="button" data-dur="60">1h</button>
-                <button class="dur-pill" type="button" data-dur="90">1h30</button>
-                <button class="dur-pill" type="button" data-dur="120">2h</button>
-                <button class="dur-pill" type="button" data-dur="180">3h</button>
+              <div class="deadline-pill-wrap" id="task-deadline-wrap">
+                <button class="deadline-pill" id="btn-task-deadline-pill" type="button" aria-haspopup="true" aria-expanded="false" title="Choisir une échéance">
+                  <span id="task-deadline-pill-label">Pour le…</span>
+                  <span class="deadline-pill-clear hidden" id="btn-task-deadline-clear" role="button" tabindex="0" title="Effacer l'échéance">×</span>
+                </button>
+                <div class="deadline-popover hidden" id="task-deadline-popover" role="menu">
+                  <button class="deadline-opt" type="button" data-deadline-preset="today">Aujourd'hui</button>
+                  <button class="deadline-opt" type="button" data-deadline-preset="tomorrow">Demain</button>
+                  <button class="deadline-opt" type="button" data-deadline-preset="weekend">Ce week-end</button>
+                  <button class="deadline-opt" type="button" data-deadline-preset="custom">Choisir une date…</button>
+                </div>
+                <input
+                  type="date"
+                  id="task-due-date-input"
+                  class="deadline-native-input"
+                  title="Échéance cible (optionnel)"
+                />
               </div>
-              <input
-                type="number"
-                id="task-duration-input"
-                class="input input-compact"
-                min="5"
-                max="1440"
-                step="5"
-                placeholder="min"
-                title="Durée totale libre en minutes"
-              />
+              <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
+              <button class="btn btn-ghost btn-lg" id="btn-toggle-task-options" type="button" aria-expanded="false">+ Plus d'options</button>
             </div>
 
-            <div class="task-opt-group">
-              <span class="task-opt-label">Jour</span>
-              <div class="dur-pills" id="task-weekday-pills" role="group" aria-label="Jour souhaité">
-                <button class="dur-pill active" type="button" data-wd="">Auto</button>
-                <button class="dur-pill" type="button" data-wd="0">Lun</button>
-                <button class="dur-pill" type="button" data-wd="1">Mar</button>
-                <button class="dur-pill" type="button" data-wd="2">Mer</button>
-                <button class="dur-pill" type="button" data-wd="3">Jeu</button>
-                <button class="dur-pill" type="button" data-wd="4">Ven</button>
-                <button class="dur-pill" type="button" data-wd="5">Sam</button>
-                <button class="dur-pill" type="button" data-wd="6">Dim</button>
+            <div class="composer-advanced-drawer hidden" id="task-advanced-drawer">
+              <div class="composer-desc-row">
+                <input
+                  type="text"
+                  id="task-description-input"
+                  class="input"
+                  placeholder="Description / Contraintes de placement (optionnel : ex. Doit être fait 2-3 jours après rasage, peut se découper en 2 sessions)"
+                  autocomplete="off"
+                />
+                <select id="task-importance-select" class="input input-compact" title="Importance">
+                  <option value="high">Importance : Haute</option>
+                  <option value="normal" selected>Importance : Normale</option>
+                  <option value="low">Importance : Basse</option>
+                </select>
+              </div>
+
+              <div class="task-options-bar" id="task-options-bar">
+                <div class="task-opt-group">
+                  <span class="task-opt-label">Durée</span>
+                  <div class="dur-pills" id="task-duration-pills">
+                    <button class="dur-pill active" type="button" data-dur="">Auto</button>
+                    <button class="dur-pill" type="button" data-dur="10">10m</button>
+                    <button class="dur-pill" type="button" data-dur="15">15m</button>
+                    <button class="dur-pill" type="button" data-dur="30">30m</button>
+                    <button class="dur-pill" type="button" data-dur="45">45m</button>
+                    <button class="dur-pill" type="button" data-dur="60">1h</button>
+                    <button class="dur-pill" type="button" data-dur="90">1h30</button>
+                    <button class="dur-pill" type="button" data-dur="120">2h</button>
+                    <button class="dur-pill" type="button" data-dur="180">3h</button>
+                  </div>
+                  <input
+                    type="number"
+                    id="task-duration-input"
+                    class="input input-compact"
+                    min="5"
+                    max="1440"
+                    step="5"
+                    placeholder="min"
+                    title="Durée totale libre en minutes"
+                  />
+                </div>
+
+                <div class="task-opt-group">
+                  <span class="task-opt-label">Jour</span>
+                  <div class="dur-pills" id="task-weekday-pills" role="group" aria-label="Jour souhaité">
+                    <button class="dur-pill active" type="button" data-wd="">Auto</button>
+                    <button class="dur-pill" type="button" data-wd="0">Lun</button>
+                    <button class="dur-pill" type="button" data-wd="1">Mar</button>
+                    <button class="dur-pill" type="button" data-wd="2">Mer</button>
+                    <button class="dur-pill" type="button" data-wd="3">Jeu</button>
+                    <button class="dur-pill" type="button" data-wd="4">Ven</button>
+                    <button class="dur-pill" type="button" data-wd="5">Sam</button>
+                    <button class="dur-pill" type="button" data-wd="6">Dim</button>
+                  </div>
+                </div>
+
+                <div class="task-opt-group">
+                  <label class="task-opt-label" for="task-max-session">Max/bloc</label>
+                  <select id="task-max-session" class="input input-compact">
+                    <option value="">Sans limite</option>
+                    <option value="30">30 min</option>
+                    <option value="45">45 min</option>
+                    <option value="60">1h (60 min)</option>
+                    <option value="90">1h30</option>
+                    <option value="120">2h</option>
+                  </select>
+                </div>
+
+                <div class="task-opt-group">
+                  <label class="task-opt-label" for="task-cognitive-load">Charge</label>
+                  <select id="task-cognitive-load" class="input input-compact">
+                    <option value="light">Légère</option>
+                    <option value="medium" selected>Moyenne</option>
+                    <option value="heavy">Lourde</option>
+                  </select>
+                </div>
+
+                <div class="task-opt-group">
+                  <label class="task-opt-label" for="task-buffer-next">Marge avant év.</label>
+                  <input
+                    type="number"
+                    id="task-buffer-next"
+                    class="input input-compact"
+                    min="0"
+                    max="180"
+                    step="5"
+                    value="0"
+                    title="Marge minimale en minutes avant le prochain événement"
+                  />
+                </div>
+
+                <label class="task-check-opt">
+                  <input type="checkbox" id="task-avoid-after-courses" />
+                  <span>Pas après les cours</span>
+                </label>
+
+                <label class="task-check-opt">
+                  <input type="checkbox" id="task-free-days-only" />
+                  <span>Jours sans cours</span>
+                </label>
+
+                <label class="task-check-opt" title="Interdit dans un trou entre deux cours sur le campus">
+                  <input type="checkbox" id="task-requires-home" />
+                  <span>À domicile</span>
+                </label>
+              </div>
+
+              <div class="intensity-bar" id="work-intensity-bar">
+                <span class="task-opt-label">Rythme (14 j)</span>
+                <div class="intensity-pills" id="work-intensity-pills" role="group" aria-label="Rythme hebdomadaire">
+                  <button class="intensity-pill" type="button" data-intensity="relax" title="Dimanche libre · Samedi matin 1h30 max · Débordement semaine 2">
+                    Relax · Week-end préservé
+                  </button>
+                  <button class="intensity-pill active" type="button" data-intensity="balanced" title="3h max le week-end · Un après-midi libre · Débordement semaine 2">
+                    Équilibré
+                  </button>
+                  <button class="intensity-pill" type="button" data-intensity="productive" title="Davantage de créneaux de révision autorisés le week-end">
+                    Semaine productive
+                  </button>
+                </div>
+              </div>
+
+              <div class="examples-bar">
+                <span class="examples-label">Exemples :</span>
+                <button class="chip" type="button" data-example="Finir le compte-rendu de TP 1h30 avant jeudi">+ Finir le compte-rendu de TP 1h30 avant jeudi</button>
+                <button class="chip" type="button" data-example="Faire les courses 1h demain en fin d'aprèm">+ Faire les courses 1h demain en fin d'aprèm</button>
+                <button class="chip" type="button" data-example="Préparer ma présentation 2h avant vendredi">+ Préparer ma présentation 2h avant vendredi</button>
               </div>
             </div>
 
-            <div class="task-opt-group">
-              <label class="task-opt-label" for="task-max-session">Max/bloc</label>
-              <select id="task-max-session" class="input input-compact">
-                <option value="">Sans limite</option>
-                <option value="30">30 min</option>
-                <option value="45">45 min</option>
-                <option value="60">1h (60 min)</option>
-                <option value="90">1h30</option>
-                <option value="120">2h</option>
-              </select>
-            </div>
-
-            <div class="task-opt-group">
-              <label class="task-opt-label" for="task-cognitive-load">Charge</label>
-              <select id="task-cognitive-load" class="input input-compact">
-                <option value="light">Légère</option>
-                <option value="medium" selected>Moyenne</option>
-                <option value="heavy">Lourde</option>
-              </select>
-            </div>
-
-            <div class="task-opt-group">
-              <label class="task-opt-label" for="task-buffer-next">Marge avant év.</label>
-              <input
-                type="number"
-                id="task-buffer-next"
-                class="input input-compact"
-                min="0"
-                max="180"
-                step="5"
-                value="0"
-                title="Marge minimale en minutes avant le prochain événement"
-              />
-            </div>
-
-            <label class="task-check-opt">
-              <input type="checkbox" id="task-avoid-after-courses" />
-              <span>Pas après les cours</span>
-            </label>
-
-            <label class="task-check-opt">
-              <input type="checkbox" id="task-free-days-only" />
-              <span>Jours sans cours</span>
-            </label>
-
-            <label class="task-check-opt" title="Interdit dans un trou entre deux cours sur le campus">
-              <input type="checkbox" id="task-requires-home" />
-              <span>À domicile</span>
-            </label>
-          </div>
-
-          <div class="intensity-bar" id="work-intensity-bar">
-            <span class="task-opt-label">Rythme (14 j)</span>
-            <div class="intensity-pills" id="work-intensity-pills" role="group" aria-label="Rythme hebdomadaire">
-              <button class="intensity-pill" type="button" data-intensity="relax" title="Dimanche libre · Samedi matin 1h30 max · Débordement semaine 2">
-                Relax · Week-end préservé
-              </button>
-              <button class="intensity-pill active" type="button" data-intensity="balanced" title="3h max le week-end · Un après-midi libre · Débordement semaine 2">
-                Équilibré
-              </button>
-              <button class="intensity-pill" type="button" data-intensity="productive" title="Davantage de créneaux de révision autorisés le week-end">
-                Semaine productive
-              </button>
+            <div class="composer-footer">
+              <span class="footer-hint">Clique sur « + Plus d'options » pour régler durée, charge, contraintes ou rythme.</span>
+              <div class="composer-generate-actions">
+                <button class="btn btn-secondary" id="btn-generate-local" type="button" title="Place tes tâches instantanément sans attendre l'API IA">
+                  Planning instantané (sans IA)
+                </button>
+                <button class="btn btn-primary" id="btn-generate-ai" type="button">
+                  <span class="btn-spinner hidden" id="generate-spinner"></span>
+                  <span id="generate-btn-label">Générer mon planning avec l'IA</span>
+                </button>
+                <button class="btn btn-danger-soft hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente IA et basculer immédiatement sur le moteur local">
+                  Arrêter · Mode rapide
+                </button>
+              </div>
             </div>
           </div>
 
-          <div class="composer-footer">
-            <div class="examples-bar">
-              <span class="examples-label">Exemples :</span>
-              <button class="chip" type="button" data-example="Finir le compte-rendu de TP 1h30 avant jeudi">+ Finir le compte-rendu de TP 1h30 avant jeudi</button>
-              <button class="chip" type="button" data-example="Faire les courses 1h demain en fin d'aprèm">+ Faire les courses 1h demain en fin d'aprèm</button>
-              <button class="chip" type="button" data-example="Préparer ma présentation 2h avant vendredi">+ Préparer ma présentation 2h avant vendredi</button>
+          <div class="split-grid">
+            <!-- Colonne gauche : Tâches + Alertes -->
+            <div class="card split-panel">
+              <div class="panel-header">
+                <h2 id="tasks-list-title">Tâches à planifier (0)</h2>
+                <button class="btn-link" id="btn-clear-tasks" type="button">Tout vider</button>
+              </div>
+              <div class="panel-scroll" id="tasks-list-container"></div>
             </div>
-            <div class="composer-generate-actions">
-              <button class="btn btn-secondary" id="btn-generate-local" type="button" title="Place tes tâches instantanément sans attendre l'API IA">
-                Planning instantané (sans IA)
-              </button>
-              <button class="btn btn-primary" id="btn-generate-ai" type="button">
-                <span class="btn-spinner hidden" id="generate-spinner"></span>
-                <span id="generate-btn-label">Générer mon planning avec l'IA</span>
-              </button>
-              <button class="btn btn-danger-soft hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente IA et basculer immédiatement sur le moteur local">
-                Arrêter · Mode rapide
-              </button>
+
+            <!-- Colonne droite : Propositions IA & Prochains événements -->
+            <div class="card split-panel">
+              <div class="panel-header">
+                <h2 id="tasks-right-panel-title">Propositions IA &amp; Prochains événements</h2>
+                <button class="btn-link" id="btn-toggle-all-proposals" type="button">Tout cocher</button>
+              </div>
+              <div class="ai-summary-banner hidden" id="ai-summary-banner"></div>
+              <div class="panel-scroll" id="proposals-list-container"></div>
+              <div class="tasks-upcoming-box" id="tasks-upcoming-wrapper">
+                <div class="today-section-label">Prochains événements</div>
+                <div id="tasks-upcoming-list"></div>
+              </div>
             </div>
           </div>
+
+          <footer class="tasks-footer">
+            <span class="footer-hint" id="tasks-footer-hint">Aucun événement n'est ajouté à Google Calendar avant ta validation.</span>
+            <button class="btn btn-cta-muted" id="btn-confirm-proposals" type="button" disabled>
+              <span class="btn-spinner hidden" id="confirm-spinner"></span>
+              <span id="confirm-btn-label">Valider et ajouter à mon Google Agenda</span>
+            </button>
+          </footer>
         </div>
 
-        <div class="split-grid">
-          <!-- Colonne gauche : Tâches + Alertes -->
-          <div class="card split-panel">
-            <div class="panel-header">
-              <h2 id="tasks-list-title">Tâches à planifier (0)</h2>
-              <button class="btn-link" id="btn-clear-tasks" type="button">Tout vider</button>
+        <!-- Sous-onglet 2 : Planche d'idées en vrac -->
+        <div class="subtab-pane" id="tasks-pane-ideas">
+          <div class="card composer-card">
+            <div class="composer-row" style="margin-bottom: 0;">
+              <input
+                type="text"
+                id="idea-quick-input"
+                class="input input-lg"
+                placeholder="Dépose une idée en vrac (sans date ni durée)..."
+                autocomplete="off"
+              />
+              <button class="btn btn-primary btn-lg" id="btn-add-idea-inline" type="button">Ajouter l'idée</button>
             </div>
-            <div class="panel-scroll" id="tasks-list-container"></div>
           </div>
 
-          <!-- Colonne droite : Propositions IA -->
-          <div class="card split-panel">
+          <div class="card split-panel" style="flex: 1;">
             <div class="panel-header">
-              <h2>Prévisualisation des créneaux IA</h2>
-              <button class="btn-link" id="btn-toggle-all-proposals" type="button">Tout cocher</button>
+              <h2 id="ideas-board-title">Planche d'idées (0)</h2>
+              <span class="hint-text">Notes libres à convertir en tâche quand tu es prêt</span>
             </div>
-            <div class="ai-summary-banner hidden" id="ai-summary-banner"></div>
-            <div class="panel-scroll" id="proposals-list-container"></div>
+            <div class="panel-scroll" id="ideas-board-list"></div>
           </div>
         </div>
-
-        <footer class="tasks-footer">
-          <span class="footer-hint" id="tasks-footer-hint">Aucun événement n'est ajouté à Google Calendar avant ta validation.</span>
-          <button class="btn btn-cta-muted" id="btn-confirm-proposals" type="button" disabled>
-            <span class="btn-spinner hidden" id="confirm-spinner"></span>
-            <span id="confirm-btn-label">Valider et ajouter à mon Google Agenda</span>
-          </button>
-        </footer>
       </section>
 
-      <!-- ========== VIEW 2 : PLANNING 7 JOURS ========== -->
+      <!-- ========== VIEW 3 : SEMAINE (GRILLE 7 JOURS + TIROIR LATÉRAL REPLIABLE) ========== -->
       <section class="view" id="view-planning">
         <header class="page-header planning-header">
           <div>
-            <h1>Planning hebdomadaire</h1>
+            <h1>Semaine</h1>
             <div class="week-nav-bar" id="week-nav-bar">
               <button class="btn btn-secondary btn-icon" id="btn-week-prev" type="button" title="Semaine précédente" aria-label="Semaine précédente">‹</button>
               <span class="week-nav-label" id="planning-range-label">Synchronisation en cours…</span>
@@ -401,102 +435,118 @@
             </div>
           </div>
           <div class="planning-header-actions">
-            <button
-              class="btn btn-dynamic-soft btn-sm"
-              id="btn-planning-permanent-rules"
-              type="button"
-              title="Configurer un cours ou une tâche permanente (ex. Cours Complétude avec Louanne chaque lundi après le dernier cours)"
-            >
-              Cours &amp; Tâches permanents (ex. Louanne le lundi)
+            <button class="btn btn-secondary btn-sm" id="btn-toggle-week-drawer" type="button" aria-expanded="false">
+              Filtres &amp; Routines <span class="pill pill-neutral" id="routines-count-badge">0 habitude</span>
             </button>
-            <label class="toggle-control">
-              <input type="checkbox" id="toggle-extra-constraints" />
-              <span class="toggle-track"><span class="toggle-thumb"></span></span>
-              <span class="toggle-label">Afficher sommeil &amp; repas</span>
-            </label>
           </div>
         </header>
-
-        <div class="legend-bar">
-          <span class="pill pill-course">Cours UPHF</span>
-          <span class="pill pill-personal">Perso Google</span>
-          <span class="pill pill-commute">Trajets</span>
-          <span class="pill pill-dynamic">Récurrent dynamique</span>
-          <span class="pill pill-routine">Routine</span>
-          <span class="pill pill-courses">Courses</span>
-          <span class="pill pill-ai">Propositions IA</span>
-          <span class="pill pill-party">Lendemain de soirée</span>
-          <span class="pill pill-holiday">Pause pédagogique</span>
-          <button class="btn btn-dynamic-soft btn-sm hidden" id="btn-planning-sync-dynamic" type="button">
-            Synchroniser récurrents Google
-          </button>
-          <div class="impromptu-inline-bar">
-            <input
-              type="text"
-              id="impromptu-title-input"
-              class="input input-compact impromptu-input"
-              placeholder="Imprévu / Soirée (ex. Soirée samedi)"
-            />
-            <button class="btn btn-secondary btn-sm" id="btn-add-impromptu" type="button">+ Soirée / Imprévu</button>
-          </div>
-        </div>
 
         <div class="offline-banner hidden" id="planning-offline-banner">
           <span>Google Calendar n'est pas encore connecté — tes cours importés (.ics) s'affichent déjà dans la grille.</span>
           <button class="btn btn-primary btn-sm" id="btn-planning-open-settings" type="button">Configurer</button>
         </div>
 
-        <!-- Panneau Routines & Habitudes -->
-        <div class="card routines-card" id="card-routines">
-          <div class="routines-header">
-            <div class="routines-title-row">
-              <h2>Routines &amp; Habitudes</h2>
-              <span class="pill pill-routine" id="routines-count-badge">0 habitude</span>
-            </div>
-            <div class="routines-add-row">
-              <input
-                type="text"
-                id="routine-title-input"
-                class="input input-compact"
-                placeholder="Ex : 5 min de planche, Lire 15 min..."
-                autocomplete="off"
-              />
-              <input
-                type="number"
-                id="routine-duration-input"
-                class="input input-compact"
-                min="5"
-                max="120"
-                step="5"
-                value="10"
-                title="Durée en minutes"
-              />
-              <select id="routine-days-select" class="input input-compact">
-                <option value="all" selected>Tous les jours</option>
-                <option value="weekdays">Lun – Ven</option>
-                <option value="weekend">Week-end</option>
-              </select>
-              <label class="task-check-opt" title="Réserver automatiquement un micro-créneau léger dans le planning">
-                <input type="checkbox" id="routine-auto-schedule" />
-                <span>Auto-planifier</span>
-              </label>
-              <button class="btn btn-secondary btn-sm" id="btn-add-routine" type="button">+ Ajouter</button>
-            </div>
+        <div class="planning-workspace">
+          <div class="week-grid-scroll">
+            <div class="week-grid" id="week-grid"></div>
           </div>
-          <div class="routines-list" id="routines-tracker-list"></div>
-        </div>
 
-        <div class="week-grid-scroll">
-          <div class="week-grid" id="week-grid"></div>
+          <!-- Panneau latéral repliable : Filtres, Légende & Routines (fermé par défaut si 0 routine) -->
+          <aside class="card planning-side-drawer hidden" id="planning-side-drawer">
+            <div class="drawer-section">
+              <div class="drawer-section-head">
+                <h2>Filtres &amp; Affichage</h2>
+                <button class="icon-btn" id="btn-close-week-drawer" type="button" title="Fermer le panneau">✕</button>
+              </div>
+              <label class="toggle-control">
+                <input type="checkbox" id="toggle-extra-constraints" />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">Afficher sommeil &amp; repas</span>
+              </label>
+              <div class="legend-bar drawer-legend">
+                <span class="pill pill-course">Cours UPHF</span>
+                <span class="pill pill-personal">Perso Google</span>
+                <span class="pill pill-commute">Trajets</span>
+                <span class="pill pill-dynamic">Récurrent dynamique</span>
+                <span class="pill pill-routine">Routine</span>
+                <span class="pill pill-courses">Courses</span>
+                <span class="pill pill-ai">Propositions IA</span>
+                <span class="pill pill-party">Lendemain de soirée</span>
+                <span class="pill pill-holiday">Pause pédagogique</span>
+              </div>
+              <div class="btn-group">
+                <button
+                  class="btn btn-dynamic-soft btn-sm"
+                  id="btn-planning-permanent-rules"
+                  type="button"
+                  title="Configurer un cours ou une tâche permanente (ex. Cours Complétude avec Louanne chaque lundi après le dernier cours)"
+                >
+                  Cours &amp; Tâches permanents (ex. Louanne le lundi)
+                </button>
+                <button class="btn btn-dynamic-soft btn-sm hidden" id="btn-planning-sync-dynamic" type="button">
+                  Synchroniser récurrents Google
+                </button>
+              </div>
+              <div class="impromptu-inline-bar drawer-impromptu">
+                <input
+                  type="text"
+                  id="impromptu-title-input"
+                  class="input input-compact impromptu-input"
+                  placeholder="Imprévu / Soirée (ex. Soirée samedi)"
+                />
+                <button class="btn btn-secondary btn-sm" id="btn-add-impromptu" type="button">+ Soirée / Imprévu</button>
+              </div>
+            </div>
+
+            <div class="drawer-section" id="card-routines">
+              <div class="routines-header">
+                <div class="routines-title-row">
+                  <h2>Routines &amp; Habitudes</h2>
+                </div>
+                <div class="routines-add-row drawer-routines-form">
+                  <input
+                    type="text"
+                    id="routine-title-input"
+                    class="input input-compact"
+                    placeholder="Ex : 5 min de planche, Lire 15 min..."
+                    autocomplete="off"
+                  />
+                  <div class="drawer-routines-inline">
+                    <input
+                      type="number"
+                      id="routine-duration-input"
+                      class="input input-compact"
+                      min="5"
+                      max="120"
+                      step="5"
+                      value="10"
+                      title="Durée en minutes"
+                    />
+                    <select id="routine-days-select" class="input input-compact">
+                      <option value="all" selected>Tous les jours</option>
+                      <option value="weekdays">Lun – Ven</option>
+                      <option value="weekend">Week-end</option>
+                    </select>
+                  </div>
+                  <label class="task-check-opt" title="Réserver automatiquement un micro-créneau léger dans le planning">
+                    <input type="checkbox" id="routine-auto-schedule" />
+                    <span>Auto-planifier</span>
+                  </label>
+                  <button class="btn btn-secondary btn-sm" id="btn-add-routine" type="button">+ Ajouter</button>
+                </div>
+              </div>
+              <div class="routines-list" id="routines-tracker-list"></div>
+            </div>
+          </aside>
         </div>
       </section>
 
-      <!-- ========== VIEW 1b : AUJOURD'HUI (FOCUS, PRIORITÉS & AGENDA DU JOUR) ========== -->
-      <section class="view" id="view-overview">
+      <!-- ========== VIEW 1 : AUJOURD'HUI (ACCUEIL PAR DÉFAUT) ========== -->
+      <section class="view active" id="view-overview">
         <header class="page-header">
           <div>
             <h1>Aujourd'hui</h1>
-            <p class="page-subtitle">Qu'est-ce que je fais maintenant ? Focus immédiat, priorités du jour et agenda épuré.</p>
+            <p class="page-subtitle">Qu'est-ce que je fais maintenant ? Focus immédiat, validations et agenda du jour.</p>
           </div>
           <span class="pill pill-neutral" id="overview-summary-badge">Synchronisé</span>
         </header>
@@ -519,7 +569,11 @@
           <div class="card split-panel">
             <div class="panel-header">
               <h2 id="overview-todos-title">Priorités &amp; Tâches (0)</h2>
-              <button class="btn-link" id="btn-overview-add-redirect" type="button">+ Nouvelle tâche</button>
+              <button class="btn-link" id="btn-overview-add-redirect" type="button">Voir tout →</button>
+            </div>
+            <div class="today-quick-add-row">
+              <input type="text" id="today-quick-task-input" class="input" placeholder="Saisie rapide d'une tâche..." autocomplete="off" />
+              <button class="btn btn-secondary btn-sm" id="btn-today-quick-add" type="button">+ Ajouter</button>
             </div>
             <div class="panel-scroll" id="overview-todos-list"></div>
           </div>
@@ -534,201 +588,309 @@
         </div>
       </section>
 
-      <!-- ========== VIEW 2b : COURSES & TRAJET ========== -->
+      <!-- ========== VIEW 4 : COURSES & RDV (3 SOUS-ONGLETS : LISTE / DRIVE AUTO / RENDEZ-VOUS) ========== -->
       <section class="view" id="view-groceries">
         <header class="page-header">
           <div>
-            <h1>Courses &amp; Trajet multi-magasins</h1>
-            <p class="page-subtitle">Prépare ton menu de la semaine ou associe tes articles à tes magasins favoris — l'IA génère les ingrédients, trie par rayons et optimise la boucle.</p>
+            <h1>Courses &amp; Rendez-vous</h1>
+            <p class="page-subtitle">Liste de courses, panier Drive récurrent et rendez-vous externes regroupés en un seul espace.</p>
           </div>
-          <select id="sel-grocery-departure" class="input" style="width: auto; min-width: 220px;">
-            <option value="auto">Départ auto (fin de cours ou domicile)</option>
-            <option value="home">Départ : 14 rue Jean Bernier</option>
-          </select>
+          <div class="header-right-cluster">
+            <div class="subtab-bar" id="groceries-subtabs" role="tablist" aria-label="Sous-onglets Courses et RDV">
+              <button class="subtab-btn active" type="button" role="tab" data-groceries-subtab="list" aria-selected="true">Liste</button>
+              <button class="subtab-btn" type="button" role="tab" data-groceries-subtab="drive" aria-selected="false">Drive auto</button>
+              <button class="subtab-btn" type="button" role="tab" data-groceries-subtab="appointments" aria-selected="false">Rendez-vous</button>
+            </div>
+            <select id="sel-grocery-departure" class="input" style="width: auto; min-width: 200px;">
+              <option value="auto">Départ auto (fin de cours ou domicile)</option>
+              <option value="home">Départ : 14 rue Jean Bernier</option>
+            </select>
+          </div>
         </header>
 
-        <!-- Menu de la semaine -> Liste de courses -->
-        <div class="card meal-plan-card" id="card-meal-plan">
-          <div class="card-head-row">
-            <div>
-              <h2>Menu de la semaine → Liste de courses</h2>
-              <p class="card-desc">Saisis tes plats (déjeuners / dîners &amp; portions) ou demande des idées à l'IA pour extraire les ingrédients par magasin.</p>
-            </div>
-            <button class="btn btn-secondary btn-sm" id="btn-suggest-meals" type="button">
-              <span class="btn-spinner hidden" id="suggest-meals-spinner"></span>
-              <span>✨ Suggérer un menu IA</span>
-            </button>
-          </div>
-
-          <div class="meal-add-row">
-            <input
-              type="text"
-              id="meal-dish-input"
-              class="input"
-              placeholder="Plat (ex : Poulet curry riz, Pâtes bolognaise, Quiche lorraine...)"
-              autocomplete="off"
-            />
-            <select id="meal-type-select" class="input">
-              <option value="dinner" selected>Dîner</option>
-              <option value="lunch">Déjeuner</option>
-            </select>
-            <input
-              type="number"
-              id="meal-servings-input"
-              class="input"
-              min="1"
-              max="12"
-              value="2"
-              title="Nombre de portions"
-            />
-            <button class="btn btn-secondary" id="btn-add-meal" type="button">Ajouter plat</button>
-          </div>
-
-          <div class="composer-footer">
-            <div class="examples-bar">
-              <span class="examples-label">Idées :</span>
-              <button class="chip meal-chip" type="button" data-dish="Poulet curry riz" data-type="dinner" data-servings="2">+ Poulet curry riz</button>
-              <button class="chip meal-chip" type="button" data-dish="Pâtes bolognaise" data-type="dinner" data-servings="2">+ Pâtes bolognaise</button>
-              <button class="chip meal-chip" type="button" data-dish="Poêlée de légumes & steaks hachés" data-type="lunch" data-servings="2">+ Poêlée &amp; steaks</button>
-              <button class="chip meal-chip" type="button" data-dish="Quiche lorraine" data-type="dinner" data-servings="4">+ Quiche lorraine</button>
-            </div>
-            <button class="btn btn-secondary btn-sm" id="btn-meals-to-groceries" type="button">
-              <span class="btn-spinner hidden" id="meals-groceries-spinner"></span>
-              <span id="meals-groceries-btn-label">Générer les ingrédients vers ma liste de courses</span>
-            </button>
-          </div>
-
-          <div class="meals-chips-list" id="meals-list-container"></div>
-
-          <!-- Aperçu avant ajout définitif dans la liste de courses -->
-          <div class="meal-preview-box hidden" id="meal-ingredients-preview">
-            <div class="meal-preview-header">
-              <strong id="meal-preview-summary">Aperçu des ingrédients générés</strong>
-              <div class="btn-group">
-                <button class="btn btn-secondary btn-sm" id="btn-confirm-meal-groceries" type="button">Confirmer et ajouter à ma liste de courses</button>
-                <button class="btn btn-ghost btn-sm" id="btn-cancel-meal-preview" type="button">Annuler</button>
+        <!-- Sous-onglet 1 : Liste de courses + Menu de la semaine repliable -->
+        <div class="subtab-pane active" id="groceries-pane-list">
+          <div class="card composer-card">
+            <div class="grocery-add-row">
+              <div class="grocery-field">
+                <label class="field-label" for="grocery-item-input">Article</label>
+                <input
+                  type="text"
+                  id="grocery-item-input"
+                  class="input"
+                  placeholder="Article (ex : Poulet, Beurre, Steaks hachés)"
+                  autocomplete="off"
+                />
               </div>
+              <div class="grocery-field">
+                <label class="field-label" for="grocery-store-select">Magasin</label>
+                <select id="grocery-store-select" class="input"></select>
+              </div>
+              <div class="grocery-field">
+                <label class="field-label" for="grocery-qty-input">Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)</label>
+                <input
+                  type="text"
+                  id="grocery-qty-input"
+                  class="input"
+                  placeholder="ex: 500 g, 1 kg, 4 unités..."
+                  title="Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)"
+                  autocomplete="off"
+                />
+              </div>
+              <button class="btn btn-secondary grocery-add-btn" id="btn-add-grocery" type="button">Ajouter</button>
             </div>
-            <div class="meal-preview-items" id="meal-preview-list"></div>
-          </div>
-        </div>
 
-        <div class="card composer-card">
-          <div class="grocery-add-row">
-            <div class="grocery-field">
-              <label class="field-label" for="grocery-item-input">Article</label>
-              <input
-                type="text"
-                id="grocery-item-input"
-                class="input"
-                placeholder="Article (ex : Poulet, Beurre, Steaks hachés)"
-                autocomplete="off"
-              />
-            </div>
-            <div class="grocery-field">
-              <label class="field-label" for="grocery-store-select">Magasin</label>
-              <select id="grocery-store-select" class="input"></select>
-            </div>
-            <div class="grocery-field">
-              <label class="field-label" for="grocery-qty-input">Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)</label>
-              <input
-                type="text"
-                id="grocery-qty-input"
-                class="input"
-                placeholder="ex: 500 g, 1 kg, 4 unités..."
-                title="Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)"
-                autocomplete="off"
-              />
-            </div>
-            <button class="btn btn-secondary grocery-add-btn" id="btn-add-grocery" type="button">Ajouter</button>
-          </div>
-
-          <div class="composer-footer">
-            <div class="examples-bar">
-              <span class="examples-label">Rapide :</span>
-              <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500 g">+ Poulet → Otera</button>
-              <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="4 pièces">+ Steaks hachés → Picard</button>
-              <button class="chip grocery-chip" type="button" data-item="Lait demi-écrémé" data-store="E.Leclerc Express" data-qty="6 briques">+ Lait → E.Leclerc Express</button>
-              <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250 g">+ Beurre → Auchan</button>
-              <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1 kg">+ Pommes → Otera</button>
-            </div>
-            <button class="btn btn-primary" id="btn-optimize-groceries" type="button">
-              <span class="btn-spinner hidden" id="grocery-spinner"></span>
-              <span id="grocery-btn-label">Optimiser mes courses avec l'IA</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="split-grid">
-          <div class="card split-panel">
-            <div class="panel-header">
-              <h2 id="groceries-list-title">Liste d'articles (0)</h2>
-              <button class="btn-link" id="btn-clear-groceries" type="button">Tout vider</button>
-            </div>
-            <div class="panel-scroll" id="groceries-list-container"></div>
-          </div>
-
-          <div class="card split-panel">
-            <div class="panel-header">
-              <h2>Tournée optimale &amp; Rayons</h2>
-              <span class="pill pill-courses hidden" id="grocery-duration-badge"></span>
-            </div>
-            <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
-            <div class="panel-scroll" id="groceries-plan-container"></div>
-          </div>
-        </div>
-
-        <!-- Panier récurrent & automatisation Drive (Picnic / E.Leclerc Drive) -->
-        <div class="card settings-card drive-recurring-card" id="card-recurring-drive">
-          <div class="card-head-row">
-            <div>
-              <h2>Panier récurrent &amp; Drive (Picnic / E.Leclerc Drive)</h2>
-              <p class="card-desc">Gère tes articles habituels et lance le remplissage automatique du panier dans un navigateur persistant (tu gardes la main sur le créneau et le paiement).</p>
-            </div>
-            <div class="btn-group">
-              <select id="sel-drive-provider" class="input input-compact">
-                <option value="Picnic">Picnic</option>
-                <option value="E.Leclerc Drive">E.Leclerc Drive</option>
-              </select>
-              <button class="btn btn-secondary btn-sm" id="btn-launch-drive-cart" type="button">
-                <span class="btn-spinner hidden" id="drive-cart-spinner"></span>
-                <span id="drive-cart-btn-label">Lancer le remplissage automatique du panier</span>
+            <div class="composer-footer">
+              <div class="examples-bar">
+                <span class="examples-label">Rapide :</span>
+                <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500 g">+ Poulet → Otera</button>
+                <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="4 pièces">+ Steaks hachés → Picard</button>
+                <button class="chip grocery-chip" type="button" data-item="Lait demi-écrémé" data-store="E.Leclerc Express" data-qty="6 briques">+ Lait → E.Leclerc Express</button>
+                <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250 g">+ Beurre → Auchan</button>
+                <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1 kg">+ Pommes → Otera</button>
+              </div>
+              <button class="btn btn-primary" id="btn-optimize-groceries" type="button">
+                <span class="btn-spinner hidden" id="grocery-spinner"></span>
+                <span id="grocery-btn-label">Optimiser mes courses avec l'IA</span>
               </button>
             </div>
           </div>
 
-          <div class="drive-reminder-banner hidden" id="drive-reminder-banner">
-            <div class="drive-reminder-text" id="drive-reminder-text"></div>
-            <div class="drive-last-minute-row">
-              <input type="text" id="drive-last-minute-input" class="input input-compact" placeholder="Ajout de dernière minute (ex: Yaourts vanille)..." autocomplete="off" />
-              <button class="btn btn-secondary btn-sm" id="btn-drive-add-last-minute" type="button">+ Ajouter</button>
+          <div class="split-grid">
+            <div class="card split-panel">
+              <div class="panel-header">
+                <h2 id="groceries-list-title">Liste d'articles (0)</h2>
+                <button class="btn-link" id="btn-clear-groceries" type="button">Tout vider</button>
+              </div>
+              <div class="panel-scroll" id="groceries-list-container"></div>
+            </div>
+
+            <div class="card split-panel">
+              <div class="panel-header">
+                <h2>Tournée optimale &amp; Rayons</h2>
+                <span class="pill pill-courses hidden" id="grocery-duration-badge"></span>
+              </div>
+              <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
+              <div class="panel-scroll" id="groceries-plan-container"></div>
             </div>
           </div>
 
-          <div class="drive-add-row">
-            <input type="text" id="rec-grocery-name" class="input" placeholder="Article récurrent (ex : Lait demi-écrémé, Pain de mie, Œufs)" autocomplete="off" />
-            <input type="text" id="rec-grocery-qty" class="input" placeholder="Qté (ex: 6, 500 g)" autocomplete="off" />
-            <select id="rec-grocery-store" class="input">
-              <option value="Picnic">Picnic</option>
-              <option value="E.Leclerc Drive">E.Leclerc Drive</option>
-            </select>
-            <select id="rec-grocery-freq" class="input">
-              <option value="weekly">Hebdomadaire</option>
-              <option value="biweekly">Toutes les 2 sem.</option>
-              <option value="monthly">Mensuel</option>
-            </select>
-            <button class="btn btn-secondary" id="btn-add-rec-grocery" type="button">+ Récurrent</button>
+          <!-- Générateur de menu de la semaine repliable -->
+          <details class="card collapsible-card" id="meal-plan-details">
+            <summary class="collapsible-card-summary">
+              <span>Menu de la semaine → Liste de courses (générateur IA)</span>
+            </summary>
+            <div class="meal-plan-card" id="card-meal-plan">
+              <div class="card-head-row">
+                <div>
+                  <h2>Menu de la semaine → Liste de courses</h2>
+                  <p class="card-desc">Saisis tes plats (déjeuners / dîners &amp; portions) ou demande des idées à l'IA pour extraire les ingrédients par magasin.</p>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="btn-suggest-meals" type="button">
+                  <span class="btn-spinner hidden" id="suggest-meals-spinner"></span>
+                  <span>✨ Suggérer un menu IA</span>
+                </button>
+              </div>
+
+              <div class="meal-add-row">
+                <input
+                  type="text"
+                  id="meal-dish-input"
+                  class="input"
+                  placeholder="Plat (ex : Poulet curry riz, Pâtes bolognaise, Quiche lorraine...)"
+                  autocomplete="off"
+                />
+                <select id="meal-type-select" class="input">
+                  <option value="dinner" selected>Dîner</option>
+                  <option value="lunch">Déjeuner</option>
+                </select>
+                <input
+                  type="number"
+                  id="meal-servings-input"
+                  class="input"
+                  min="1"
+                  max="12"
+                  value="2"
+                  title="Nombre de portions"
+                />
+                <button class="btn btn-secondary" id="btn-add-meal" type="button">Ajouter plat</button>
+              </div>
+
+              <div class="composer-footer">
+                <div class="examples-bar">
+                  <span class="examples-label">Idées :</span>
+                  <button class="chip meal-chip" type="button" data-dish="Poulet curry riz" data-type="dinner" data-servings="2">+ Poulet curry riz</button>
+                  <button class="chip meal-chip" type="button" data-dish="Pâtes bolognaise" data-type="dinner" data-servings="2">+ Pâtes bolognaise</button>
+                  <button class="chip meal-chip" type="button" data-dish="Poêlée de légumes & steaks hachés" data-type="lunch" data-servings="2">+ Poêlée &amp; steaks</button>
+                  <button class="chip meal-chip" type="button" data-dish="Quiche lorraine" data-type="dinner" data-servings="4">+ Quiche lorraine</button>
+                </div>
+                <button class="btn btn-secondary btn-sm" id="btn-meals-to-groceries" type="button">
+                  <span class="btn-spinner hidden" id="meals-groceries-spinner"></span>
+                  <span id="meals-groceries-btn-label">Générer les ingrédients vers ma liste de courses</span>
+                </button>
+              </div>
+
+              <div class="meals-chips-list" id="meals-list-container"></div>
+
+              <!-- Aperçu avant ajout définitif dans la liste de courses -->
+              <div class="meal-preview-box hidden" id="meal-ingredients-preview">
+                <div class="meal-preview-header">
+                  <strong id="meal-preview-summary">Aperçu des ingrédients générés</strong>
+                  <div class="btn-group">
+                    <button class="btn btn-secondary btn-sm" id="btn-confirm-meal-groceries" type="button">Confirmer et ajouter à ma liste de courses</button>
+                    <button class="btn btn-ghost btn-sm" id="btn-cancel-meal-preview" type="button">Annuler</button>
+                  </div>
+                </div>
+                <div class="meal-preview-items" id="meal-preview-list"></div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Sous-onglet 2 : Drive auto récurrent -->
+        <div class="subtab-pane" id="groceries-pane-drive">
+          <div class="card settings-card drive-recurring-card" id="card-recurring-drive" style="margin-top: 0;">
+            <div class="card-head-row">
+              <div>
+                <h2>Panier récurrent &amp; Drive (Picnic / E.Leclerc Drive)</h2>
+                <p class="card-desc">Gère tes articles habituels : les rappels avant envoi remontent automatiquement dans « À valider » sur Aujourd'hui.</p>
+              </div>
+              <div class="btn-group">
+                <select id="sel-drive-provider" class="input input-compact">
+                  <option value="Picnic">Picnic</option>
+                  <option value="E.Leclerc Drive">E.Leclerc Drive</option>
+                </select>
+                <button class="btn btn-primary btn-sm" id="btn-launch-drive-cart" type="button">
+                  <span class="btn-spinner hidden" id="drive-cart-spinner"></span>
+                  <span id="drive-cart-btn-label">Lancer le remplissage automatique du panier</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="drive-reminder-banner hidden" id="drive-reminder-banner">
+              <div class="drive-reminder-text" id="drive-reminder-text"></div>
+              <div class="drive-last-minute-row">
+                <input type="text" id="drive-last-minute-input" class="input input-compact" placeholder="Ajout de dernière minute (ex: Yaourts vanille)..." autocomplete="off" />
+                <button class="btn btn-secondary btn-sm" id="btn-drive-add-last-minute" type="button">+ Ajouter</button>
+              </div>
+            </div>
+
+            <div class="drive-add-row">
+              <input type="text" id="rec-grocery-name" class="input" placeholder="Article récurrent (ex : Lait demi-écrémé, Pain de mie, Œufs)" autocomplete="off" />
+              <input type="text" id="rec-grocery-qty" class="input" placeholder="Qté (ex: 6, 500 g)" autocomplete="off" />
+              <select id="rec-grocery-store" class="input">
+                <option value="Picnic">Picnic</option>
+                <option value="E.Leclerc Drive">E.Leclerc Drive</option>
+              </select>
+              <select id="rec-grocery-freq" class="input">
+                <option value="weekly">Hebdomadaire</option>
+                <option value="biweekly">Toutes les 2 sem.</option>
+                <option value="monthly">Mensuel</option>
+              </select>
+              <button class="btn btn-secondary" id="btn-add-rec-grocery" type="button">+ Récurrent</button>
+            </div>
+
+            <div class="drive-options-row">
+              <label class="task-check-opt">
+                <input type="checkbox" id="chk-drive-include-weekly" checked />
+                <span>Inclure aussi les ingrédients/articles de la semaine</span>
+              </label>
+            </div>
+
+            <div class="rec-groceries-list" id="rec-groceries-list"></div>
+            <div class="hint-text hidden" id="drive-cart-result-box"></div>
+          </div>
+        </div>
+
+        <!-- Sous-onglet 3 : Rendez-vous externes -->
+        <div class="subtab-pane" id="view-appointments">
+          <!-- Propositions proactives automatiques -->
+          <div class="card proactive-appts-card" id="card-proactive-appointments">
+            <div class="panel-header">
+              <h2>Propositions proactives (remontées aussi dans « À valider »)</h2>
+              <div class="btn-group">
+                <span class="pill pill-neutral" id="proactive-appts-badge">Analyse auto</span>
+                <button class="btn btn-secondary btn-sm" id="btn-preset-estheticienne" type="button">+ Modèle RDV Esthéticienne</button>
+              </div>
+            </div>
+            <div id="proactive-appointments-list"></div>
           </div>
 
-          <div class="drive-options-row">
-            <label class="task-check-opt">
-              <input type="checkbox" id="chk-drive-include-weekly" checked />
-              <span>Inclure aussi les ingrédients/articles de la semaine</span>
-            </label>
+          <div class="card composer-card" id="card-appointment-builder">
+            <div class="appt-quick-row">
+              <div class="field" style="flex: 1;">
+                <label for="appt-title-input">Intitulé du RDV</label>
+                <input type="text" id="appt-title-input" class="input" placeholder="Ex : RDV Épilation, Coiffeur, Dentiste..." />
+              </div>
+              <div class="field" style="width: 120px;">
+                <label for="appt-duration-input">Durée (min)</label>
+                <input type="number" id="appt-duration-input" class="input" min="15" max="240" step="5" value="45" />
+              </div>
+              <button class="btn btn-primary" id="btn-add-appointment-req" type="button" style="align-self: end;">+ Enregistrer la demande</button>
+            </div>
+
+            <details class="advanced-options-details">
+              <summary class="advanced-options-summary">+ Options avancées (prestataire, URL, plage horaire, créneaux collés)</summary>
+              <div class="advanced-options-body">
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="appt-provider-input">Prestataire / Institut</label>
+                    <input type="text" id="appt-provider-input" class="input" placeholder="Ex : Institut Valenciennes" />
+                  </div>
+                  <div class="field">
+                    <label for="appt-url-input">URL de réservation</label>
+                    <input type="url" id="appt-url-input" class="input" placeholder="https://www.planity.com/..." />
+                  </div>
+                </div>
+
+                <div class="appt-constraints-row">
+                  <div class="task-opt-group">
+                    <label class="task-opt-label" for="appt-window-days">Fenêtre (jours)</label>
+                    <input type="number" id="appt-window-days" class="input input-compact" min="1" max="60" value="14" />
+                  </div>
+                  <div class="task-opt-group">
+                    <label class="task-opt-label" for="appt-min-gap">Marge après RDV (min)</label>
+                    <input type="number" id="appt-min-gap" class="input input-compact" min="0" max="360" step="15" value="60" />
+                  </div>
+                  <div class="task-opt-group">
+                    <label class="task-opt-label" for="appt-pref-start">Plage</label>
+                    <input type="time" id="appt-pref-start" class="input input-compact" value="09:30" />
+                    <span class="hint-text">→</span>
+                    <input type="time" id="appt-pref-end" class="input input-compact" value="18:30" />
+                  </div>
+                  <label class="task-check-opt">
+                    <input type="checkbox" id="appt-no-courses-day" checked />
+                    <span>Journée sans cours uniquement</span>
+                  </label>
+                </div>
+
+                <div class="appt-paste-row">
+                  <textarea
+                    id="appt-pasted-slots"
+                    class="input"
+                    rows="2"
+                    placeholder="Créneaux de secours (optionnel — colle ici des disponibilités ex. 09/12 14:30, 10/12 16:00 si le navigateur headless n'est pas installé)"
+                  ></textarea>
+                </div>
+              </div>
+            </details>
           </div>
 
-          <div class="rec-groceries-list" id="rec-groceries-list"></div>
-          <div class="hint-text hidden" id="drive-cart-result-box"></div>
+          <div class="split-grid">
+            <div class="card split-panel">
+              <div class="panel-header">
+                <h2>Demandes de rendez-vous</h2>
+              </div>
+              <div class="panel-scroll" id="appointments-requests-list"></div>
+            </div>
+
+            <div class="card split-panel">
+              <div class="panel-header">
+                <h2>Créneaux optimaux détectés</h2>
+              </div>
+              <div class="panel-scroll" id="appointments-matches-list"></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1142,94 +1304,6 @@
             <span>Enregistrer les préférences</span>
           </button>
         </footer>
-      </section>
-
-      <!-- ========== VIEW 2c : RENDEZ-VOUS EXTERNES ========== -->
-      <section class="view" id="view-appointments">
-        <header class="page-header">
-          <div>
-            <h1>Rendez-vous externes intelligents</h1>
-            <p class="page-subtitle">Croise les créneaux disponibles (Planity, Treatwell ou créneaux collés) avec tes cours, trajets Transvilles et marges de confort.</p>
-          </div>
-          <button class="btn btn-secondary btn-sm" id="btn-preset-estheticienne" type="button">+ Modèle RDV Esthéticienne</button>
-        </header>
-
-        <!-- Propositions proactives automatiques -->
-        <div class="card proactive-appts-card" id="card-proactive-appointments">
-          <div class="panel-header">
-            <h2>Propositions proactives (journées libres &amp; institut)</h2>
-            <span class="pill pill-ai" id="proactive-appts-badge">Analyse auto</span>
-          </div>
-          <div id="proactive-appointments-list"></div>
-        </div>
-
-        <div class="card composer-card" id="card-appointment-builder">
-          <div class="form-grid-4">
-            <div class="field">
-              <label for="appt-title-input">Intitulé du RDV</label>
-              <input type="text" id="appt-title-input" class="input" placeholder="Ex : RDV Épilation" />
-            </div>
-            <div class="field">
-              <label for="appt-provider-input">Prestataire / Institut</label>
-              <input type="text" id="appt-provider-input" class="input" placeholder="Ex : Institut Valenciennes" />
-            </div>
-            <div class="field">
-              <label for="appt-url-input">URL de réservation</label>
-              <input type="url" id="appt-url-input" class="input" placeholder="https://www.planity.com/..." />
-            </div>
-            <div class="field">
-              <label for="appt-duration-input">Durée (min)</label>
-              <input type="number" id="appt-duration-input" class="input" min="15" max="240" step="5" value="45" />
-            </div>
-          </div>
-
-          <div class="appt-constraints-row">
-            <div class="task-opt-group">
-              <label class="task-opt-label" for="appt-window-days">Fenêtre (jours)</label>
-              <input type="number" id="appt-window-days" class="input input-compact" min="1" max="60" value="14" />
-            </div>
-            <div class="task-opt-group">
-              <label class="task-opt-label" for="appt-min-gap">Marge après RDV (min)</label>
-              <input type="number" id="appt-min-gap" class="input input-compact" min="0" max="360" step="15" value="60" />
-            </div>
-            <div class="task-opt-group">
-              <label class="task-opt-label" for="appt-pref-start">Plage</label>
-              <input type="time" id="appt-pref-start" class="input input-compact" value="09:30" />
-              <span class="hint-text">→</span>
-              <input type="time" id="appt-pref-end" class="input input-compact" value="18:30" />
-            </div>
-            <label class="task-check-opt">
-              <input type="checkbox" id="appt-no-courses-day" checked />
-              <span>Journée sans cours uniquement</span>
-            </label>
-            <button class="btn btn-primary btn-sm" id="btn-add-appointment-req" type="button">+ Enregistrer la demande</button>
-          </div>
-
-          <div class="appt-paste-row">
-            <textarea
-              id="appt-pasted-slots"
-              class="input"
-              rows="2"
-              placeholder="Créneaux de secours (optionnel — colle ici des disponibilités ex. 09/12 14:30, 10/12 16:00 si le navigateur headless n'est pas installé)"
-            ></textarea>
-          </div>
-        </div>
-
-        <div class="split-grid">
-          <div class="card split-panel">
-            <div class="panel-header">
-              <h2>Demandes de rendez-vous</h2>
-            </div>
-            <div class="panel-scroll" id="appointments-requests-list"></div>
-          </div>
-
-          <div class="card split-panel">
-            <div class="panel-header">
-              <h2>Créneaux optimaux détectés</h2>
-            </div>
-            <div class="panel-scroll" id="appointments-matches-list"></div>
-          </div>
-        </div>
       </section>
       </div>
     </main>

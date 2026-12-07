@@ -734,7 +734,7 @@ def test_v1_full_ui_integrity_and_edt_auto_import_on_startup_and_refresh(
     assert js_dom_ids - html_ids == set()
 
     nav_views = re.findall(r'data-view="([^"]+)"', html)
-    assert nav_views == ["tasks", "overview", "planning", "groceries", "appointments", "settings"]
+    assert nav_views == ["overview", "tasks", "planning", "groceries", "settings"]
     assert all(f"view-{v}" in html_ids for v in nav_views)
 
     api_calls = set(re.findall(r'callApi\("([^"]+)"', js))

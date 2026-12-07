@@ -19,7 +19,10 @@
   };
 
   const state = {
-    activeView: "tasks",
+    activeView: "overview",
+    tasksSubtab: "todo",
+    groceriesSubtab: "list",
+    weekDrawerUserToggled: false,
     config: null,
     googleConnected: false,
     googleEmail: null,
@@ -129,19 +132,67 @@
   }
 
   // =========================================================================
-  // Navigation fluide entre les 3 vues
+  // Navigation fluide entre les 5 vues + sous-onglets
   // =========================================================================
 
-  function navigate(viewKey) {
-    if (state.activeView === viewKey) return;
-    state.activeView = viewKey;
+  function setTasksSubtab(tabKey) {
+    const key = tabKey === "ideas" ? "ideas" : "todo";
+    state.tasksSubtab = key;
+    document.querySelectorAll("#tasks-subtabs .subtab-btn").forEach((b) => {
+      const active = b.dataset.tasksSubtab === key;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if ($("tasks-pane-todo")) $("tasks-pane-todo").classList.toggle("active", key === "todo");
+    if ($("tasks-pane-ideas")) $("tasks-pane-ideas").classList.toggle("active", key === "ideas");
+  }
 
-    document.querySelectorAll(".nav-item").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.view === viewKey);
+  function setGroceriesSubtab(tabKey) {
+    const valid = { list: 1, drive: 1, appointments: 1 };
+    const key = valid[tabKey] ? tabKey : "list";
+    state.groceriesSubtab = key;
+    document.querySelectorAll("#groceries-subtabs .subtab-btn").forEach((b) => {
+      const active = b.dataset.groceriesSubtab === key;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
     });
-    document.querySelectorAll(".view").forEach((sec) => {
-      sec.classList.toggle("active", sec.id === `view-${viewKey}`);
-    });
+    if ($("groceries-pane-list")) $("groceries-pane-list").classList.toggle("active", key === "list");
+    if ($("groceries-pane-drive")) $("groceries-pane-drive").classList.toggle("active", key === "drive");
+    if ($("view-appointments")) $("view-appointments").classList.toggle("active", key === "appointments");
+    if ($("sel-grocery-departure")) {
+      $("sel-grocery-departure").classList.toggle("hidden", key !== "list");
+    }
+  }
+
+  function setWeekDrawerOpen(open, userAction = false) {
+    if (userAction) state.weekDrawerUserToggled = true;
+    const drawer = $("planning-side-drawer");
+    const btn = $("btn-toggle-week-drawer");
+    if (drawer) drawer.classList.toggle("hidden", !open);
+    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function navigate(viewKey, subtab = null) {
+    let targetView = viewKey;
+    let targetSubtab = subtab;
+    if (targetView === "appointments") {
+      targetView = "groceries";
+      targetSubtab = "appointments";
+    }
+    if (state.activeView !== targetView) {
+      state.activeView = targetView;
+      document.querySelectorAll(".nav-item").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.view === targetView);
+      });
+      document.querySelectorAll(".view").forEach((sec) => {
+        sec.classList.toggle("active", sec.id === `view-${targetView}`);
+      });
+    }
+    if (targetView === "tasks" && targetSubtab) {
+      setTasksSubtab(targetSubtab);
+    } else if (targetView === "groceries" && targetSubtab) {
+      setGroceriesSubtab(targetSubtab);
+    }
   }
 
   // =========================================================================
@@ -242,9 +293,13 @@
     renderSidebarStatus();
     renderWeekGrid();
     renderOverviewPanel();
+    renderIdeasBoard();
     renderProactiveAppointments();
     renderDriveReminder();
     renderRoutinesPanel();
+    if (!state.weekDrawerUserToggled) {
+      setWeekDrawerOpen(false, false);
+    }
     renderSettingsGoogleStatus();
     renderSettingsVoiceInbox();
     renderTransvillesStatus();
@@ -934,14 +989,35 @@
       .join("");
   }
 
+  function closeAllEventMenus() {
+    document.querySelectorAll("#week-grid .event-more-wrap.is-open").forEach((wrap) => {
+      wrap.classList.remove("is-open");
+      const m = wrap.querySelector(".event-more-menu");
+      if (m) m.classList.add("hidden");
+    });
+  }
+
   function renderEventPillHtml(item) {
     const extraCls = item.is_extra_constraint ? "extra-constraint" : "";
     const subHtml = item.subtitle
       ? `<div class="event-sub">${escapeHtml(item.subtitle)}</div>`
       : "";
-    const postponeBtnHtml = item.can_postpone
-      ? `<button
-           class="btn-postpone btn-postpone-mini"
+    const menuItems = [];
+    if (item.can_dismiss && item.dismiss_key) {
+      menuItems.push(
+        `<button
+           class="event-more-item danger"
+           type="button"
+           data-action="dismiss-course"
+           data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+           data-title="${escapeHtml(item.title || item.display_title)}"
+         >Annuler / Masquer ce cours</button>`
+      );
+    }
+    if (item.can_postpone) {
+      menuItems.push(
+        `<button
+           class="event-more-item"
            type="button"
            data-action="postpone-event"
            data-event-id="${escapeHtml(item.id)}"
@@ -949,24 +1025,22 @@
            data-title="${escapeHtml(item.title || item.display_title)}"
            data-start-iso="${escapeHtml(item.start_iso || "")}"
            data-end-iso="${escapeHtml(item.end_iso || "")}"
-           title="Reporter sur le prochain créneau libre compatible"
          >Reporter</button>`
-      : "";
-    const dismissBtnHtml = item.can_dismiss && item.dismiss_key
-      ? `<button
-           class="btn-dismiss-course"
-           type="button"
-           data-action="dismiss-course"
-           data-dismiss-key="${escapeHtml(item.dismiss_key)}"
-           data-title="${escapeHtml(item.title || item.display_title)}"
-           title="Annuler / masquer ce cours de l'emploi du temps et libérer le créneau"
-         >Masquer</button>`
+      );
+    }
+    const moreMenuHtml = menuItems.length > 0
+      ? `
+          <div class="event-more-wrap">
+            <button class="event-more-btn" type="button" data-action="toggle-event-menu" title="Options" aria-label="Options">···</button>
+            <div class="event-more-menu hidden">${menuItems.join("")}</div>
+          </div>
+        `
       : "";
     return `
       <div class="event-pill cat-${escapeHtml(item.category)} ${extraCls}">
         <div class="event-pill-top">
           <div class="event-time">${escapeHtml(item.time_label)}</div>
-          <div class="event-pill-actions">${postponeBtnHtml}${dismissBtnHtml}</div>
+          <div class="event-pill-actions">${moreMenuHtml}</div>
         </div>
         <div class="event-title">${escapeHtml(item.display_title)}</div>
         ${subHtml}
@@ -1914,8 +1988,8 @@
     if (state.groceryItems.length === 0) {
       container.innerHTML = `
         <div class="empty-state">
-          Aucun article ajouté pour le moment.<br />
-          Ajoute tes produits avec leur magasin ci-dessus ou clique sur un exemple rapide.
+          Ta liste de courses est vide pour le moment.<br />
+          <button class="btn btn-secondary btn-sm" type="button" data-grocery-empty-focus style="margin-top:10px;">+ Ajouter un premier article</button>
         </div>
       `;
       return;
@@ -2772,7 +2846,40 @@
         `);
       }
       upcomingContainer.innerHTML = chunks.join("");
+      if ($("tasks-upcoming-list")) {
+        $("tasks-upcoming-list").innerHTML = chunks.slice(0, 12).join("");
+      }
     }
+    if (upcoming.length === 0 && $("tasks-upcoming-list")) {
+      $("tasks-upcoming-list").innerHTML = `<div class="empty-state">Aucun événement à venir.</div>`;
+    }
+  }
+
+  function renderIdeasBoard() {
+    const listEl = $("ideas-board-list");
+    const titleEl = $("ideas-board-title");
+    const tabCount = $("ideas-tab-count");
+    const ideas = state.ideaNotes || [];
+    if (tabCount) tabCount.textContent = String(ideas.length);
+    if (titleEl) titleEl.textContent = `Planche d'idées (${ideas.length})`;
+    if (!listEl) return;
+    if (ideas.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">Aucune idée enregistrée pour le moment — note une pensée libre ci-dessus pour la convertir en tâche plus tard.</div>`;
+      return;
+    }
+    listEl.innerHTML = ideas
+      .map(
+        (note) => `
+          <div class="idea-row" data-idea-id="${escapeHtml(note.id)}">
+            <span class="idea-text">${escapeHtml(note.text)}</span>
+            <div class="idea-actions">
+              <button class="btn btn-secondary btn-sm" type="button" data-idea-action="promote" data-idea-id="${escapeHtml(note.id)}">Convertir en tâche</button>
+              <button class="icon-btn danger" type="button" data-idea-action="delete" data-idea-id="${escapeHtml(note.id)}" title="Supprimer">✕</button>
+            </div>
+          </div>
+        `
+      )
+      .join("");
   }
 
   // =========================================================================
@@ -2883,6 +2990,7 @@
         const data = await callApi("delete_idea_note", ideaId);
         state.ideaNotes = data.idea_notes || [];
         renderOverviewPanel();
+        renderIdeasBoard();
         showToast("Idée supprimée.", "info", 2200);
       } else if (action === "promote") {
         const data = await callApi("promote_idea_to_task", ideaId);
@@ -2892,7 +3000,8 @@
         }
         renderTasksList();
         renderOverviewPanel();
-        showToast("Idée transformée en tâche à planifier !", "success", 2800);
+        renderIdeasBoard();
+        showToast("Idée convertie en tâche dans « À faire » !", "success", 2800);
       }
     } catch (err) {
       showToast(err.message, "error", 4500);
@@ -3052,6 +3161,7 @@
           const data = await callApi("add_idea_note", text);
           state.ideaNotes = data.idea_notes || [];
           renderOverviewPanel();
+          renderIdeasBoard();
           closeQuickModal();
           showToast("Idée ajoutée à la planche d'idées !", "success", 2600);
         } catch (err) {
@@ -3741,11 +3851,37 @@
         }
       });
     }
+    // Panneau latéral repliable sur Semaine
+    if ($("btn-toggle-week-drawer")) {
+      $("btn-toggle-week-drawer").addEventListener("click", () => {
+        const isHidden = $("planning-side-drawer") && $("planning-side-drawer").classList.contains("hidden");
+        setWeekDrawerOpen(isHidden, true);
+      });
+    }
+    if ($("btn-close-week-drawer")) {
+      $("btn-close-week-drawer").addEventListener("click", () => setWeekDrawerOpen(false, true));
+    }
+
     $("week-grid").addEventListener("click", (ev) => {
+      const moreBtn = ev.target.closest('button[data-action="toggle-event-menu"]');
+      if (moreBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const wrap = moreBtn.closest(".event-more-wrap");
+        const menu = wrap ? wrap.querySelector(".event-more-menu") : null;
+        const wasOpen = wrap && wrap.classList.contains("is-open");
+        closeAllEventMenus();
+        if (wrap && menu && !wasOpen) {
+          wrap.classList.add("is-open");
+          menu.classList.remove("hidden");
+        }
+        return;
+      }
       const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
       if (dismissBtn) {
         ev.preventDefault();
         ev.stopPropagation();
+        closeAllEventMenus();
         handleDismissIcsCourse(dismissBtn.dataset.dismissKey, dismissBtn.dataset.title || "");
         return;
       }
@@ -3753,6 +3889,7 @@
       if (!btn) return;
       ev.preventDefault();
       ev.stopPropagation();
+      closeAllEventMenus();
       handlePostponeItem(btn.dataset.eventId, btn.dataset.itemKind || "event", {
         title: btn.dataset.title || "",
         start_iso: btn.dataset.startIso || "",
@@ -3915,6 +4052,10 @@
       renderGroceryPlan();
     });
     $("groceries-list-container").addEventListener("click", (ev) => {
+      if (ev.target.closest("button[data-grocery-empty-focus]")) {
+        if ($("grocery-item-input")) $("grocery-item-input").focus();
+        return;
+      }
       const del = ev.target.closest("button[data-grocery-del]");
       if (del) removeGroceryItem(del.dataset.groceryDel);
     });
@@ -4017,15 +4158,98 @@
           handleAssistBookAppointment(parseInt(btn.dataset.idx, 10));
         } else if (action === "other-appt-slot") {
           const reqId = btn.dataset.reqId;
-          navigate("appointments");
+          navigate("groceries", "appointments");
           if (reqId) handleSearchAppointmentSlots(reqId);
         } else if (action === "confirm-drive") {
           handleLaunchDriveCart();
         } else if (action === "edit-drive") {
-          navigate("groceries");
-          const card = $("card-recurring-drive");
-          if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+          navigate("groceries", "drive");
         }
+      });
+    }
+
+    // Sous-onglets Tâches (À faire / Idées) & Courses & RDV (Liste / Drive auto / Rendez-vous)
+    document.querySelectorAll("#tasks-subtabs .subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setTasksSubtab(btn.dataset.tasksSubtab));
+    });
+    document.querySelectorAll("#groceries-subtabs .subtab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setGroceriesSubtab(btn.dataset.groceriesSubtab));
+    });
+
+    // Toggle « + Plus d'options » dans Tâches → À faire
+    if ($("btn-toggle-task-options") && $("task-advanced-drawer")) {
+      $("btn-toggle-task-options").addEventListener("click", () => {
+        const drawer = $("task-advanced-drawer");
+        const willOpen = drawer.classList.contains("hidden");
+        drawer.classList.toggle("hidden", !willOpen);
+        $("btn-toggle-task-options").setAttribute("aria-expanded", willOpen ? "true" : "false");
+        $("btn-toggle-task-options").textContent = willOpen ? "− Moins d'options" : "+ Plus d'options";
+      });
+    }
+
+    // Saisie rapide sur Aujourd'hui
+    if ($("btn-today-quick-add") && $("today-quick-task-input")) {
+      const doTodayQuickAdd = () => {
+        const inp = $("today-quick-task-input");
+        const val = (inp.value || "").trim();
+        if (!val) {
+          inp.focus();
+          return;
+        }
+        addTask(val, {});
+        inp.value = "";
+        showToast(`Tâche « ${val} » ajoutée.`, "success", 2400);
+      };
+      $("btn-today-quick-add").addEventListener("click", doTodayQuickAdd);
+      $("today-quick-task-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          doTodayQuickAdd();
+        }
+      });
+    }
+
+    // Planche d'idées (Tâches → Idées)
+    if ($("btn-add-idea-inline") && $("idea-quick-input")) {
+      const submitInlineIdea = async () => {
+        const inp = $("idea-quick-input");
+        const text = (inp.value || "").trim();
+        if (!text) {
+          inp.focus();
+          return;
+        }
+        try {
+          const data = await callApi("add_idea_note", text);
+          state.ideaNotes = data.idea_notes || [];
+          inp.value = "";
+          renderIdeasBoard();
+          renderOverviewPanel();
+          showToast("Idée enregistrée !", "success", 2200);
+        } catch (err) {
+          showToast(err.message, "error", 4500);
+        }
+      };
+      $("btn-add-idea-inline").addEventListener("click", submitInlineIdea);
+      $("idea-quick-input").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitInlineIdea();
+        }
+      });
+    }
+    if ($("ideas-board-list")) {
+      $("ideas-board-list").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-idea-action]");
+        if (btn) handleIdeaAction(btn.dataset.ideaAction, btn.dataset.ideaId);
+      });
+    }
+    if ($("tasks-upcoming-list")) {
+      $("tasks-upcoming-list").addEventListener("click", (ev) => {
+        const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
+        if (!dismissBtn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleDismissIcsCourse(dismissBtn.dataset.dismissKey, dismissBtn.dataset.title || "");
       });
     }
 
@@ -4097,6 +4321,9 @@
       if (!ev.target.closest("#global-quick-add-wrap")) {
         closeGlobalQuickMenu();
       }
+      if (!ev.target.closest(".event-more-wrap")) {
+        closeAllEventMenus();
+      }
       if (!ev.target.closest("#task-deadline-wrap")) {
         const dlPop = $("task-deadline-popover");
         const dlBtn = $("btn-task-deadline-pill");
@@ -4108,6 +4335,7 @@
       if (ev.key === "Escape") {
         closeGlobalQuickMenu();
         closeQuickModal();
+        closeAllEventMenus();
         const dlPop = $("task-deadline-popover");
         if (dlPop) dlPop.classList.add("hidden");
       }
