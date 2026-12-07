@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from src.core.fr_parser import classify_gemini_fallback_reason, parse_french_datetime
 from src.models import (
     AppConfig,
     CalendarEvent,
@@ -104,6 +105,8 @@ class SchedulingResult(BaseModel):
     assistant_summary: str = ""
     party_context_notes: list[str] = Field(default_factory=list)
     guardrail_notes: list[str] = Field(default_factory=list)
+    fallback_used: bool = False
+    fallback_reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -2117,6 +2120,19 @@ def validate_and_repair_proposal(
         used_days_for_task = task_used_dates.setdefault(task_key, set())
         is_split_series = len(session_chunks) > 1
 
+        ref_now_guard = free_slots[0].start.astimezone(tz) if free_slots else datetime.now(tz)
+        task_deadline_dt: datetime | None = None
+        if matched_task is not None and matched_task.due_date:
+            try:
+                due_d = date.fromisoformat(matched_task.due_date[:10])
+                task_deadline_dt = datetime.combine(due_d, time(21, 30), tzinfo=tz)
+            except ValueError:
+                task_deadline_dt = None
+        parsed_guard = parse_french_datetime(task_text, now=ref_now_guard)
+        if parsed_guard.deadline is not None:
+            if task_deadline_dt is None or parsed_guard.deadline < task_deadline_dt:
+                task_deadline_dt = parsed_guard.deadline
+
         for chunk_idx, (chunk_title, chunk_dur, desired_chunk_start) in enumerate(session_chunks):
             chunk_end = desired_chunk_start + chunk_dur
             chunk_dur_min = int(chunk_dur.total_seconds() // 60)
@@ -2131,6 +2147,9 @@ def validate_and_repair_proposal(
                 weekend_tracker=weekend_tracker,
                 pre_course_deadlines=pre_course_deadlines,
             )
+            if allowed and task_deadline_dt is not None and chunk_end > task_deadline_dt:
+                allowed = False
+                violation_reason = f"après l'échéance stricte ({task_deadline_dt.strftime('%d/%m %H:%M')})"
             avoid_days_now = set(used_days_for_task) if (is_split_series or matched_task and matched_task.max_session_minutes) else set()
             day_conflict = bool(avoid_days_now and desired_chunk_start.date() in avoid_days_now)
 
@@ -2159,10 +2178,17 @@ def validate_and_repair_proposal(
                 )
                 continue
 
-            # Tentative de recalage automatique dans un créneau conforme aux contraintes de la tâche
+            # Tentative de recalage automatique dans un créneau conforme aux contraintes (strictement <= deadline)
+            reloc_remaining = remaining
+            if task_deadline_dt is not None:
+                reloc_remaining = [
+                    (sid, s, min(e, task_deadline_dt))
+                    for sid, s, e in remaining
+                    if s < task_deadline_dt and (min(e, task_deadline_dt) - s) >= chunk_dur
+                ]
             relocated = _find_nearest_relocation(
-                remaining,
-                desired_chunk_start,
+                reloc_remaining,
+                min(desired_chunk_start, task_deadline_dt - chunk_dur) if (task_deadline_dt is not None and desired_chunk_start > task_deadline_dt) else desired_chunk_start,
                 chunk_dur,
                 break_minutes=break_minutes,
                 original_slot_starts=original_slot_starts,
@@ -2384,9 +2410,14 @@ def _extract_description_constraints(
     if task.due_date:
         try:
             due_d = date.fromisoformat(task.due_date[:10])
-            max_due_end = datetime.combine(due_d, time(23, 59), tzinfo=tz)
+            max_due_end = datetime.combine(due_d, time(21, 30), tzinfo=tz)
         except ValueError:
             max_due_end = None
+
+    parsed_dl = parse_french_datetime(task.raw_text, now=datetime.now(tz))
+    if parsed_dl.deadline is not None:
+        if max_due_end is None or parsed_dl.deadline < max_due_end:
+            max_due_end = parsed_dl.deadline
 
     if not desc:
         return session_count, min_start, max_due_end
@@ -2545,16 +2576,14 @@ def _fallback_deterministic_schedule(
             if desc_max_due is not None and desired_start > desc_max_due:
                 desired_start = base_anchor
 
-            # Filtrer les créneaux selon l'échéance si précisée (en gardant un repli si rien avant due_date)
+            # Filtrer STRICTEMENT les créneaux avant l'échéance (ne jamais placer après la deadline)
             candidate_remaining = remaining
             if desc_max_due is not None:
-                before_due = [
+                candidate_remaining = [
                     (sid, s, min(e, desc_max_due))
                     for sid, s, e in remaining
                     if s < desc_max_due and (min(e, desc_max_due) - s) >= timedelta(minutes=c_min)
                 ]
-                if before_due:
-                    candidate_remaining = before_due
 
             relocated = _find_nearest_relocation(
                 candidate_remaining,
@@ -3510,9 +3539,48 @@ def generate_schedule_proposal(
         if (t.raw_text.strip() if isinstance(t, TaskInput) else str(t).strip())
     ]
 
-    # Séparer les soirées / événements sociaux prioritaires pour les bloquer en 1er (jusqu'à 01h/02h + matinée suivante)
-    party_tasks = [t for t in normalized_tasks if is_party_or_social_task(t.raw_text)]
-    regular_tasks = [t for t in normalized_tasks if not is_party_or_social_task(t.raw_text)]
+    # 1. Parseur déterministe français AVANT Gemini :
+    #    - Soirées prioritaires -> bloquées en 1er + matinée suivante protégée
+    #    - Événements à heure fixe (jour + heure ou plage horaire) -> créés directement sans jamais passer au solveur
+    #    - Deadlines ("avant jeudi", "d'ici vendredi", "pour lundi") -> échéance stricte attachée à la tâche
+    party_tasks: list[TaskInput] = []
+    fixed_event_proposals: list[ValidatedProposedEvent] = []
+    fixed_blocking_events: list[CalendarEvent] = []
+    regular_tasks: list[TaskInput] = []
+
+    for task_obj in normalized_tasks:
+        parsed_fr = parse_french_datetime(task_obj.raw_text, now=current_now)
+        if is_party_or_social_task(task_obj.raw_text):
+            party_tasks.append(task_obj)
+        elif parsed_fr.is_fixed_event and parsed_fr.start is not None and parsed_fr.end is not None:
+            fixed_blocking_events.append(
+                CalendarEvent(
+                    title=parsed_fr.title,
+                    start=parsed_fr.start,
+                    end=parsed_fr.end,
+                    source=EventSource.GOOGLE_PERSONAL,
+                    is_smartplanner_created=True,
+                )
+            )
+            day_lbl = format_french_day_label(parsed_fr.start).lower()
+            fixed_event_proposals.append(
+                ValidatedProposedEvent(
+                    title=parsed_fr.title,
+                    description=f"Événement à heure fixe détecté automatiquement ({parsed_fr.duration_minutes or 60} min).",
+                    start=parsed_fr.start,
+                    end=parsed_fr.end,
+                    slot_id="FIXED_EVENT",
+                    original_task=task_obj.raw_text,
+                    rationale=f"Événement fixe placé directement {day_lbl} de {parsed_fr.start.strftime('%H:%M')} à {parsed_fr.end.strftime('%H:%M')}.",
+                    category="personnel",
+                    selected=True,
+                    warning=None,
+                )
+            )
+        else:
+            if parsed_fr.deadline_date_iso and not task_obj.due_date:
+                task_obj = task_obj.model_copy(update={"due_date": parsed_fr.deadline_date_iso})
+            regular_tasks.append(task_obj)
 
     priority_party_events: list[CalendarEvent] = []
     priority_party_proposals: list[ValidatedProposedEvent] = []
@@ -3555,7 +3623,7 @@ def generate_schedule_proposal(
         window_end=window_end,
         config=config,
     )
-    effective_events = list(active_events) + dynamic_events + priority_party_events
+    effective_events = list(active_events) + dynamic_events + priority_party_events + fixed_blocking_events
 
     constraint_blocks = build_constraint_blocks(
         events=effective_events,
@@ -3589,15 +3657,22 @@ def generate_schedule_proposal(
         round_start=False,  # déjà arrondi
     )
 
-    if not regular_tasks and priority_party_proposals:
-        validated = sorted(priority_party_proposals, key=lambda e: (e.start, e.end, e.title))
+    pre_fixed_proposals = list(priority_party_proposals) + list(fixed_event_proposals)
+    fallback_used = False
+    fallback_reason = ""
+
+    if not regular_tasks and pre_fixed_proposals:
+        validated = sorted(pre_fixed_proposals, key=lambda e: (e.start, e.end, e.title))
         unscheduled: list[UnscheduledTask] = []
         guardrail_notes: list[str] = []
         assistant_summary = (
-            f"{len(validated)} soirée(s) bloquée(s) en priorité avec protection automatique du lendemain matin."
+            f"{len(validated)} événement(s) fixe(s) prêt(s) à valider à l'horaire exact."
         )
     elif force_local or gemini_service is None or (cancel_event is not None and cancel_event.is_set()):
         reason_tag = "annule" if (cancel_event is not None and cancel_event.is_set()) else "mode_instantane"
+        if not force_local and gemini_service is None:
+            fallback_used = True
+            fallback_reason = "Clé API manquante ou invalide"
         validated, unscheduled, guardrail_notes, assistant_summary = _fallback_deterministic_schedule(
             tasks=regular_tasks,
             free_slots=free_slots,
@@ -3608,9 +3683,9 @@ def generate_schedule_proposal(
             error_reason=reason_tag,
             work_intensity=config.work_intensity,
         )
-        if priority_party_proposals:
+        if pre_fixed_proposals:
             validated = sorted(
-                list(priority_party_proposals) + list(validated),
+                pre_fixed_proposals + list(validated),
                 key=lambda e: (e.start, e.end, e.title),
             )
     else:
@@ -3641,6 +3716,8 @@ def generate_schedule_proposal(
                 "Gemini indisponible pendant la planification (%s) — bascule automatique sur le moteur local déterministe.",
                 exc,
             )
+            fallback_used = True
+            fallback_reason = classify_gemini_fallback_reason(exc)
             validated, unscheduled, guardrail_notes, assistant_summary = _fallback_deterministic_schedule(
                 tasks=regular_tasks,
                 free_slots=free_slots,
@@ -3652,9 +3729,9 @@ def generate_schedule_proposal(
                 work_intensity=config.work_intensity,
             )
 
-        if priority_party_proposals:
+        if pre_fixed_proposals:
             validated = sorted(
-                list(priority_party_proposals) + list(validated),
+                pre_fixed_proposals + list(validated),
                 key=lambda e: (e.start, e.end, e.title),
             )
 
@@ -3671,6 +3748,8 @@ def generate_schedule_proposal(
         assistant_summary=assistant_summary,
         party_context_notes=party_notes,
         guardrail_notes=guardrail_notes,
+        fallback_used=fallback_used,
+        fallback_reason=fallback_reason,
     )
 
 

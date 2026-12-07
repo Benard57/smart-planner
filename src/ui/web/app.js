@@ -37,6 +37,8 @@
     unscheduledTasks: [],
     partyNotes: [],
     assistantSummary: "",
+    fallbackUsed: false,
+    fallbackReason: "",
     dynamicRules: [],
     themePresets: {},
     uiTheme: "night-bordeaux",
@@ -696,7 +698,17 @@
 
   function renderProposalsList() {
     const summaryEl = $("ai-summary-banner");
-    if (state.assistantSummary) {
+    if (state.fallbackUsed && state.fallbackReason) {
+      summaryEl.innerHTML = `
+        <div class="fallback-banner-row">
+          <div>
+            <strong>Mode local activé</strong> — ${escapeHtml(state.fallbackReason)}${state.assistantSummary ? `<div class="hint-text">${escapeHtml(state.assistantSummary)}</div>` : ""}
+          </div>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="retry-ai">Réessayer</button>
+        </div>
+      `;
+      summaryEl.classList.remove("hidden");
+    } else if (state.assistantSummary) {
       summaryEl.textContent = state.assistantSummary;
       summaryEl.classList.remove("hidden");
     } else {
@@ -860,6 +872,8 @@
       state.unscheduledTasks = data.unscheduled_tasks || [];
       state.partyNotes = data.party_context_notes || [];
       state.assistantSummary = data.assistant_summary || "";
+      state.fallbackUsed = Boolean(data.fallback_used);
+      state.fallbackReason = data.fallback_reason || "";
 
       if (data.agenda) {
         applyAgendaPayload(data.agenda);
@@ -4277,6 +4291,13 @@
       $("btn-cancel-ai").addEventListener("click", handleCancelAiToFastMode);
     }
     $("btn-confirm-proposals").addEventListener("click", handleConfirmProposals);
+    if ($("ai-summary-banner")) {
+      $("ai-summary-banner").addEventListener("click", (ev) => {
+        if (ev.target.closest('button[data-action="retry-ai"]')) {
+          handleGenerateAi();
+        }
+      });
+    }
 
     // Délégation cases à cocher et bouton Reporter des propositions IA
     $("proposals-list-container").addEventListener("change", (ev) => {

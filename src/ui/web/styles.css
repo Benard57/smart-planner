@@ -4222,3 +4222,11 @@ select.input {
 .grocery-item-checked .grocery-item-name {
   text-decoration: line-through;
 }
+
+.fallback-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}

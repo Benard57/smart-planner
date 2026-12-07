@@ -1107,6 +1107,8 @@ class SmartPlannerBridge:
                         "proposed_events": [_serialize_proposal(p) for p in result.proposed_events],
                         "unscheduled_tasks": [u.model_dump(mode="json") for u in result.unscheduled_tasks],
                         "assistant_summary": result.assistant_summary,
+                        "fallback_used": bool(result.fallback_used),
+                        "fallback_reason": result.fallback_reason or "",
                         "party_context_notes": list(result.party_context_notes),
                         "guardrail_notes": list(result.guardrail_notes),
                         "agenda": agenda,
