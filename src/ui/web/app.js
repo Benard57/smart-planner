@@ -73,6 +73,9 @@
     isCreatingVoiceInbox: false,
     isUpdatingTransvilles: false,
     upcoming14dEvents: [],
+    upcomingFreeSlots: [],
+    nextFreeSlot: null,
+    activeFreeSlotTarget: null,
     proactiveAppointments: [],
     recurringGroceries: [],
     driveReminder: null,
@@ -98,11 +101,22 @@
       .replace(/'/g, "&#39;");
   }
 
-  function showToast(message, kind = "info", durationMs = 4200) {
+  function showToast(message, kind = "info", durationMs = 4200, actionOpt = null) {
     const container = $("toast-container");
     const toast = document.createElement("div");
     toast.className = `toast ${kind}`;
     toast.textContent = message;
+    if (actionOpt && actionOpt.label && typeof actionOpt.onClick === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action-link";
+      btn.textContent = actionOpt.label;
+      btn.addEventListener("click", () => {
+        actionOpt.onClick();
+        toast.remove();
+      });
+      toast.appendChild(btn);
+    }
     container.appendChild(toast);
 
     setTimeout(() => {
@@ -331,6 +345,10 @@
     state.upcoming14dEvents = Array.isArray(agenda.upcoming_14d_events)
       ? agenda.upcoming_14d_events
       : [];
+    state.upcomingFreeSlots = Array.isArray(agenda.upcoming_free_slots)
+      ? agenda.upcoming_free_slots
+      : [];
+    state.nextFreeSlot = agenda.next_free_slot || null;
     state.proactiveAppointments = Array.isArray(agenda.proactive_appointment_proposals)
       ? agenda.proactive_appointment_proposals
       : [];
@@ -821,8 +839,8 @@
     btn.disabled = false;
     btn.className = "btn btn-cta-active";
     if (!state.googleConnected) {
-      label.textContent = `Connecter Google pour ajouter (${selectedCount})`;
-      hint.textContent = "Connecte ton compte Google Calendar dans Réglages pour enregistrer ces créneaux.";
+      label.textContent = `Valider dans le planning (${selectedCount})`;
+      hint.textContent = "Validation locale immédiate — connecte Google dans Réglages pour synchroniser.";
     } else {
       label.textContent = `Valider et ajouter à mon Google Agenda (${selectedCount})`;
       hint.textContent = `${selectedCount} créneau(x) prêt(s) à être ajouté(s) dans ton Google Agenda.`;
@@ -921,13 +939,24 @@
     await _runProposalGeneration({ forceLocal: true });
   }
 
-  async function handleConfirmProposals() {
-    if (!state.googleConnected) {
-      navigate("settings");
-      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
-      return;
+  function showPostConfirmToast(data) {
+    if (data && data.synced_google) {
+      const count = data.pushed_count || data.confirmed_count || 1;
+      showToast(`${count} créneau(x) validé(s) et synchronisé(s) sur Google Agenda !`, "success", 3800);
+    } else {
+      showToast(
+        "Ajouté au planning. Connecte Google dans Réglages pour synchroniser ton agenda",
+        "info",
+        5200,
+        {
+          label: "Réglages →",
+          onClick: () => navigate("settings", "agenda"),
+        }
+      );
     }
+  }
 
+  async function handleConfirmProposals() {
     const selectedIds = state.proposals.filter((p) => p.selected).map((p) => p.id);
     if (selectedIds.length === 0) return;
 
@@ -938,21 +967,25 @@
     try {
       const data = await callApi("confirm_proposals", selectedIds);
       state.proposals = data.remaining_proposals || [];
-      const cleanedIds = new Set(data.cleaned_inbox_event_ids || []);
-      if (cleanedIds.size > 0) {
-        state.tasks = state.tasks.filter((t) => !t.inbox_event_id || !cleanedIds.has(t.inbox_event_id));
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
         renderTasksList();
+      } else {
+        const cleanedIds = new Set(data.cleaned_inbox_event_ids || []);
+        if (cleanedIds.size > 0) {
+          state.tasks = state.tasks.filter((t) => !t.inbox_event_id || !cleanedIds.has(t.inbox_event_id));
+          renderTasksList();
+        }
       }
-      const inboxNote =
-        data.cleaned_inbox_count > 0
-          ? ` · ${data.cleaned_inbox_count} tâche(s) nettoyée(s) de SmartPlanner Inbox`
-          : "";
-      state.assistantSummary = `${data.pushed_count} créneau(x) ajouté(s) avec succès à ton Google Agenda${inboxNote} !`;
+      state.assistantSummary = data.synced_google
+        ? `${data.pushed_count} créneau(x) ajouté(s) avec succès à ton Google Agenda !`
+        : `${data.confirmed_count || selectedIds.length} créneau(x) confirmé(s) dans ton planning local.`;
       if (data.agenda) {
         applyAgendaPayload(data.agenda);
       }
       renderProposalsList();
-      showToast(`${data.pushed_count} créneau(x) ajouté(s) à ton Google Agenda${inboxNote} !`, "success");
+      renderApprovalsCard();
+      showPostConfirmToast(data);
     } catch (err) {
       showToast(err.message, "error", 6000);
     } finally {
@@ -1023,28 +1056,49 @@
           : "";
 
         const items = day.items || [];
+        const dayFreeSlots = (day.free_slots || []).filter((fs) => fs.duration_minutes >= 20);
         const visibleItems = items.filter((item) => showExtra || !item.is_extra_constraint);
         const nowLineHtml = `<div class="now-time-line" title="Heure actuelle">Maintenant · ${escapeHtml(nowTimeLabel)}</div>`;
 
+        const timelineEntries = [
+          ...items.map((item) => ({
+            kind: "event",
+            startMs: item.start_iso ? new Date(item.start_iso).getTime() : 0,
+            html: renderEventPillHtml(item),
+          })),
+          ...dayFreeSlots.map((fs) => ({
+            kind: "free",
+            startMs: fs.start_iso ? new Date(fs.start_iso).getTime() : 0,
+            html: `<button
+              class="week-free-slot-btn"
+              type="button"
+              data-free-slot-start="${escapeHtml(fs.start_iso)}"
+              data-free-slot-end="${escapeHtml(fs.end_iso)}"
+              data-free-slot-dur="${escapeHtml(fs.duration_minutes)}"
+              data-free-slot-label="${escapeHtml(`${day.short_label} · ${fs.time_label}`)}"
+              title="Cliquer pour placer une tâche (${escapeHtml(fs.time_label)})"
+            >${escapeHtml(fs.duration_label || `${fs.duration_minutes} min libres`)}</button>`,
+          })),
+        ].sort((a, b) => a.startMs - b.startMs);
+
         let itemsHtml = "";
-        if (items.length === 0 || visibleItems.length === 0) {
+        if (timelineEntries.length === 0 || (visibleItems.length === 0 && dayFreeSlots.length === 0)) {
           const emptyItems = items.map((item) => renderEventPillHtml(item)).join("");
           itemsHtml = `${day.is_today ? nowLineHtml : ""}${emptyItems}<div class="day-empty">Libre</div>`;
         } else if (day.is_today) {
           let insertedNow = false;
           const chunks = [];
-          for (const item of items) {
-            const itemStartMs = item.start_iso ? new Date(item.start_iso).getTime() : NaN;
-            if (!insertedNow && !Number.isNaN(itemStartMs) && itemStartMs >= nowMs) {
+          for (const entry of timelineEntries) {
+            if (!insertedNow && !Number.isNaN(entry.startMs) && entry.startMs >= nowMs) {
               chunks.push(nowLineHtml);
               insertedNow = true;
             }
-            chunks.push(renderEventPillHtml(item));
+            chunks.push(entry.html);
           }
           if (!insertedNow) chunks.push(nowLineHtml);
           itemsHtml = chunks.join("");
         } else {
-          itemsHtml = items.map((item) => renderEventPillHtml(item)).join("");
+          itemsHtml = timelineEntries.map((entry) => entry.html).join("");
         }
 
         return `
@@ -1072,6 +1126,9 @@
 
   function renderEventPillHtml(item) {
     const extraCls = item.is_extra_constraint ? "extra-constraint" : "";
+    const isProposed = item.status === "proposed" || item.item_kind === "proposal";
+    const proposedCls = isProposed ? "is-proposed" : "";
+    const proposedBadgeHtml = isProposed ? `<span class="proposed-badge">Proposé</span>` : "";
     const subHtml = item.subtitle
       ? `<div class="event-sub">${escapeHtml(item.subtitle)}</div>`
       : "";
@@ -1110,10 +1167,10 @@
         `
       : "";
     return `
-      <div class="event-pill cat-${escapeHtml(item.category)} ${extraCls}">
+      <div class="event-pill cat-${escapeHtml(item.category)} ${extraCls} ${proposedCls}">
         <div class="event-pill-top">
           <div class="event-time">${escapeHtml(item.time_label)}</div>
-          <div class="event-pill-actions">${moreMenuHtml}</div>
+          <div class="event-pill-actions">${proposedBadgeHtml}${moreMenuHtml}</div>
         </div>
         <div class="event-title">${escapeHtml(item.display_title)}</div>
         ${subHtml}
@@ -2920,13 +2977,16 @@
 
     const upcoming = state.upcoming14dEvents || [];
 
-    // 1. Carte Focus immédiat : Prochain créneau / Prochain événement
+    // 1. Carte Focus immédiat : Prochain événement confirmé (exclut les propositions non validées)
     if (focusCard) {
-      const nextMainEvent = upcoming.find((ev) => {
+      const confirmedUpcoming = upcoming.filter(
+        (ev) => ev.status !== "proposed" && ev.item_kind !== "proposal"
+      );
+      const nextMainEvent = confirmedUpcoming.find((ev) => {
         if (isCommuteEvent(ev)) return false;
         const endMs = ev.end_iso ? new Date(ev.end_iso).getTime() : NaN;
         return Number.isNaN(endMs) || endMs > nowMs;
-      }) || upcoming[0] || null;
+      }) || confirmedUpcoming[0] || null;
 
       if (nextMainEvent) {
         const startMs = nextMainEvent.start_iso ? new Date(nextMainEvent.start_iso).getTime() : NaN;
@@ -2967,6 +3027,48 @@
             <span class="pill pill-neutral">Libre</span>
           </div>
         `;
+      }
+    }
+
+    // 1b. Carte « Prochain créneau libre » (jusqu'à 3 tâches compatibles avec bouton Placer)
+    const nextFreeCard = $("overview-next-free-slot-card");
+    if (nextFreeCard) {
+      const slot = state.nextFreeSlot;
+      const compatible = slot ? getCompatibleTasksForSlot(slot.duration_minutes).slice(0, 3) : [];
+      if (slot && compatible.length > 0) {
+        const rowsHtml = compatible
+          .map((t) => {
+            const tDur = t.duration_minutes || 30;
+            return `
+              <div class="next-free-slot-row">
+                <div class="approval-main">
+                  <span class="approval-title">${escapeHtml(t.raw_text)}</span>
+                  <span class="hint-text">~${tDur} min${t.due_date ? ` · Échéance ${escapeHtml(t.due_date)}` : ""}</span>
+                </div>
+                <button
+                  class="btn btn-secondary btn-sm"
+                  type="button"
+                  data-place-free-task="${escapeHtml(t.id)}"
+                  data-slot-start="${escapeHtml(slot.start_iso)}"
+                  data-slot-end="${escapeHtml(slot.end_iso)}"
+                >Placer</button>
+              </div>
+            `;
+          })
+          .join("");
+        nextFreeCard.innerHTML = `
+          <div class="next-free-slot-head">
+            <div>
+              <span class="today-focus-kicker">Prochain créneau libre</span>
+              <div class="next-free-slot-title">${escapeHtml(slot.day_label || "")} · ${escapeHtml(slot.time_label)} · ${escapeHtml(slot.duration_label || `${slot.duration_minutes} min`)}</div>
+            </div>
+          </div>
+          <div class="next-free-slot-tasks">${rowsHtml}</div>
+        `;
+        nextFreeCard.classList.remove("hidden");
+      } else {
+        nextFreeCard.classList.add("hidden");
+        nextFreeCard.innerHTML = "";
       }
     }
 
@@ -3117,11 +3219,15 @@
             `
           : "";
 
+        const isProposed = ev.status === "proposed" || ev.item_kind === "proposal";
+        const proposedCls = isProposed ? "is-proposed" : "";
+        const proposedBadge = isProposed ? `<span class="proposed-badge">Proposé</span>` : "";
+
         chunks.push(`
-          <div class="overview-event-row cat-${escapeHtml(ev.category || "accent")}">
+          <div class="overview-event-row cat-${escapeHtml(ev.category || "accent")} ${proposedCls}">
             <div class="overview-event-line1">
               <div class="event-title">${escapeHtml(ev.display_title || ev.title)}</div>
-              <div class="overview-event-actions">${dismissBtn}</div>
+              <div class="overview-event-actions">${proposedBadge}${dismissBtn}</div>
             </div>
             <div class="overview-event-meta">
               <span class="overview-event-room">${escapeHtml(line2Parts.filter(Boolean).join(" · "))}</span>
@@ -3298,12 +3404,11 @@
     if (confirmAllAiBtn) {
       confirmAllAiBtn.classList.toggle("hidden", aiProps.length < 2);
     }
+    card.classList.remove("hidden");
     if (totalCount === 0) {
-      card.classList.add("hidden");
-      listEl.innerHTML = "";
+      listEl.innerHTML = `<div class="approvals-empty-line">Rien à valider pour l'instant</div>`;
       return;
     }
-    card.classList.remove("hidden");
     listEl.innerHTML = rows.join("");
   }
 
@@ -3353,20 +3458,111 @@
   }
 
   async function handleConfirmSingleProposal(propId) {
-    if (!state.googleConnected) {
-      navigate("settings");
-      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
-      return;
-    }
     try {
       const data = await callApi("confirm_proposals", [propId]);
       state.proposals = data.remaining_proposals || state.proposals.filter((p) => p.id !== propId);
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+        renderTasksList();
+      }
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderProposalsList();
       renderApprovalsCard();
-      showToast("Créneau validé et ajouté à ton Google Agenda !", "success", 3800);
+      showPostConfirmToast(data);
     } catch (err) {
       showToast(err.message, "error", 5500);
+    }
+  }
+
+  function getCompatibleTasksForSlot(slotDurationMinutes) {
+    const avail = Number(slotDurationMinutes || 0);
+    const impOrder = { high: 0, normal: 1, low: 2 };
+    return (state.tasks || [])
+      .filter((t) => {
+        if (t.completed) return false;
+        const dur = Number(t.duration_minutes || 30);
+        return dur <= avail;
+      })
+      .slice()
+      .sort((a, b) => {
+        if (a.due_date && b.due_date && a.due_date !== b.due_date) {
+          return a.due_date.localeCompare(b.due_date);
+        }
+        if (a.due_date && !b.due_date) return -1;
+        if (!a.due_date && b.due_date) return 1;
+        const ia = impOrder[a.importance || "normal"] ?? 1;
+        const ib = impOrder[b.importance || "normal"] ?? 1;
+        return ia - ib;
+      });
+  }
+
+  function closeFreeSlotPopover() {
+    const pop = $("free-slot-popover");
+    if (pop) pop.classList.add("hidden");
+    state.activeFreeSlotTarget = null;
+  }
+
+  function openFreeSlotPopover(anchorEl, startIso, endIso, durationMin, label) {
+    const pop = $("free-slot-popover");
+    const titleEl = $("free-slot-popover-title");
+    const listEl = $("free-slot-popover-list");
+    if (!pop || !titleEl || !listEl) return;
+
+    state.activeFreeSlotTarget = { startIso, endIso, durationMin };
+    titleEl.textContent = label || `${durationMin} min libres`;
+
+    const compatible = getCompatibleTasksForSlot(durationMin);
+    if (compatible.length === 0) {
+      listEl.innerHTML = `<div class="approvals-empty-line">Aucune tâche compatible (≤ ${durationMin} min).</div>`;
+    } else {
+      listEl.innerHTML = compatible
+        .map((t) => {
+          const dur = t.duration_minutes || 30;
+          return `
+            <button
+              class="free-slot-pick-btn"
+              type="button"
+              data-pick-free-task="${escapeHtml(t.id)}"
+            >
+              <span>${escapeHtml(t.raw_text)}</span>
+              <span class="hint-text">${dur} min</span>
+            </button>
+          `;
+        })
+        .join("");
+    }
+
+    pop.classList.remove("hidden");
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = 300;
+    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
+    const top = Math.min(window.innerHeight - 240, rect.bottom + 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${Math.max(12, top)}px`;
+  }
+
+  async function handleAssignTaskToFreeSlot(taskId, startIso, endIso) {
+    const taskObj = (state.tasks || []).find((t) => t.id === taskId) || taskId;
+    try {
+      const data = await callApi("assign_task_to_free_slot", taskObj, startIso, endIso || "");
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      } else {
+        state.tasks = (state.tasks || []).filter((t) => t.id !== taskId);
+      }
+      if (Array.isArray(data.remaining_proposals)) {
+        state.proposals = data.remaining_proposals;
+      }
+      closeFreeSlotPopover();
+      if (data.agenda) {
+        applyAgendaPayload(data.agenda);
+      }
+      renderTasksList();
+      renderProposalsList();
+      renderOverviewPanel();
+      showPostConfirmToast(data);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
     }
   }
 
@@ -3419,6 +3615,65 @@
 
     const todayIso = toLocalIsoDate(getNowDateRef());
     const q = (sel) => bodyEl.querySelector(sel);
+
+    if (kind === "edit-proposal" && payload) {
+      const prop = payload;
+      titleEl.textContent = "Modifier le créneau proposé";
+      const startDateVal = prop.start_iso ? String(prop.start_iso).slice(0, 10) : todayIso;
+      const startTimeVal = prop.start_iso ? String(prop.start_iso).slice(11, 16) : "14:00";
+      const endTimeVal = prop.end_iso ? String(prop.end_iso).slice(11, 16) : "15:00";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label>Proposition</label>
+          <div class="readonly-info-pill">${escapeHtml(prop.title || "")}</div>
+        </div>
+        <div class="quick-modal-row-3">
+          <div class="field">
+            <label for="qm-prop-date">Date</label>
+            <input type="date" id="qm-prop-date" class="input" value="${escapeHtml(startDateVal)}" />
+          </div>
+          <div class="field">
+            <label for="qm-prop-start">Heure de début</label>
+            <input type="time" id="qm-prop-start" class="input" value="${escapeHtml(startTimeVal)}" step="300" />
+          </div>
+          <div class="field">
+            <label for="qm-prop-end">Heure de fin</label>
+            <input type="time" id="qm-prop-end" class="input" value="${escapeHtml(endTimeVal)}" step="300" />
+          </div>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-prop-save">Enregistrer</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      q("#qm-prop-save").addEventListener("click", async () => {
+        const dVal = q("#qm-prop-date").value;
+        const sVal = q("#qm-prop-start").value;
+        const eVal = q("#qm-prop-end").value;
+        if (!dVal || !sVal || !eVal) {
+          showToast("Indique la date, l'heure de début et l'heure de fin.", "warn");
+          return;
+        }
+        const [sh, sm] = sVal.split(":").map((n) => parseInt(n, 10));
+        const [eh, em] = eVal.split(":").map((n) => parseInt(n, 10));
+        let durMin = (eh * 60 + em) - (sh * 60 + sm);
+        if (durMin <= 0) durMin += 24 * 60;
+        try {
+          const data = await callApi("reschedule_proposal_manual", prop.id, `${dVal}T${sVal}:00`, durMin);
+          state.proposals = data.proposed_events || state.proposals;
+          if (data.agenda) applyAgendaPayload(data.agenda);
+          renderProposalsList();
+          renderApprovalsCard();
+          closeQuickModal();
+          showToast("Créneau proposé mis à jour !", "success", 2600);
+        } catch (err) {
+          showToast(err.message, "error", 5000);
+        }
+      });
+      q("#qm-prop-start").focus();
+      return;
+    }
 
     if (kind === "mobile-capture") {
       titleEl.textContent = "Capture rapide (Inbox mobile IA)";
@@ -4391,6 +4646,20 @@
     }
 
     $("week-grid").addEventListener("click", (ev) => {
+      const freeBtn = ev.target.closest("button[data-free-slot-start]");
+      if (freeBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        openFreeSlotPopover(
+          freeBtn,
+          freeBtn.dataset.freeSlotStart,
+          freeBtn.dataset.freeSlotEnd,
+          parseInt(freeBtn.dataset.freeSlotDur || "30", 10),
+          freeBtn.dataset.freeSlotLabel || ""
+        );
+        return;
+      }
       const moreBtn = ev.target.closest('button[data-action="toggle-event-menu"]');
       if (moreBtn) {
         ev.preventDefault();
@@ -4715,6 +4984,41 @@
     if ($("btn-approvals-confirm-all-ai")) {
       $("btn-approvals-confirm-all-ai").addEventListener("click", () => handleConfirmProposals());
     }
+    if ($("overview-next-free-slot-card")) {
+      $("overview-next-free-slot-card").addEventListener("click", (ev) => {
+        const placeBtn = ev.target.closest("button[data-place-free-task]");
+        if (placeBtn) {
+          handleAssignTaskToFreeSlot(
+            placeBtn.dataset.placeFreeTask,
+            placeBtn.dataset.slotStart,
+            placeBtn.dataset.slotEnd
+          );
+        }
+      });
+    }
+    if ($("btn-close-free-slot-popover")) {
+      $("btn-close-free-slot-popover").addEventListener("click", closeFreeSlotPopover);
+    }
+    if ($("free-slot-popover-list")) {
+      $("free-slot-popover-list").addEventListener("click", (ev) => {
+        const pickBtn = ev.target.closest("button[data-pick-free-task]");
+        if (pickBtn && state.activeFreeSlotTarget) {
+          handleAssignTaskToFreeSlot(
+            pickBtn.dataset.pickFreeTask,
+            state.activeFreeSlotTarget.startIso,
+            state.activeFreeSlotTarget.endIso
+          );
+        }
+      });
+    }
+    document.addEventListener("click", (ev) => {
+      const pop = $("free-slot-popover");
+      if (pop && !pop.classList.contains("hidden")) {
+        if (!pop.contains(ev.target) && !ev.target.closest("button[data-free-slot-start]")) {
+          closeFreeSlotPopover();
+        }
+      }
+    });
     if ($("overview-approvals-list")) {
       $("overview-approvals-list").addEventListener("click", (ev) => {
         const btn = ev.target.closest("button[data-approval-action]");
@@ -4728,9 +5032,10 @@
         } else if (action === "confirm-proposal") {
           handleConfirmSingleProposal(btn.dataset.propId);
         } else if (action === "edit-proposal") {
-          state.editingProposalId = btn.dataset.propId || null;
-          navigate("tasks");
-          renderProposalsList();
+          const prop = (state.proposals || []).find((p) => p.id === btn.dataset.propId);
+          if (prop) {
+            openQuickModal("edit-proposal", prop);
+          }
         } else if (action === "confirm-proactive-appt") {
           handleAssistBookAppointment(parseInt(btn.dataset.idx, 10));
         } else if (action === "other-appt-slot") {

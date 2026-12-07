@@ -51,6 +51,7 @@ from src.models import (
     GoogleCalendarInfo,
     GroceryItemInput,
     IdeaNote,
+    LocalConfirmedEvent,
     MealPlanEntry,
     MobileInboxItem,
     RecurringGroceryItem,
@@ -349,6 +350,25 @@ class SmartPlannerBridge:
             min_slot_minutes=self._config.scheduling.min_free_slot_minutes,
             round_start=True,
         )
+        # Créneaux libres exploitables (>= 20 min) pour Aujourd'hui et Semaine
+        clickable_free_slots = compute_free_slots(
+            events=events_with_routines,
+            constraint_blocks=constraints,
+            window_start=current_now,
+            window_end=current_now + timedelta(days=horizon_days),
+            tz=tz,
+            min_slot_minutes=20,
+            round_start=True,
+        )
+        week_free_slots = compute_free_slots(
+            events=events_with_routines,
+            constraint_blocks=constraints,
+            window_start=max(week_start, current_now) if offset_weeks == 0 else week_start,
+            window_end=week_end,
+            tz=tz,
+            min_slot_minutes=20,
+            round_start=True,
+        )
         party_notes = extract_party_context_notes(
             events=effective_events,
             window_start=calc_start,
@@ -443,8 +463,24 @@ class SmartPlannerBridge:
                         "can_dismiss": can_dismiss,
                         "dismiss_key": dismiss_key,
                         "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
+                        "status": "proposed" if ev.source == EventSource.AI_PROPOSAL else "confirmed",
                     }
                 )
+
+            day_free_slots = [
+                {
+                    "slot_id": fs.slot_id,
+                    "date_iso": day.isoformat(),
+                    "day_label": format_french_day_label(fs.start.astimezone(tz)),
+                    "start_iso": fs.start.astimezone(tz).isoformat(),
+                    "end_iso": fs.end.astimezone(tz).isoformat(),
+                    "time_label": f"{fs.start.astimezone(tz).strftime('%H:%M')} - {fs.end.astimezone(tz).strftime('%H:%M')}",
+                    "duration_minutes": fs.duration_minutes,
+                    "duration_label": f"{_format_duration_fr(fs.duration_minutes)} libres",
+                }
+                for fs in week_free_slots
+                if fs.start.astimezone(tz).date() == day and fs.duration_minutes >= 20
+            ]
 
             days_payload.append(
                 {
@@ -456,6 +492,7 @@ class SmartPlannerBridge:
                     "holiday_title": holidays[0].title if holidays else None,
                     "party_alert": party_alert,
                     "items": serialized_items,
+                    "free_slots": day_free_slots,
                 }
             )
 
@@ -528,8 +565,24 @@ class SmartPlannerBridge:
                     "subtitle": ev.description or ev.location or ev.campus or "",
                     "can_dismiss": can_dismiss,
                     "dismiss_key": compute_ics_dismissal_key(ev, tz=tz) if can_dismiss else "",
+                    "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
+                    "status": "proposed" if ev.source == EventSource.AI_PROPOSAL else "confirmed",
                 }
             )
+
+        upcoming_free_slots = [
+            {
+                "slot_id": fs.slot_id,
+                "day_label": format_french_day_label(fs.start.astimezone(tz)),
+                "start_iso": fs.start.astimezone(tz).isoformat(),
+                "end_iso": fs.end.astimezone(tz).isoformat(),
+                "time_label": f"{fs.start.astimezone(tz).strftime('%H:%M')}–{fs.end.astimezone(tz).strftime('%H:%M')}",
+                "duration_minutes": fs.duration_minutes,
+                "duration_label": _format_duration_fr(fs.duration_minutes),
+            }
+            for fs in clickable_free_slots
+            if fs.end.astimezone(tz) > current_now and fs.duration_minutes >= 20
+        ][:12]
 
         proactive_appts = detect_proactive_appointment_proposals(
             self._config.appointment_requests,
@@ -567,6 +620,8 @@ class SmartPlannerBridge:
             "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
             "mobile_inbox": [m.model_dump(mode="json") for m in self._config.mobile_inbox],
             "upcoming_14d_events": upcoming_14d,
+            "upcoming_free_slots": upcoming_free_slots,
+            "next_free_slot": upcoming_free_slots[0] if upcoming_free_slots else None,
             "proactive_appointment_proposals": proactive_appts,
             "drive_reminder": drive_reminder,
             "party_context_notes": party_notes,
@@ -588,6 +643,36 @@ class SmartPlannerBridge:
             ],
             "days": days_payload,
         }
+
+    def _merge_local_confirmed_events(
+        self,
+        base_events: Sequence[CalendarEvent],
+        tz: Any,
+    ) -> list[CalendarEvent]:
+        """Fusionne les créneaux confirmés localement avec les événements ICS / Google sans doublon."""
+        merged = list(base_events)
+        seen_keys = {
+            (
+                ev.title.strip().lower(),
+                ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+                ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+            )
+            for ev in merged
+        }
+        for loc in self._config.local_confirmed_events:
+            try:
+                cal_ev = loc.to_calendar_event(tz)
+            except Exception:
+                continue
+            key = (
+                cal_ev.title.strip().lower(),
+                cal_ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+                cal_ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+            )
+            if key not in seen_keys:
+                seen_keys.add(key)
+                merged.append(cal_ev)
+        return merged
 
     def _load_cached_events_internal(
         self,
@@ -630,10 +715,13 @@ class SmartPlannerBridge:
             except Exception as exc:
                 logger.warning("Lecture cache .ics impossible au démarrage rapide : %s", exc)
 
-        self._events = filter_dismissed_ics_events(
-            cached_events,
-            self._config.dismissed_ics_events,
-            tz=tz,
+        self._events = self._merge_local_confirmed_events(
+            filter_dismissed_ics_events(
+                cached_events,
+                self._config.dismissed_ics_events,
+                tz=tz,
+            ),
+            tz,
         )
         payload = self._build_agenda_payload(now=current_now, warnings=warnings, week_offset=offset_weeks)
         payload["sync_pending"] = True
@@ -649,7 +737,7 @@ class SmartPlannerBridge:
         self._refresh_google_meta()
         scheduler = self._build_scheduler()
         events, warnings = scheduler.collect_week_events(now=now, week_offset=offset_weeks)
-        self._events = events
+        self._events = self._merge_local_confirmed_events(events, self._config.get_zoneinfo())
 
         # Lecture automatique des tâches vocales Android dans SmartPlanner Inbox
         if self._google_connected and self._voice_inbox_calendar_id:
@@ -1119,16 +1207,13 @@ class SmartPlannerBridge:
             return _err(str(exc))
 
     def confirm_proposals(self, selected_ids: list[str]) -> dict[str, Any]:
-        """Pousse uniquement les propositions cochées sur Google Calendar puis rafraîchit."""
+        """Confirme immédiatement les créneaux sélectionnés dans le planning local, et synchronise Google Calendar si connecté."""
         try:
             if not isinstance(selected_ids, list) or not selected_ids:
                 return _err("Aucun créneau sélectionné à ajouter.")
 
             id_set = {str(pid) for pid in selected_ids}
             with self._lock:
-                if not self._google_service.is_authenticated():
-                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
-
                 to_push = [
                     p.model_copy(update={"selected": True})
                     for p in self._proposals
@@ -1137,12 +1222,62 @@ class SmartPlannerBridge:
                 if not to_push:
                     return _err("Les créneaux sélectionnés ne sont plus disponibles. Relance une génération.")
 
-                created = self._google_service.create_events_batch(
-                    to_push,
-                    calendar_id=self._config.google_target_calendar_id,
-                    only_selected=True,
-                )
+                tz = self._config.get_zoneinfo()
+                synced_google = False
+                created: list[Any] = []
+                if self._google_service.is_authenticated():
+                    try:
+                        created = self._google_service.create_events_batch(
+                            to_push,
+                            calendar_id=self._config.google_target_calendar_id,
+                            only_selected=True,
+                        )
+                        synced_google = True
+                    except Exception as exc:
+                        logger.warning("Synchro Google Calendar indisponible lors de confirm_proposals (%s) — confirmation locale conservée.", exc)
+
                 pushed_ids = {p.id for p in to_push}
+
+                # Persistance locale autonome (status = "confirmed")
+                existing_local = list(self._config.local_confirmed_events)
+                existing_keys = {
+                    (e.title.strip().lower(), e.start_iso[:16], e.end_iso[:16])
+                    for e in existing_local
+                }
+                confirmed_orig_norms = set()
+                for prop in to_push:
+                    s_iso = prop.start.astimezone(tz).isoformat()
+                    e_iso = prop.end.astimezone(tz).isoformat()
+                    key = (prop.title.strip().lower(), s_iso[:16], e_iso[:16])
+                    if key not in existing_keys:
+                        existing_keys.add(key)
+                        existing_local.append(
+                            LocalConfirmedEvent(
+                                title=prop.title,
+                                start_iso=s_iso,
+                                end_iso=e_iso,
+                                description=prop.description or prop.rationale or "",
+                                category=prop.category or "personnel",
+                                status="confirmed",
+                                synced_google=synced_google,
+                            )
+                        )
+                    if prop.original_task:
+                        confirmed_orig_norms.add(prop.original_task.strip().lower())
+
+                remaining_todo = [
+                    t
+                    for t in self._config.todo_tasks
+                    if t.raw_text.strip().lower() not in confirmed_orig_norms
+                ]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(
+                        update={
+                            "local_confirmed_events": existing_local,
+                            "todo_tasks": remaining_todo,
+                        }
+                    )
+                )
 
                 # Nettoyage automatique des tâches vocales validées dans SmartPlanner Inbox
                 inbox_ids_to_delete: set[str] = set()
@@ -1156,7 +1291,7 @@ class SmartPlannerBridge:
                             inbox_ids_to_delete.add(eid)
 
                 cleaned_inbox_ids: list[str] = []
-                if self._voice_inbox_calendar_id and inbox_ids_to_delete:
+                if synced_google and self._voice_inbox_calendar_id and inbox_ids_to_delete:
                     for eid in sorted(inbox_ids_to_delete):
                         try:
                             if self._google_service.delete_event(self._voice_inbox_calendar_id, eid):
@@ -1165,20 +1300,156 @@ class SmartPlannerBridge:
                             logger.warning("Impossible de nettoyer l'événement vocal %s : %s", eid, exc)
 
                 self._proposals = [p for p in self._proposals if p.id not in pushed_ids]
-                agenda = self._sync_events_internal()
+                if synced_google:
+                    agenda = self._sync_events_internal()
+                else:
+                    self._events = self._merge_local_confirmed_events(self._events, tz)
+                    agenda = self._build_agenda_payload()
 
                 return _ok(
                     {
-                        "pushed_count": len(created),
+                        "pushed_count": len(created) if synced_google else len(to_push),
+                        "confirmed_count": len(to_push),
+                        "synced_google": synced_google,
+                        "status": "confirmed",
                         "cleaned_inbox_count": len(cleaned_inbox_ids),
                         "cleaned_inbox_event_ids": cleaned_inbox_ids,
                         "remaining_proposals": [_serialize_proposal(p) for p in self._proposals],
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
                         "agenda": agenda,
                     }
                 )
         except Exception as exc:
             logger.exception("Erreur lors de confirm_proposals")
-            return _err(f"Erreur lors de l'ajout à Google Calendar : {exc}")
+            return _err(f"Erreur lors de la validation du créneau : {exc}")
+
+    def assign_task_to_free_slot(
+        self,
+        task_payload: Any,
+        slot_start_iso: str,
+        slot_end_iso: str = "",
+    ) -> dict[str, Any]:
+        """Place directement une tâche en 1 clic dans un créneau libre en statut confirmé (`confirmed`)."""
+        try:
+            raw_start = str(slot_start_iso or "").strip()
+            if not raw_start:
+                return _err("Créneau libre invalide.")
+
+            with self._lock:
+                tz = self._config.get_zoneinfo()
+                start_dt = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                start_dt = start_dt.replace(tzinfo=tz) if start_dt.tzinfo is None else start_dt.astimezone(tz)
+
+                slot_end_dt: datetime | None = None
+                if slot_end_iso and str(slot_end_iso).strip():
+                    e_tmp = datetime.fromisoformat(str(slot_end_iso).strip().replace("Z", "+00:00"))
+                    slot_end_dt = e_tmp.replace(tzinfo=tz) if e_tmp.tzinfo is None else e_tmp.astimezone(tz)
+
+                task_id = ""
+                title = ""
+                dur_min = 30
+                if isinstance(task_payload, dict):
+                    task_id = str(task_payload.get("id") or "").strip()
+                    title = str(task_payload.get("raw_text") or task_payload.get("title") or "").strip()
+                    if task_payload.get("duration_minutes"):
+                        dur_min = max(10, min(480, int(task_payload["duration_minutes"])))
+                else:
+                    task_id = str(task_payload or "").strip()
+
+                matched_todo = next(
+                    (
+                        t
+                        for t in self._config.todo_tasks
+                        if (task_id and t.id == task_id) or (title and t.raw_text.strip().lower() == title.lower())
+                    ),
+                    None,
+                )
+                if matched_todo is not None:
+                    if not title:
+                        title = matched_todo.raw_text
+                    if matched_todo.duration_minutes:
+                        dur_min = matched_todo.duration_minutes
+                    task_id = matched_todo.id
+
+                if not title:
+                    return _err("Tâche introuvable.")
+
+                if slot_end_dt is not None and slot_end_dt > start_dt:
+                    max_avail = int((slot_end_dt - start_dt).total_seconds() // 60)
+                    if max_avail >= 10:
+                        dur_min = min(dur_min, max_avail)
+
+                end_dt = start_dt + timedelta(minutes=dur_min)
+
+                synced_google = False
+                if self._google_service.is_authenticated():
+                    try:
+                        prop_for_gcal = ValidatedProposedEvent(
+                            title=title,
+                            description="Tâche placée directement dans un créneau libre.",
+                            start=start_dt,
+                            end=end_dt,
+                            slot_id="DIRECT_FREE_SLOT",
+                            original_task=title,
+                            rationale="Placé en 1 clic dans un créneau libre.",
+                            category="personnel",
+                            selected=True,
+                        )
+                        self._google_service.create_events_batch(
+                            [prop_for_gcal],
+                            calendar_id=self._config.google_target_calendar_id,
+                            only_selected=True,
+                        )
+                        synced_google = True
+                    except Exception as exc:
+                        logger.warning("Synchro Google ignorée lors de assign_task_to_free_slot : %s", exc)
+
+                loc_ev = LocalConfirmedEvent(
+                    title=title,
+                    start_iso=start_dt.isoformat(),
+                    end_iso=end_dt.isoformat(),
+                    description="Placé en 1 clic dans un créneau libre.",
+                    category="personnel",
+                    status="confirmed",
+                    synced_google=synced_google,
+                )
+                updated_local = [*list(self._config.local_confirmed_events), loc_ev]
+                remaining_todo = [
+                    t
+                    for t in self._config.todo_tasks
+                    if not ((task_id and t.id == task_id) or t.raw_text.strip().lower() == title.lower())
+                ]
+                self._proposals = [
+                    p for p in self._proposals if p.original_task.strip().lower() != title.lower()
+                ]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(
+                        update={
+                            "local_confirmed_events": updated_local,
+                            "todo_tasks": remaining_todo,
+                        }
+                    )
+                )
+
+                if synced_google:
+                    agenda = self._sync_events_internal()
+                else:
+                    self._events = self._merge_local_confirmed_events(self._events, tz)
+                    agenda = self._build_agenda_payload()
+
+                return _ok(
+                    {
+                        "placed_event": loc_ev.model_dump(mode="json"),
+                        "synced_google": synced_google,
+                        "status": "confirmed",
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "remaining_proposals": [_serialize_proposal(p) for p in self._proposals],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de assign_task_to_free_slot")
+            return _err(f"Impossible de placer la tâche sur ce créneau libre : {exc}")
 
     def set_work_intensity(self, intensity: str) -> dict[str, Any]:
         """Enregistre le rythme hebdomadaire (`relax`, `balanced`, `productive`) dans `config.json`."""

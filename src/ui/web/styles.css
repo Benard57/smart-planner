@@ -4230,3 +4230,157 @@ select.input {
   gap: 12px;
   flex-wrap: wrap;
 }
+
+/* ==================== STATUT PROPOSÉ, À VALIDER PERMANENT & CRÉNEAUX LIBRES 1-CLIC ==================== */
+
+.event-pill.is-proposed,
+.overview-event-row.is-proposed {
+  border-style: dashed !important;
+  opacity: 0.78;
+}
+
+.proposed-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.approvals-empty-line {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+
+.toast-action-link {
+  margin-left: 8px;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  text-decoration: underline;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+}
+
+.week-free-slot-btn {
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--ease), color var(--ease), background var(--ease);
+}
+
+.week-free-slot-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--surface-subtle);
+}
+
+.next-free-slot-card {
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.next-free-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.next-free-slot-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.next-free-slot-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.next-free-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.free-slot-popover {
+  position: fixed;
+  z-index: 95;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.free-slot-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.free-slot-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.free-slot-pick-btn {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.free-slot-pick-btn:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}

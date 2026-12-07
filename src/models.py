@@ -1346,6 +1346,36 @@ class IdeaNote(BaseModel):
         return cleaned
 
 
+class LocalConfirmedEvent(BaseModel):
+    """Créneau confirmé localement dans SmartPlanner (fonctionne avec ou sans Google Calendar)."""
+
+    id: str = Field(default_factory=lambda: f"loc-{uuid4().hex[:10]}")
+    title: str = Field(..., min_length=1, max_length=240)
+    start_iso: str = Field(..., min_length=10)
+    end_iso: str = Field(..., min_length=10)
+    description: str = ""
+    location: str = ""
+    category: str = "personnel"
+    status: Literal["confirmed"] = "confirmed"
+    synced_google: bool = False
+
+    def to_calendar_event(self, tz: ZoneInfo) -> CalendarEvent:
+        s_dt = datetime.fromisoformat(self.start_iso.replace("Z", "+00:00"))
+        e_dt = datetime.fromisoformat(self.end_iso.replace("Z", "+00:00"))
+        s_dt = s_dt.replace(tzinfo=tz) if s_dt.tzinfo is None else s_dt.astimezone(tz)
+        e_dt = e_dt.replace(tzinfo=tz) if e_dt.tzinfo is None else e_dt.astimezone(tz)
+        return CalendarEvent(
+            id=self.id,
+            title=self.title,
+            start=s_dt,
+            end=e_dt,
+            source=EventSource.GOOGLE_PERSONAL,
+            description=self.description or None,
+            location=self.location or None,
+            is_smartplanner_created=True,
+        )
+
+
 MobileCaptureKind = Literal["grocery", "event", "task", "idea"]
 
 
@@ -1462,6 +1492,7 @@ class AppConfig(BaseModel):
     todo_tasks: list[TaskInput] = Field(default_factory=list)
     idea_notes: list[IdeaNote] = Field(default_factory=list)
     mobile_inbox: list[MobileInboxItem] = Field(default_factory=list)
+    local_confirmed_events: list[LocalConfirmedEvent] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
     last_reset_date: str | None = None
     ui_theme: str = DEFAULT_UI_THEME

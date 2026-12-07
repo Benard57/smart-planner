@@ -563,15 +563,20 @@
         <!-- Focus immédiat : Prochain créneau / Prochain événement -->
         <div class="card today-focus-card" id="overview-next-slot-card"></div>
 
-        <!-- Carte unifiée « À valider » (Inbox Mobile + IA + RDV proactifs + Drive) -->
-        <div class="card approvals-card hidden" id="overview-approvals-card">
+        <!-- Prochain créneau libre exploitable en 1 clic -->
+        <div class="card next-free-slot-card hidden" id="overview-next-free-slot-card"></div>
+
+        <!-- Carte unifiée « À valider » (toujours visible au-dessus des priorités) -->
+        <div class="card approvals-card" id="overview-approvals-card">
           <div class="approvals-header">
             <h2 id="overview-approvals-title">À valider (0)</h2>
             <button class="btn btn-secondary btn-sm hidden" id="btn-approvals-confirm-all-ai" type="button">
-              Tout valider (IA)
+              Tout valider
             </button>
           </div>
-          <div class="approvals-list" id="overview-approvals-list"></div>
+          <div class="approvals-list" id="overview-approvals-list">
+            <div class="approvals-empty-line">Rien à valider pour l'instant</div>
+          </div>
         </div>
 
         <div class="split-grid today-split-grid">
@@ -1417,6 +1422,15 @@
       </div>
       <div class="quick-modal-body" id="quick-modal-body"></div>
     </div>
+  </div>
+
+  <!-- Popover de placement direct sur un créneau libre (Semaine) -->
+  <div class="card free-slot-popover hidden" id="free-slot-popover" role="dialog" aria-label="Placer une tâche dans ce créneau libre">
+    <div class="free-slot-popover-head">
+      <span id="free-slot-popover-title">Créneau libre</span>
+      <button class="icon-btn" id="btn-close-free-slot-popover" type="button" title="Fermer">✕</button>
+    </div>
+    <div class="free-slot-popover-list" id="free-slot-popover-list"></div>
   </div>
 
   <!-- Toast notification flottant -->
