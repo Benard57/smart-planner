@@ -353,6 +353,73 @@ input, textarea, select, .selectable {
   user-select: text;
 }
 
+/* Global theme-aware form & control reset (zéro contrôle natif blanc) */
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background-color: var(--bg-disabled);
+  color: var(--text-disabled);
+}
+
+input[type="date"],
+input[type="time"] {
+  color-scheme: dark;
+}
+
+[data-theme="botanical-cream"] input[type="date"],
+[data-theme="botanical-cream"] input[type="time"],
+[data-theme="matcha-bone"] input[type="date"],
+[data-theme="matcha-bone"] input[type="time"] {
+  color-scheme: light;
+}
+
+select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  background-color: transparent;
+  border: none;
+  accent-color: var(--accent);
+}
+
+input[type="color"] {
+  background-color: transparent;
+  padding: 0;
+}
+
 /* Custom slim dark scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
@@ -588,9 +655,12 @@ input, textarea, select, .selectable {
 .view {
   position: absolute;
   inset: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 22px 26px 18px;
+  overflow-y: auto;
+  overflow-x: hidden;
   opacity: 0;
   transform: translateY(5px);
   pointer-events: none;
@@ -747,12 +817,15 @@ select.input {
 
 .btn-ghost {
   background: transparent;
-  border-color: var(--border);
+  border-color: transparent;
   color: var(--text-secondary);
 }
 
 .btn-ghost:hover:not(:disabled) {
   background: var(--surface-subtle);
+  border-color: transparent;
+  color: var(--text-primary);
+}
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
@@ -3591,39 +3664,47 @@ select.input {
 .subtab-bar {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px;
-  border-radius: var(--radius-control);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
+  gap: 4px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
 }
 
+.tab,
 .subtab-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 34px;
   padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--ease), color var(--ease), border-color var(--ease);
+  margin-bottom: -1px;
+  transition: color var(--ease), border-color var(--ease), background var(--ease);
 }
 
+.tab:hover,
 .subtab-btn:hover {
   color: var(--text-primary);
-  background: var(--bg-hover);
+  background: var(--surface-subtle);
+  border-color: transparent;
 }
 
+.tab.active,
 .subtab-btn.active {
-  background: var(--bg-elevated);
-  border-color: var(--border-strong);
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--accent);
   color: var(--text-primary);
 }
 
@@ -3641,14 +3722,14 @@ select.input {
 }
 
 .subtab-pane {
-  display: none;
+  display: none !important;
   flex: 1;
   min-height: 0;
   flex-direction: column;
 }
 
 .subtab-pane.active {
-  display: flex;
+  display: flex !important;
 }
 
 .today-quick-add-row {

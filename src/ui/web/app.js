@@ -138,9 +138,32 @@
   // Navigation fluide entre les 5 vues + sous-onglets
   // =========================================================================
 
+  const SUBTAB_STORAGE = {
+    tasks: "sp_subtab_tasks",
+    groceries: "sp_subtab_groceries",
+    settings: "sp_subtab_settings",
+  };
+
+  function saveSubtabSession(group, key) {
+    try {
+      sessionStorage.setItem(SUBTAB_STORAGE[group], key);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function restoreSubtabSession(group, fallback) {
+    try {
+      return sessionStorage.getItem(SUBTAB_STORAGE[group]) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   function setTasksSubtab(tabKey) {
     const key = tabKey === "ideas" ? "ideas" : "todo";
     state.tasksSubtab = key;
+    saveSubtabSession("tasks", key);
     document.querySelectorAll("#tasks-subtabs .subtab-btn").forEach((b) => {
       const active = b.dataset.tasksSubtab === key;
       b.classList.toggle("active", active);
@@ -154,6 +177,7 @@
     const valid = { list: 1, drive: 1, appointments: 1 };
     const key = valid[tabKey] ? tabKey : "list";
     state.groceriesSubtab = key;
+    saveSubtabSession("groceries", key);
     document.querySelectorAll("#groceries-subtabs .subtab-btn").forEach((b) => {
       const active = b.dataset.groceriesSubtab === key;
       b.classList.toggle("active", active);
@@ -171,6 +195,7 @@
     const valid = { appearance: 1, agenda: 1, daily: 1, transport: 1, ai: 1 };
     const key = valid[tabKey] ? tabKey : "appearance";
     state.settingsSubtab = key;
+    saveSubtabSession("settings", key);
     document.querySelectorAll("#settings-subtabs .subtab-btn").forEach((b) => {
       const active = b.dataset.settingsSubtab === key;
       b.classList.toggle("active", active);
@@ -2618,6 +2643,9 @@
       state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
       populateSettingsForm(state.config);
+      setTasksSubtab(restoreSubtabSession("tasks", "todo"));
+      setGroceriesSubtab(restoreSubtabSession("groceries", "list"));
+      setSettingsSubtab(restoreSubtabSession("settings", "appearance"));
       showToast("Préférences enregistrées avec succès !", "success");
     } catch (err) {
       showToast(err.message, "error", 6000);
@@ -4992,6 +5020,9 @@
         applyAgendaPayload(initData.agenda);
       }
       populateSettingsForm(state.config);
+      setTasksSubtab(restoreSubtabSession("tasks", "todo"));
+      setGroceriesSubtab(restoreSubtabSession("groceries", "list"));
+      setSettingsSubtab(restoreSubtabSession("settings", "appearance"));
       if (initData.auto_imported_ics && initData.auto_imported_ics.file_name) {
         showToast(
           `Emploi du temps importé automatiquement (${initData.auto_imported_ics.file_name})`,
