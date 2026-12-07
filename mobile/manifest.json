@@ -1,0 +1,20 @@
+{
+  "name": "SmartPlanner Mobile",
+  "short_name": "SmartPlanner",
+  "description": "Compagnon mobile ultra-léger : Capturer, Habitudes du jour et Courses par rayon.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0C1519",
+  "theme_color": "#0C1519",
+  "lang": "fr-FR",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -79,6 +79,7 @@ from src.services.gemini_service import (
     merge_grocery_items,
 )
 from src.services.google_calendar import GoogleCalendarService, VOICE_INBOX_CALENDAR_NAME
+from src.services.google_tasks_sync import GoogleTasksSync
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
 
@@ -177,6 +178,7 @@ class SmartPlannerBridge:
         appointment_service: AppointmentService | None = None,
         booking_automation: BookingAutomationService | None = None,
         drive_automation: DriveAutomationService | None = None,
+        tasks_sync: GoogleTasksSync | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._window: Any | None = None
@@ -209,6 +211,7 @@ class SmartPlannerBridge:
         self._drive_automation = drive_automation or DriveAutomationService(
             data_dir=data_dir,
         )
+        self._tasks_sync = tasks_sync
         self._custom_gemini_service = gemini_service
 
         self._events: list[CalendarEvent] = []
@@ -661,10 +664,63 @@ class SmartPlannerBridge:
         else:
             self._voice_inbox_tasks = []
 
+        # Synchronisation automatique des 3 listes Google Tasks (compagnon mobile PWA)
+        self._sync_google_tasks_internal(now=now)
+
         self._has_synced_once = True
         payload = self._build_agenda_payload(now=now, warnings=warnings, week_offset=offset_weeks)
         payload["sync_pending"] = False
         return payload
+
+    def _sync_google_tasks_internal(self, *, now: datetime | None = None) -> bool:
+        """Synchronise les 3 listes Google Tasks (`Inbox`, `Habitudes`, `Courses`) si disponibles."""
+        sync_client = self._tasks_sync
+        if sync_client is None and self._google_connected:
+            try:
+                creds = self._google_service.load_saved_credentials()
+                if creds is not None:
+                    sync_client = GoogleTasksSync(credentials=creds)
+            except Exception:
+                sync_client = None
+
+        if sync_client is None:
+            return False
+
+        tz = self._config.get_zoneinfo()
+        ref_now = now or datetime.now(tz)
+
+        def _triage(raw_text: str, task_id: str | None) -> MobileInboxItem:
+            try:
+                gemini = self._build_gemini_service()
+                return gemini.ingest_mobile_capture(
+                    raw_text,
+                    now=ref_now,
+                    source_label="Mobile",
+                    inbox_event_id=task_id,
+                )
+            except Exception:
+                return classify_mobile_capture_local(
+                    raw_text,
+                    now=ref_now,
+                    source_label="Mobile",
+                    inbox_event_id=task_id,
+                )
+
+        try:
+            synced = sync_client.sync_all(self._config, triage_fn=_triage, now=ref_now)
+            updated_cfg = self._config.model_copy(
+                update={
+                    "mobile_inbox": synced["mobile_inbox"],
+                    "routines": synced["routines"],
+                    "grocery_items": synced["grocery_items"],
+                    "last_reset_date": synced["last_reset_date"],
+                }
+            )
+            self._config = self._config_manager.save(updated_cfg)
+            return True
+        except Exception as exc:
+            logger.warning("Synchronisation Google Tasks ignorée : %s", exc)
+            return False
 
     # ------------------------------------------------------------------
     # API publique exposée à JavaScript (`window.pywebview.api.*`)

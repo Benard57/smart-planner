@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0C1519" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="SmartPlanner" />
+  <title>SmartPlanner Mobile</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-title">SmartPlanner</span>
+        <span class="brand-sub" id="today-date-label">Compagnon mobile</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="sync-pill" id="btn-sync-sheet" type="button" title="Configurer Google Tasks">
+          <span class="sync-dot"></span>
+          <span id="sync-status-label">Local</span>
+        </button>
+        <button class="icon-square-btn" id="btn-sync-now" type="button" title="Synchroniser maintenant" aria-label="Synchroniser">↻</button>
+      </div>
+    </header>
+
+    <main class="screens">
+      <!-- ONGLET 1 : CAPTURER (écran d'ouverture) -->
+      <section class="screen active" id="screen-capture" aria-label="Capturer">
+        <div class="screen-head">
+          <h1>Capturer</h1>
+          <span class="screen-meta" id="inbox-queue-meta">Inbox IA</span>
+        </div>
+
+        <div class="card">
+          <textarea
+            id="capture-input"
+            class="capture-textarea"
+            placeholder="Dicte ou écris une phrase libre… Ex : ajouter du lait, dentiste jeudi 14h, idée cadeau anniversaire"
+          ></textarea>
+
+          <div class="capture-actions">
+            <button class="btn btn-mic" id="btn-mic" type="button" title="Dicter au micro (fr-FR)" aria-label="Dicter au micro">🎙</button>
+            <button class="btn btn-primary" id="btn-send-capture" type="button">Envoyer vers Inbox</button>
+          </div>
+
+          <div class="quick-chips">
+            <button class="chip" type="button" data-sample="ajouter du lait à la liste de courses">+ Lait</button>
+            <button class="chip" type="button" data-sample="dentiste jeudi 14h">RDV jeudi 14h</button>
+            <button class="chip" type="button" data-sample="réviser le TP avant vendredi">Réviser TP</button>
+            <button class="chip" type="button" data-sample="idée cadeau anniversaire">Idée cadeau</button>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="group-heading">
+            <span>Dernières captures envoyées</span>
+            <span id="recent-captures-count">0</span>
+          </div>
+          <div class="touch-list" id="recent-captures-list"></div>
+        </div>
+      </section>
+
+      <!-- ONGLET 2 : HABITUDES (Matin / Midi / Soir) -->
+      <section class="screen" id="screen-habits" aria-label="Habitudes">
+        <div class="screen-head">
+          <h1>Habitudes</h1>
+          <span class="screen-meta" id="habits-progress-meta">0 / 0 aujourd'hui</span>
+        </div>
+
+        <div class="inline-add-row">
+          <input type="text" id="habit-add-input" class="input" placeholder="Nouvelle habitude..." autocomplete="off" />
+          <select id="habit-slot-select" class="input slot-select" aria-label="Créneau">
+            <option value="morning" selected>Matin</option>
+            <option value="noon">Midi</option>
+            <option value="evening">Soir</option>
+          </select>
+          <button class="btn btn-primary btn-square-add" id="btn-habit-add" type="button" aria-label="Ajouter une habitude">+</button>
+        </div>
+
+        <div id="habits-groups-container"></div>
+      </section>
+
+      <!-- ONGLET 3 : COURSES (Par rayon, cochable en 1 tap) -->
+      <section class="screen" id="screen-groceries" aria-label="Courses">
+        <div class="screen-head">
+          <h1>Courses</h1>
+          <button class="btn-ghost" id="btn-clear-checked-groceries" type="button" style="min-height:36px;padding:0 10px;border-radius:8px;font-size:12.5px;">Retirer cochés</button>
+        </div>
+
+        <div class="inline-add-row">
+          <input type="text" id="grocery-add-input" class="input" placeholder="Ajouter un article (ex. Lait, Pâtes)..." autocomplete="off" />
+          <button class="btn btn-primary btn-square-add" id="btn-grocery-add" type="button" aria-label="Ajouter un article">+</button>
+        </div>
+
+        <div id="groceries-groups-container"></div>
+      </section>
+    </main>
+
+    <!-- Barre de navigation à 3 onglets uniquement -->
+    <nav class="bottom-nav" role="tablist" aria-label="Navigation principale">
+      <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="capture">
+        <span class="tab-icon">✦</span>
+        <span>Capturer</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="habits">
+        <span class="tab-icon">✓</span>
+        <span>Habitudes</span>
+      </button>
+      <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="groceries">
+        <span class="tab-icon">▤</span>
+        <span>Courses</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Feuille de connexion Google Tasks (même client_id OAuth que SmartPlanner) -->
+  <div class="sheet-backdrop hidden" id="sync-sheet-backdrop">
+    <div class="sheet-card">
+      <div class="sheet-head">
+        <h2>Synchro Google Tasks</h2>
+        <button class="icon-square-btn" id="btn-close-sync-sheet" type="button" aria-label="Fermer">✕</button>
+      </div>
+      <p class="sheet-desc">
+        Synchronise directement tes 3 listes dédiées (<strong>SmartPlanner Inbox</strong>, <strong>SmartPlanner Habitudes</strong>, <strong>SmartPlanner Courses</strong>) sans serveur tiers, avec cache hors-ligne.
+      </p>
+      <input
+        type="text"
+        id="google-client-id-input"
+        class="input"
+        placeholder="Google OAuth client_id (xxxx.apps.googleusercontent.com)"
+        autocomplete="off"
+      />
+      <div class="sheet-actions">
+        <button class="btn btn-ghost" id="btn-google-disconnect" type="button">Déconnecter</button>
+        <button class="btn btn-primary" id="btn-google-connect" type="button">Connecter Google</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="./app.js"></script>
+</body>
+</html>

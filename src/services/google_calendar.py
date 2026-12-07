@@ -39,9 +39,10 @@ from src.services.ics_service import parse_uphf_event_metadata
 
 logger = logging.getLogger("smartplanner.google_calendar")
 
-# Scope complet Google Calendar : lecture/écriture événements + création du calendrier vocal SmartPlanner Inbox
+# Scopes Google Calendar + Google Tasks (synchro compagnon mobile PWA : Inbox, Habitudes, Courses)
 SCOPES: list[str] = [
     "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/tasks",
 ]
 
 VOICE_INBOX_CALENDAR_NAME = "SmartPlanner Inbox"
