@@ -899,400 +899,482 @@
         <header class="page-header">
           <div>
             <h1>Réglages &amp; Préférences</h1>
-            <p class="page-subtitle">Configure ton compte Google, ton emploi du temps UPHF et ton rythme de vie.</p>
+            <p class="page-subtitle">Apparence, agenda ENT/Google, vie quotidienne, transports et assistant IA.</p>
           </div>
         </header>
 
+        <div class="subtab-bar settings-subtab-bar" id="settings-subtabs" role="tablist" aria-label="Sections des réglages">
+          <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-settings-subtab="appearance">
+            Apparence
+          </button>
+          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="agenda">
+            Agenda &amp; EDT
+          </button>
+          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="daily">
+            Vie quotidienne
+          </button>
+          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="transport">
+            Transports
+          </button>
+          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="ai">
+            IA
+          </button>
+        </div>
+
         <div class="settings-scroll">
-          <!-- Accès rapide : Cours & Tâches permanents (ex. Cours Complétude avec Louanne) -->
-          <div class="card settings-card quick-permanent-card" id="card-settings-quick-permanent">
-            <div class="card-head-row">
-              <div>
-                <h2>Cours &amp; Tâches permanents (ex. Louanne le lundi)</h2>
-                <p class="card-desc">
-                  Planifie automatiquement un créneau récurrent ancré sur ton emploi du temps — ex.
-                  <strong>« Cours Complétude avec Louanne — Chaque lundi après le dernier cours (+30 min) »</strong>.
-                </p>
+          <!-- Sous-onglet 1 : Apparence -->
+          <div class="subtab-pane settings-subtab-pane active" id="settings-pane-appearance" role="tabpanel">
+            <div class="card settings-card" id="card-appearance">
+              <div class="card-head-row">
+                <div>
+                  <h2>Direction artistique &amp; Thème</h2>
+                  <p class="card-desc">Choisis ta palette éditoriale en un clic (sombre ou claire) ou ajuste les couleurs sémantiques de ton planning.</p>
+                </div>
+                <span class="pill pill-neutral" id="settings-preset-badge">Night Bordeaux</span>
               </div>
+
+              <div class="field-block">
+                <label class="field-label">Palettes éditoriales (application instantanée)</label>
+                <div class="presets-grid palette-grid" id="theme-presets-grid">
+                  <button class="preset-btn palette-card active" type="button" data-preset="night-bordeaux">
+                    <div class="palette-swatches">
+                      <span style="background:#0F0406;"></span>
+                      <span style="background:#1C0D11;"></span>
+                      <span style="background:#462831;"></span>
+                      <span style="background:#651926;"></span>
+                      <span style="background:#E2DDE3;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Night Bordeaux</span>
+                      <span class="palette-mode">Sombre</span>
+                    </div>
+                  </button>
+                  <button class="preset-btn palette-card" type="button" data-preset="jungle-brass">
+                    <div class="palette-swatches">
+                      <span style="background:#0C1519;"></span>
+                      <span style="background:#162127;"></span>
+                      <span style="background:#3A3534;"></span>
+                      <span style="background:#CF9D7B;"></span>
+                      <span style="background:#724B39;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Dark Jungle &amp; Brass</span>
+                      <span class="palette-mode">Sombre</span>
+                    </div>
+                  </button>
+                  <button class="preset-btn palette-card" type="button" data-preset="botanical-cream">
+                    <div class="palette-swatches">
+                      <span style="background:#FFF7E6;"></span>
+                      <span style="background:#FFFFFF;"></span>
+                      <span style="background:#F7C8D3;"></span>
+                      <span style="background:#B46A72;"></span>
+                      <span style="background:#A8B58A;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Vanilla &amp; Rosewood</span>
+                      <span class="palette-mode">Clair</span>
+                    </div>
+                  </button>
+                  <button class="preset-btn palette-card" type="button" data-preset="matcha-bone">
+                    <div class="palette-swatches">
+                      <span style="background:#E5D7C4;"></span>
+                      <span style="background:#EFE5D6;"></span>
+                      <span style="background:#CFB899;"></span>
+                      <span style="background:#354024;"></span>
+                      <span style="background:#889063;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Kombu &amp; Bone</span>
+                      <span class="palette-mode">Clair</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div class="field-block">
+                <div class="card-head-row" style="align-items:center; margin-bottom:8px;">
+                  <label class="field-label" style="margin:0;">Couleurs sémantiques du planning (personnalisables)</label>
+                  <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Appliquer les couleurs du thème</button>
+                </div>
+                <div class="colors-grid" id="category-colors-grid">
+                  <div class="color-field">
+                    <label for="color-cours">Cours</label>
+                    <input type="color" id="color-cours" class="color-picker-input" data-cat-key="cours" value="#A9B7C6" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-trajet">Trajet T1/T2</label>
+                    <input type="color" id="color-trajet" class="color-picker-input" data-cat-key="trajet" value="#95929C" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-ia_proposal">Tâches IA</label>
+                    <input type="color" id="color-ia_proposal" class="color-picker-input" data-cat-key="ia_proposal" value="#8C2436" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-routine">Routines</label>
+                    <input type="color" id="color-routine" class="color-picker-input" data-cat-key="routine" value="#A8B58A" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-cours_particulier">Récurrent</label>
+                    <input type="color" id="color-cours_particulier" class="color-picker-input" data-cat-key="cours_particulier" value="#CF9D7B" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-perso">Perso</label>
+                    <input type="color" id="color-perso" class="color-picker-input" data-cat-key="perso" value="#C49AA6" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-courses">Courses</label>
+                    <input type="color" id="color-courses" class="color-picker-input" data-cat-key="courses" value="#A8B58A" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-soiree">Soirée</label>
+                    <input type="color" id="color-soiree" class="color-picker-input" data-cat-key="soiree" value="#B46A72" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sous-onglet 2 : Agenda & EDT -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-agenda" role="tabpanel">
+            <div class="card settings-card">
+              <h2>Emploi du temps UPHF (.ics)</h2>
+              <p class="card-desc">Colle le lien .ics de l'ENT, importe un fichier local ou restaure les cours que tu as masqués.</p>
+
+              <div class="field-block">
+                <label class="field-label" for="input-ics-url">URL du flux iCalendar (.ics)</label>
+                <input type="text" id="input-ics-url" class="input" placeholder="https://vtmob.uphf.fr/esup-vtclient-up4/..." />
+              </div>
+
               <div class="btn-group">
-                <button class="btn btn-secondary btn-sm" id="btn-settings-quick-louanne" type="button">
-                  + Ajouter « Cours Complétude avec Louanne » (Lun +30m)
-                </button>
-                <button class="btn btn-ghost btn-sm" id="btn-settings-jump-dynamic" type="button">
-                  Configurer toutes les règles ↓
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Carte 0 : Direction artistique & Thème (en haut de Réglages) -->
-          <div class="card settings-card" id="card-appearance">
-            <div class="card-head-row">
-              <div>
-                <h2>Direction artistique &amp; Thème</h2>
-                <p class="card-desc">Choisis ta palette éditoriale en un clic (sombre ou claire) ou ajuste les couleurs sémantiques de ton planning.</p>
-              </div>
-              <span class="pill pill-neutral" id="settings-preset-badge">Night Bordeaux</span>
-            </div>
-
-            <div class="field-block">
-              <label class="field-label">Palettes éditoriales (application instantanée)</label>
-              <div class="presets-grid palette-grid" id="theme-presets-grid">
-                <button class="preset-btn palette-card active" type="button" data-preset="night-bordeaux">
-                  <div class="palette-swatches">
-                    <span style="background:#0F0406;"></span>
-                    <span style="background:#1C0D11;"></span>
-                    <span style="background:#462831;"></span>
-                    <span style="background:#651926;"></span>
-                    <span style="background:#E2DDE3;"></span>
-                  </div>
-                  <div class="palette-meta">
-                    <span class="palette-name">Night Bordeaux</span>
-                    <span class="palette-mode">Sombre</span>
-                  </div>
-                </button>
-                <button class="preset-btn palette-card" type="button" data-preset="jungle-brass">
-                  <div class="palette-swatches">
-                    <span style="background:#0C1519;"></span>
-                    <span style="background:#162127;"></span>
-                    <span style="background:#3A3534;"></span>
-                    <span style="background:#CF9D7B;"></span>
-                    <span style="background:#724B39;"></span>
-                  </div>
-                  <div class="palette-meta">
-                    <span class="palette-name">Dark Jungle &amp; Brass</span>
-                    <span class="palette-mode">Sombre</span>
-                  </div>
-                </button>
-                <button class="preset-btn palette-card" type="button" data-preset="botanical-cream">
-                  <div class="palette-swatches">
-                    <span style="background:#FFF7E6;"></span>
-                    <span style="background:#FFFFFF;"></span>
-                    <span style="background:#F7C8D3;"></span>
-                    <span style="background:#B46A72;"></span>
-                    <span style="background:#A8B58A;"></span>
-                  </div>
-                  <div class="palette-meta">
-                    <span class="palette-name">Vanilla &amp; Rosewood</span>
-                    <span class="palette-mode">Clair</span>
-                  </div>
-                </button>
-                <button class="preset-btn palette-card" type="button" data-preset="matcha-bone">
-                  <div class="palette-swatches">
-                    <span style="background:#E5D7C4;"></span>
-                    <span style="background:#EFE5D6;"></span>
-                    <span style="background:#CFB899;"></span>
-                    <span style="background:#354024;"></span>
-                    <span style="background:#889063;"></span>
-                  </div>
-                  <div class="palette-meta">
-                    <span class="palette-name">Kombu &amp; Bone</span>
-                    <span class="palette-mode">Clair</span>
-                  </div>
+                <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
+                <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
+                <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button">
+                  Restaurer les cours masqués (0)
                 </button>
               </div>
+              <p class="hint-text" id="settings-ics-cache-status"></p>
             </div>
 
-            <div class="field-block">
-              <div class="card-head-row" style="align-items:center; margin-bottom:8px;">
-                <label class="field-label" style="margin:0;">Couleurs sémantiques du planning (personnalisables)</label>
-                <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Appliquer les couleurs du thème</button>
+            <div class="card settings-card">
+              <div class="card-head-row">
+                <div>
+                  <h2>Compte Google Calendar</h2>
+                  <p class="card-desc">Connecte ton compte Google pour lire ton agenda et y ajouter tes créneaux validés.</p>
+                </div>
+                <span class="pill pill-commute" id="settings-google-badge">Non connecté</span>
               </div>
-              <div class="colors-grid" id="category-colors-grid">
-                <div class="color-field">
-                  <label for="color-cours">Cours</label>
-                  <input type="color" id="color-cours" class="color-picker-input" data-cat-key="cours" value="#A9B7C6" />
+
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
+                <button class="btn btn-danger hidden" id="btn-disconnect-google" type="button">Déconnecter</button>
+                <button class="btn btn-ghost" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
+              </div>
+
+              <div class="field-block">
+                <label class="field-label">Sous-calendriers Google contenant ton emploi du temps UPHF</label>
+                <div class="subcalendars-box" id="settings-subcalendars"></div>
+              </div>
+            </div>
+
+            <div class="card settings-card" id="card-voice-inbox">
+              <div class="card-head-row">
+                <div>
+                  <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
+                  <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone pour l'importer automatiquement dans tes tâches.</p>
                 </div>
-                <div class="color-field">
-                  <label for="color-trajet">Trajet T1/T2</label>
-                  <input type="color" id="color-trajet" class="color-picker-input" data-cat-key="trajet" value="#95929C" />
+                <span class="pill pill-commute" id="settings-voice-inbox-badge">Non connecté</span>
+              </div>
+
+              <div class="voice-guide-box">
+                <div class="voice-guide-label">Phrase vocale exacte à dicter sur Android :</div>
+                <div class="voice-guide-phrase selectable">« Hey Google, ajoute un événement "Finir le dossier avant vendredi" dans SmartPlanner Inbox »</div>
+              </div>
+
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-create-voice-inbox" type="button">
+                  <span class="btn-spinner hidden" id="voice-inbox-spinner"></span>
+                  <span id="voice-inbox-btn-label">Créer mon agenda vocal Android (SmartPlanner Inbox)</span>
+                </button>
+              </div>
+              <p class="hint-text" id="settings-voice-inbox-status">Connecte ton compte Google Calendar pour activer l'import vocal Android.</p>
+            </div>
+          </div>
+
+          <!-- Sous-onglet 3 : Vie quotidienne -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-daily" role="tabpanel">
+            <div class="card settings-card">
+              <h2>Rythme de vie &amp; Repas</h2>
+              <p class="card-desc">Protège automatiquement ton sommeil, tes repas adaptatifs et tes lendemains de soirée.</p>
+
+              <div class="form-grid-4">
+                <div class="field">
+                  <label for="sel-sleep-start">Sommeil — Coucher</label>
+                  <select id="sel-sleep-start" class="input"></select>
                 </div>
-                <div class="color-field">
-                  <label for="color-ia_proposal">Tâches IA</label>
-                  <input type="color" id="color-ia_proposal" class="color-picker-input" data-cat-key="ia_proposal" value="#8C2436" />
+                <div class="field">
+                  <label for="sel-sleep-end">Sommeil — Réveil</label>
+                  <select id="sel-sleep-end" class="input"></select>
                 </div>
-                <div class="color-field">
-                  <label for="color-routine">Routines</label>
-                  <input type="color" id="color-routine" class="color-picker-input" data-cat-key="routine" value="#A8B58A" />
+                <div class="field">
+                  <label for="sel-lunch-start">Déjeuner — Début</label>
+                  <select id="sel-lunch-start" class="input"></select>
                 </div>
-                <div class="color-field">
-                  <label for="color-cours_particulier">Récurrent</label>
-                  <input type="color" id="color-cours_particulier" class="color-picker-input" data-cat-key="cours_particulier" value="#CF9D7B" />
+                <div class="field">
+                  <label for="sel-lunch-end">Déjeuner — Fin</label>
+                  <select id="sel-lunch-end" class="input"></select>
                 </div>
-                <div class="color-field">
-                  <label for="color-perso">Perso</label>
-                  <input type="color" id="color-perso" class="color-picker-input" data-cat-key="perso" value="#C49AA6" />
+
+                <div class="field">
+                  <label for="sel-dinner-start">Dîner — Début</label>
+                  <select id="sel-dinner-start" class="input"></select>
                 </div>
-                <div class="color-field">
-                  <label for="color-courses">Courses</label>
-                  <input type="color" id="color-courses" class="color-picker-input" data-cat-key="courses" value="#A8B58A" />
+                <div class="field">
+                  <label for="sel-dinner-end">Dîner — Fin</label>
+                  <select id="sel-dinner-end" class="input"></select>
                 </div>
-                <div class="color-field">
-                  <label for="color-soiree">Soirée</label>
-                  <input type="color" id="color-soiree" class="color-picker-input" data-cat-key="soiree" value="#B46A72" />
+                <div class="field">
+                  <label for="sel-party-wake" class="label-party">Réveil lendemain de soirée</label>
+                  <select id="sel-party-wake" class="input"></select>
                 </div>
+              </div>
+
+              <div class="party-settings-row">
+                <label class="toggle-control">
+                  <input type="checkbox" id="toggle-party-enabled" checked />
+                  <span class="toggle-track party"><span class="toggle-thumb"></span></span>
+                  <span class="toggle-label label-party">Tampon lendemain de soirée</span>
+                </label>
+                <input
+                  type="text"
+                  id="input-party-keywords"
+                  class="input"
+                  placeholder="soirée, bar, boîte, anniv, fête, gala, tonus"
+                />
+              </div>
+            </div>
+
+            <!-- Section unique fusionnée : Récurrents (Cours permanents + Habitudes récurrentes) -->
+            <div class="card settings-card" id="card-dynamic-rules">
+              <div class="card-head-row">
+                <div>
+                  <h2>Récurrents</h2>
+                  <p class="card-desc">
+                    Cours permanents ancrés sur ton EDT (ex. <strong>Cours Complétude avec Louanne</strong> chaque lundi après le dernier cours) et habitudes récurrentes.
+                  </p>
+                </div>
+                <button class="btn btn-dynamic-soft btn-sm" id="btn-sync-dynamic-rules" type="button">
+                  Synchroniser sur Google Agenda
+                </button>
+              </div>
+
+              <div class="recurring-subblock">
+                <div class="recurring-subblock-head">
+                  <h3>Cours &amp; créneaux permanents</h3>
+                  <button class="btn btn-dynamic-soft btn-sm" id="btn-settings-quick-louanne" type="button">
+                    + Cours Complétude avec Louanne (Lun +30m)
+                  </button>
+                </div>
+
+                <div class="dynamic-rule-builder">
+                  <div class="form-grid-3">
+                    <div class="field">
+                      <label for="input-dyn-title">Titre de l'activité</label>
+                      <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours Complétude avec Louanne" />
+                    </div>
+                    <div class="field">
+                      <label for="input-dyn-duration">Durée (min)</label>
+                      <input type="number" id="input-dyn-duration" class="input" min="15" max="480" step="15" value="60" />
+                    </div>
+                    <div class="field">
+                      <label for="sel-dyn-anchor">Ancrage horaire</label>
+                      <select id="sel-dyn-anchor" class="input">
+                        <option value="after_last_course">Après le dernier cours</option>
+                        <option value="fixed_time">Heure fixe</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="input-dyn-offset">Décalage après dernier cours (min)</label>
+                      <input type="number" id="input-dyn-offset" class="input" min="0" max="240" step="5" value="30" />
+                    </div>
+                    <div class="field">
+                      <label for="input-dyn-fallback">Repli si aucun cours (HH:MM)</label>
+                      <input type="text" id="input-dyn-fallback" class="input" value="17:30" placeholder="17:30" />
+                    </div>
+                    <div class="field">
+                      <label for="input-dyn-location">Lieu (optionnel)</label>
+                      <input type="text" id="input-dyn-location" class="input" placeholder="Ex : Domicile / Visio" />
+                    </div>
+                  </div>
+
+                  <div class="composer-footer">
+                    <div class="weekday-picker" id="dyn-weekdays-picker">
+                      <button class="weekday-chip active" type="button" data-day="0">Lun</button>
+                      <button class="weekday-chip active" type="button" data-day="1">Mar</button>
+                      <button class="weekday-chip active" type="button" data-day="2">Mer</button>
+                      <button class="weekday-chip active" type="button" data-day="3">Jeu</button>
+                      <button class="weekday-chip active" type="button" data-day="4">Ven</button>
+                      <button class="weekday-chip" type="button" data-day="5">Sam</button>
+                      <button class="weekday-chip" type="button" data-day="6">Dim</button>
+                    </div>
+                    <div class="btn-group">
+                      <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="dynamic-rules-list" id="dynamic-rules-list"></div>
+                <p class="hint-text" id="dynamic-occurrences-summary"></p>
+              </div>
+
+              <div class="recurring-subblock recurring-subblock-divider">
+                <div class="recurring-subblock-head">
+                  <h3>Habitudes récurrentes</h3>
+                  <button class="btn btn-ghost btn-sm" id="btn-settings-open-routines-week" type="button">
+                    Suivi hebdomadaire →
+                  </button>
+                </div>
+
+                <div class="settings-routines-add-row">
+                  <input
+                    type="text"
+                    id="settings-routine-title"
+                    class="input input-compact"
+                    placeholder="Ex : 5 min de planche, Lire 15 min..."
+                    autocomplete="off"
+                  />
+                  <input
+                    type="number"
+                    id="settings-routine-duration"
+                    class="input input-compact settings-routine-dur"
+                    min="5"
+                    max="120"
+                    step="5"
+                    value="10"
+                    title="Durée en minutes"
+                  />
+                  <select id="settings-routine-days" class="input input-compact settings-routine-days">
+                    <option value="all" selected>Tous les jours</option>
+                    <option value="weekdays">Lun – Ven</option>
+                    <option value="weekend">Week-end</option>
+                  </select>
+                  <button class="btn btn-secondary btn-sm" id="btn-settings-add-routine" type="button">+ Ajouter</button>
+                </div>
+
+                <div class="settings-routines-list" id="settings-routines-list"></div>
               </div>
             </div>
           </div>
 
-          <!-- Carte 1 : Google Calendar -->
-          <div class="card settings-card">
-            <div class="card-head-row">
-              <div>
-                <h2>Compte Google Calendar</h2>
-                <p class="card-desc">Connecte ton compte Google pour lire ton agenda et y ajouter tes créneaux validés.</p>
-              </div>
-              <span class="pill pill-commute" id="settings-google-badge">Non connecté</span>
-            </div>
-
-            <div class="btn-group">
-              <button class="btn btn-secondary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
-              <button class="btn btn-danger hidden" id="btn-disconnect-google" type="button">Déconnecter</button>
-              <button class="btn btn-ghost" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
-            </div>
-
-            <div class="field-block">
-              <label class="field-label">Sous-calendriers Google contenant ton emploi du temps UPHF (synchro Android)</label>
-              <div class="subcalendars-box" id="settings-subcalendars"></div>
-            </div>
-          </div>
-
-          <!-- Carte 1b : Raccourci vocal Android (SmartPlanner Inbox) -->
-          <div class="card settings-card" id="card-voice-inbox">
-            <div class="card-head-row">
-              <div>
-                <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
-                <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone : SmartPlanner l'importe automatiquement dans <strong>Tâches &amp; IA</strong> puis nettoie la boîte de réception après validation.</p>
-              </div>
-              <span class="pill pill-commute" id="settings-voice-inbox-badge">Non connecté</span>
-            </div>
-
-            <div class="voice-guide-box">
-              <div class="voice-guide-label">Phrase vocale exacte à dicter sur Android (Assistant Google) :</div>
-              <div class="voice-guide-phrase selectable">« Hey Google, ajoute un événement "Finir le dossier avant vendredi" dans SmartPlanner Inbox »</div>
-            </div>
-
-            <div class="btn-group">
-              <button class="btn btn-secondary" id="btn-create-voice-inbox" type="button">
-                <span class="btn-spinner hidden" id="voice-inbox-spinner"></span>
-                <span id="voice-inbox-btn-label">Créer mon agenda vocal Android (SmartPlanner Inbox)</span>
-              </button>
-            </div>
-            <p class="hint-text" id="settings-voice-inbox-status">Connecte ton compte Google Calendar pour activer l'import vocal Android.</p>
-          </div>
-
-          <!-- Carte 2 : EDT UPHF (.ics) -->
-          <div class="card settings-card">
-            <h2>Emploi du temps UPHF (.ics)</h2>
-            <p class="card-desc">Colle un lien .ics ou importe directement le fichier téléchargé depuis le portail ESUP-VTClient.</p>
-
-            <div class="field-block">
-              <label class="field-label" for="input-ics-url">URL du flux iCalendar (.ics)</label>
-              <input type="text" id="input-ics-url" class="input" placeholder="https://vtmob.uphf.fr/esup-vtclient-up4/..." />
-            </div>
-
-            <div class="btn-group">
-              <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
-              <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
-              <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button">
-                Restaurer les cours masqués (0)
-              </button>
-            </div>
-            <p class="hint-text" id="settings-ics-cache-status"></p>
-          </div>
-
-          <!-- Carte 3 : Règles de vie & Contraintes -->
-          <div class="card settings-card">
-            <h2>Règles de vie &amp; Contraintes</h2>
-            <p class="card-desc">SmartPlanner bloque automatiquement ton sommeil, tes repas adaptatifs, tes trajets campus et tes lendemains de soirée.</p>
-
-            <div class="form-grid-4">
-              <div class="field">
-                <label for="sel-sleep-start">Sommeil — Coucher</label>
-                <select id="sel-sleep-start" class="input"></select>
-              </div>
-              <div class="field">
-                <label for="sel-sleep-end">Sommeil — Réveil</label>
-                <select id="sel-sleep-end" class="input"></select>
-              </div>
-              <div class="field">
-                <label for="sel-lunch-start">Déjeuner — Début</label>
-                <select id="sel-lunch-start" class="input"></select>
-              </div>
-              <div class="field">
-                <label for="sel-lunch-end">Déjeuner — Fin</label>
-                <select id="sel-lunch-end" class="input"></select>
+          <!-- Sous-onglet 4 : Transports -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-transport" role="tabpanel">
+            <div class="card settings-card" id="card-transit">
+              <div class="card-head-row">
+                <div>
+                  <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
+                  <p class="card-desc">Sélectionne automatiquement le dernier tram T1 ou T2 (prolongé Université) à Nungesser pour arriver à l'INSA Mont Houy à l'heure, puis le premier tram retour après ton dernier cours.</p>
+                </div>
+                <label class="toggle-control">
+                  <input type="checkbox" id="toggle-tram-enabled" checked />
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  <span class="toggle-label">Actif</span>
+                </label>
               </div>
 
-              <div class="field">
-                <label for="sel-dinner-start">Dîner — Début</label>
-                <select id="sel-dinner-start" class="input"></select>
+              <div class="transit-route-box">
+                <span class="transit-step">14 rue Jean Bernier</span>
+                <span class="transit-arrow">→</span>
+                <span class="transit-step">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
+                <span class="transit-arrow">→</span>
+                <span class="transit-step transit-step-tram">Tram T1 / T2 <strong>(9 min)</strong></span>
+                <span class="transit-arrow">→</span>
+                <span class="transit-step">Campus Mont Houy INSA <strong>(4 min)</strong></span>
               </div>
-              <div class="field">
-                <label for="sel-dinner-end">Dîner — Fin</label>
-                <select id="sel-dinner-end" class="input"></select>
+
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
+                  <span class="btn-spinner hidden" id="transvilles-spinner"></span>
+                  <span id="transvilles-btn-label">Mettre à jour les horaires Transvilles T1 / T2</span>
+                </button>
+                <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
               </div>
-              <div class="field">
-                <label for="sel-party-wake" class="label-party">Réveil lendemain de soirée</label>
-                <select id="sel-party-wake" class="input"></select>
-              </div>
-              <div class="field">
-                <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
-                <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
-              </div>
+              <p class="hint-text" id="settings-transvilles-status">Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).</p>
             </div>
 
-            <div class="party-settings-row">
-              <label class="toggle-control">
-                <input type="checkbox" id="toggle-party-enabled" checked />
-                <span class="toggle-track party"><span class="toggle-thumb"></span></span>
-                <span class="toggle-label label-party">Tampon lendemain de soirée</span>
-              </label>
-              <input
-                type="text"
-                id="input-party-keywords"
-                class="input"
-                placeholder="soirée, bar, boîte, anniv, fête, gala, tonus"
-              />
-            </div>
-          </div>
+            <div class="card settings-card" id="card-home-rules">
+              <h2>Domicile, tolérance &amp; horaires du soir</h2>
+              <p class="card-desc">Paramètres de déplacement et garde-fous horaires appliqués automatiquement par le planificateur.</p>
 
-          <!-- Carte 3b : Trajet automatique Transvilles — Lignes T1 & T2 (renfort Université) -->
-          <div class="card settings-card" id="card-transit">
-            <div class="card-head-row">
-              <div>
-                <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
-                <p class="card-desc">Sélectionne automatiquement le dernier tram T1 ou T2 (prolongé Université) à Nungesser pour arriver à l'INSA Mont Houy à l'heure, puis le premier tram retour après ton dernier cours.</p>
-              </div>
-              <label class="toggle-control">
-                <input type="checkbox" id="toggle-tram-enabled" checked />
-                <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                <span class="toggle-label">Actif</span>
-              </label>
-            </div>
-
-            <div class="transit-route-box">
-              <span class="transit-step">14 rue Jean Bernier</span>
-              <span class="transit-arrow">→</span>
-              <span class="transit-step">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
-              <span class="transit-arrow">→</span>
-              <span class="transit-step transit-step-tram">Tram T1 / T2 <strong>(9 min)</strong></span>
-              <span class="transit-arrow">→</span>
-              <span class="transit-step">Campus Mont Houy INSA <strong>(4 min)</strong></span>
-            </div>
-
-            <div class="btn-group">
-              <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
-                <span class="btn-spinner hidden" id="transvilles-spinner"></span>
-                <span id="transvilles-btn-label">Mettre à jour les horaires Transvilles T1 / T2</span>
-              </button>
-              <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
-            </div>
-            <p class="hint-text" id="settings-transvilles-status">Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).</p>
-          </div>
-
-          <!-- Carte 3c : Tâches récurrentes dynamiques -->
-          <div class="card settings-card" id="card-dynamic-rules">
-            <div class="card-head-row">
-              <div>
-                <h2>Tâches récurrentes dynamiques</h2>
-                <p class="card-desc">Créneaux permanents qui s'adaptent automatiquement à la fin du dernier cours de la journée.</p>
-              </div>
-              <button class="btn btn-dynamic-soft btn-sm" id="btn-sync-dynamic-rules" type="button">
-                Synchroniser sur Google Agenda
-              </button>
-            </div>
-
-            <div class="dynamic-rule-builder">
               <div class="form-grid-3">
                 <div class="field">
-                  <label for="input-dyn-title">Titre de l'activité</label>
-                  <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours Complétude avec Louanne" />
+                  <label>Adresse du domicile</label>
+                  <div class="readonly-info-pill">14 rue Jean Bernier, Valenciennes</div>
                 </div>
                 <div class="field">
-                  <label for="input-dyn-duration">Durée (min)</label>
-                  <input type="number" id="input-dyn-duration" class="input" min="15" max="480" step="15" value="60" />
+                  <label>Temps de trajet campus</label>
+                  <div class="readonly-info-pill">22 min porte-à-porte (9m + 9m tram + 4m)</div>
                 </div>
                 <div class="field">
-                  <label for="sel-dyn-anchor">Ancrage horaire</label>
-                  <select id="sel-dyn-anchor" class="input">
-                    <option value="after_last_course">Après le dernier cours</option>
-                    <option value="fixed_time">Heure fixe</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="input-dyn-offset">Décalage après dernier cours (min)</label>
-                  <input type="number" id="input-dyn-offset" class="input" min="0" max="240" step="5" value="30" />
-                </div>
-                <div class="field">
-                  <label for="input-dyn-fallback">Repli si aucun cours (HH:MM)</label>
-                  <input type="text" id="input-dyn-fallback" class="input" value="17:30" placeholder="17:30" />
-                </div>
-                <div class="field">
-                  <label for="input-dyn-location">Lieu (optionnel)</label>
-                  <input type="text" id="input-dyn-location" class="input" placeholder="Ex : Domicile / Visio" />
+                  <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
+                  <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
                 </div>
               </div>
 
-              <div class="composer-footer">
-                <div class="weekday-picker" id="dyn-weekdays-picker">
-                  <button class="weekday-chip active" type="button" data-day="0">Lun</button>
-                  <button class="weekday-chip active" type="button" data-day="1">Mar</button>
-                  <button class="weekday-chip active" type="button" data-day="2">Mer</button>
-                  <button class="weekday-chip active" type="button" data-day="3">Jeu</button>
-                  <button class="weekday-chip active" type="button" data-day="4">Ven</button>
-                  <button class="weekday-chip" type="button" data-day="5">Sam</button>
-                  <button class="weekday-chip" type="button" data-day="6">Dim</button>
+              <div class="transport-rules-grid">
+                <div class="transport-rule-item">
+                  <div class="transport-rule-title">Règle « À domicile »</div>
+                  <div class="transport-rule-desc">Les tâches cochées « À domicile » (ménage, lessive, cuisine) ne sont jamais placées entre deux cours sur le campus.</div>
                 </div>
-                <div class="btn-group">
-                  <button class="btn btn-dynamic-soft btn-sm" id="btn-preset-louanne" type="button">+ Cours Complétude avec Louanne (Lun +30m)</button>
-                  <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
+                <div class="transport-rule-item">
+                  <div class="transport-rule-title">Tâches bruyantes</div>
+                  <div class="transport-rule-desc">Fenêtre autorisée entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
                 </div>
-              </div>
-            </div>
-
-            <div class="dynamic-rules-list" id="dynamic-rules-list"></div>
-            <p class="hint-text" id="dynamic-occurrences-summary"></p>
-          </div>
-
-          <!-- Carte 4b : Coordonnées personnelles (pré-remplissage RDV) -->
-          <div class="card settings-card" id="card-user-identity">
-            <h2>Coordonnées pour prise de rendez-vous</h2>
-            <p class="card-desc">Utilisées localement pour pré-remplir automatiquement tes formulaires de réservation externe (Planity, Treatwell…).</p>
-            <div class="form-grid-4">
-              <div class="field">
-                <label for="input-id-firstname">Prénom</label>
-                <input type="text" id="input-id-firstname" class="input" placeholder="Prénom" />
-              </div>
-              <div class="field">
-                <label for="input-id-lastname">Nom</label>
-                <input type="text" id="input-id-lastname" class="input" placeholder="Nom" />
-              </div>
-              <div class="field">
-                <label for="input-id-phone">Téléphone</label>
-                <input type="tel" id="input-id-phone" class="input" placeholder="06 12 34 56 78" />
-              </div>
-              <div class="field">
-                <label for="input-id-email">Email</label>
-                <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
+                <div class="transport-rule-item">
+                  <div class="transport-rule-title">Horaire max du soir</div>
+                  <div class="transport-rule-desc">Plafond strict à <strong>21:30</strong> : aucune nouvelle tâche IA planifiée passé cette heure.</div>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Carte 5 : Assistant IA Gemini -->
-          <div class="card settings-card">
-            <div class="card-head-row">
-              <div>
-                <h2>Assistant IA Gemini</h2>
-                <p class="card-desc">Clé API Gemini pré-configurée automatiquement au lancement et modifiable à tout moment.</p>
+          <!-- Sous-onglet 5 : IA -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-ai" role="tabpanel">
+            <div class="card settings-card">
+              <div class="card-head-row">
+                <div>
+                  <h2>Assistant IA Gemini</h2>
+                  <p class="card-desc">Clé API Gemini pré-configurée automatiquement au lancement et modifiable à tout moment.</p>
+                </div>
+                <span class="pill pill-neutral" id="settings-model-badge">gemini-3.5-flash-lite</span>
               </div>
-              <span class="pill pill-neutral" id="settings-model-badge">gemini-3.5-flash-lite</span>
+
+              <div class="api-key-row">
+                <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
+                <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
+                <button class="btn btn-secondary" id="btn-restore-key" type="button">Restaurer la clé par défaut</button>
+              </div>
             </div>
 
-            <div class="api-key-row">
-              <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
-              <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
-              <button class="btn btn-secondary" id="btn-restore-key" type="button">Restaurer la clé par défaut</button>
+            <div class="card settings-card" id="card-user-identity">
+              <h2>Coordonnées pour prise de rendez-vous</h2>
+              <p class="card-desc">Utilisées localement pour pré-remplir automatiquement tes formulaires de réservation externe (Planity, Treatwell…).</p>
+              <div class="form-grid-4">
+                <div class="field">
+                  <label for="input-id-firstname">Prénom</label>
+                  <input type="text" id="input-id-firstname" class="input" placeholder="Prénom" />
+                </div>
+                <div class="field">
+                  <label for="input-id-lastname">Nom</label>
+                  <input type="text" id="input-id-lastname" class="input" placeholder="Nom" />
+                </div>
+                <div class="field">
+                  <label for="input-id-phone">Téléphone</label>
+                  <input type="tel" id="input-id-phone" class="input" placeholder="06 12 34 56 78" />
+                </div>
+                <div class="field">
+                  <label for="input-id-email">Email</label>
+                  <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
+                </div>
+              </div>
             </div>
           </div>
         </div>

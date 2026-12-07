@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -127,7 +128,7 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "Faire les courses 1h demain en fin d'aprèm" in html_text
     assert "Préparer ma présentation 2h avant vendredi" in html_text
     assert "chimie" not in html_text.lower()
-    assert "sport" not in html_text.lower()
+    assert re.search(r"\bsport\b", html_text, re.IGNORECASE) is None
 
     # Vérifier la nouvelle typographie éditoriale et les 4 thèmes [data-theme="..."]
     assert "Playfair+Display" in html_text

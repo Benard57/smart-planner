@@ -22,6 +22,7 @@
     activeView: "overview",
     tasksSubtab: "todo",
     groceriesSubtab: "list",
+    settingsSubtab: "appearance",
     weekDrawerUserToggled: false,
     config: null,
     googleConnected: false,
@@ -164,6 +165,29 @@
     }
   }
 
+  function setSettingsSubtab(tabKey) {
+    const valid = { appearance: 1, agenda: 1, daily: 1, transport: 1, ai: 1 };
+    const key = valid[tabKey] ? tabKey : "appearance";
+    state.settingsSubtab = key;
+    document.querySelectorAll("#settings-subtabs .subtab-btn").forEach((b) => {
+      const active = b.dataset.settingsSubtab === key;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const panes = {
+      appearance: $("settings-pane-appearance"),
+      agenda: $("settings-pane-agenda"),
+      daily: $("settings-pane-daily"),
+      transport: $("settings-pane-transport"),
+      ai: $("settings-pane-ai"),
+    };
+    Object.keys(panes).forEach((k) => {
+      if (panes[k]) panes[k].classList.toggle("active", k === key);
+    });
+    const scroller = document.querySelector("#view-settings .settings-scroll");
+    if (scroller) scroller.scrollTop = 0;
+  }
+
   function setWeekDrawerOpen(open, userAction = false) {
     if (userAction) state.weekDrawerUserToggled = true;
     const drawer = $("planning-side-drawer");
@@ -192,6 +216,8 @@
       setTasksSubtab(targetSubtab);
     } else if (targetView === "groceries" && targetSubtab) {
       setGroceriesSubtab(targetSubtab);
+    } else if (targetView === "settings" && targetSubtab) {
+      setSettingsSubtab(targetSubtab);
     }
   }
 
@@ -519,8 +545,8 @@
     if (state.tasks.length === 0) {
       parts.push(`
         <div class="empty-state">
-          Aucune tâche ajoutée pour l'instant.<br />
-          Écris tes objectifs ci-dessus ou clique sur un exemple.
+          <p>Aucune tâche à planifier pour le moment.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-focus="task-input">+ Ajouter une tâche</button>
         </div>
       `);
     } else {
@@ -647,9 +673,8 @@
     if (state.proposals.length === 0) {
       container.innerHTML = `
         <div class="empty-state">
-          Les créneaux proposés par l'IA apparaîtront ici.<br /><br />
-          Tu pourras vérifier chaque horaire, décocher ce qui ne te convient pas,<br />
-          puis tout ajouter en un clic à ton Google Agenda.
+          <p>Aucun créneau IA généré pour l'instant.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-click="btn-generate-ai">Planifier mes tâches</button>
         </div>
       `;
       updateConfirmButton();
@@ -1156,16 +1181,43 @@
 
   function renderRoutinesPanel() {
     const listEl = $("routines-tracker-list");
-    const badgeEl = $("routines-count-badge");
-    if (!listEl) return;
-
+    const settingsListEl = $("settings-routines-list");
     const routines = state.routines || [];
-    if (badgeEl) {
-      badgeEl.textContent = `${routines.length} habitude${routines.length > 1 ? "s" : ""}`;
+
+    if (settingsListEl) {
+      if (routines.length === 0) {
+        settingsListEl.innerHTML = `<span class="hint-text">Aucune habitude récurrente configurée.</span>`;
+      } else {
+        settingsListEl.innerHTML = routines
+          .map((habit) => {
+            const streakVal = Number(habit.streak || 0);
+            const daysArr = Array.isArray(habit.target_days) ? habit.target_days : [0, 1, 2, 3, 4, 5, 6];
+            const daysLbl =
+              daysArr.length === 7
+                ? "Tous les jours"
+                : daysArr.length === 5 && !daysArr.includes(5) && !daysArr.includes(6)
+                  ? "Lun – Ven"
+                  : daysArr.map((d) => WEEKDAY_NAMES[d] || "").filter(Boolean).join(" · ");
+            return `
+              <div class="settings-routine-item">
+                <div class="settings-routine-meta">
+                  <strong>${escapeHtml(habit.title)}</strong>
+                  <span class="task-meta-badge">${escapeHtml(habit.duration_minutes)} min</span>
+                  <span class="task-meta-badge">${escapeHtml(daysLbl)}</span>
+                  <span class="routine-streak-badge" title="Jours consécutifs">🔥 ${streakVal} j</span>
+                </div>
+                <button class="icon-btn danger" type="button" data-routine-del="${escapeHtml(habit.id)}" title="Supprimer">✕</button>
+              </div>
+            `;
+          })
+          .join("");
+      }
     }
 
+    if (!listEl) return;
+
     if (routines.length === 0) {
-      listEl.innerHTML = `<div class="routines-empty">Aucune routine suivie pour le moment — ajoute par ex. « 5 min de planche » ci-dessus.</div>`;
+      listEl.innerHTML = `<div class="routines-empty">Aucune habitude suivie pour le moment.</div>`;
       return;
     }
 
@@ -1212,11 +1264,11 @@
       .join("");
   }
 
-  async function handleAddRoutine() {
-    const titleEl = $("routine-title-input");
-    const durEl = $("routine-duration-input");
-    const daysEl = $("routine-days-select");
-    const autoEl = $("routine-auto-schedule");
+  async function handleAddRoutine(fromSettings = false) {
+    const titleEl = fromSettings ? $("settings-routine-title") : $("routine-title-input");
+    const durEl = fromSettings ? $("settings-routine-duration") : $("routine-duration-input");
+    const daysEl = fromSettings ? $("settings-routine-days") : $("routine-days-select");
+    const autoEl = fromSettings ? null : $("routine-auto-schedule");
     const title = titleEl ? titleEl.value.trim() : "";
     if (!title) {
       showToast("Indique le nom de la routine (ex : 5 min de planche).", "warn");
@@ -1631,7 +1683,12 @@
     if (!container) return;
     const reqs = state.appointmentRequests || [];
     if (reqs.length === 0) {
-      container.innerHTML = `<div class="empty-state">Aucune demande de rendez-vous enregistrée.<br/>Ajoute par ex. « RDV Épilation » ci-dessus.</div>`;
+      container.innerHTML = `
+        <div class="empty-state">
+          <p>Aucune demande de rendez-vous enregistrée.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-focus="appt-title-input">+ Nouveau rendez-vous</button>
+        </div>
+      `;
       return;
     }
     container.innerHTML = reqs
@@ -1674,7 +1731,7 @@
     if (!container) return;
     const matches = state.appointmentMatches || [];
     if (matches.length === 0) {
-      container.innerHTML = `<div class="empty-state">Lance une recherche sur l'une de tes demandes pour croiser les disponibilités avec ton EDT.</div>`;
+      container.innerHTML = `<div class="empty-state"><p>Aucun créneau proposé pour le moment.</p></div>`;
       return;
     }
     container.innerHTML = matches
@@ -1988,8 +2045,8 @@
     if (state.groceryItems.length === 0) {
       container.innerHTML = `
         <div class="empty-state">
-          Ta liste de courses est vide pour le moment.<br />
-          <button class="btn btn-secondary btn-sm" type="button" data-grocery-empty-focus style="margin-top:10px;">+ Ajouter un premier article</button>
+          <p>Ta liste de courses est vide.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-grocery-empty-focus>+ Ajouter un article</button>
         </div>
       `;
       return;
@@ -2025,10 +2082,8 @@
       if (badge) badge.classList.add("hidden");
       container.innerHTML = `
         <div class="empty-state">
-          Clique sur « Optimiser mes courses avec l'IA » pour obtenir :<br /><br />
-          • le tri par rayon dans chaque magasin,<br />
-          • la boucle multi-magasins sans détour,<br />
-          • les meilleurs créneaux libres de la semaine.
+          <p>Aucun itinéraire optimisé pour l'instant.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-click="btn-optimize-groceries">Optimiser mes courses</button>
         </div>
       `;
       return;
@@ -2319,7 +2374,7 @@
   }
 
   function openPermanentRulesSettings() {
-    navigate("settings");
+    navigate("settings", "daily");
     const card = $("card-dynamic-rules");
     if (card && typeof card.scrollIntoView === "function") {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2698,7 +2753,12 @@
     // 2. Colonne gauche : Max 3 priorités mises en avant + reste en accordéon par priorité
     if (todosTitle) todosTitle.textContent = `Priorités & Tâches (${pending.length})`;
     if (pending.length === 0) {
-      todosContainer.innerHTML = `<div class="empty-state">Aucune tâche en attente.<br/>Ajoute tes objectifs dans « Tâches &amp; IA ».</div>`;
+      todosContainer.innerHTML = `
+        <div class="empty-state">
+          <p>Aucune tâche en attente aujourd'hui.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-focus="today-quick-task-input">+ Ajouter une tâche</button>
+        </div>
+      `;
     } else {
       const topTasks = pending.slice(0, 3);
       const restTasks = pending.slice(3);
@@ -2784,7 +2844,12 @@
       upcomingBadge.textContent = `${nonCommuteCount} événement${nonCommuteCount > 1 ? "s" : ""}`;
     }
     if (upcoming.length === 0) {
-      upcomingContainer.innerHTML = `<div class="empty-state">Aucun événement planifié sur les 14 prochains jours.</div>`;
+      upcomingContainer.innerHTML = `
+        <div class="empty-state">
+          <p>Aucun événement prévu sur les 14 prochains jours.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-nav="settings:agenda">Configurer l'agenda</button>
+        </div>
+      `;
     } else {
       const chunks = [];
       let lastDayKey = "";
@@ -2851,7 +2916,7 @@
       }
     }
     if (upcoming.length === 0 && $("tasks-upcoming-list")) {
-      $("tasks-upcoming-list").innerHTML = `<div class="empty-state">Aucun événement à venir.</div>`;
+      $("tasks-upcoming-list").innerHTML = `<div class="empty-state"><p>Aucun événement à venir.</p></div>`;
     }
   }
 
@@ -2864,7 +2929,12 @@
     if (titleEl) titleEl.textContent = `Planche d'idées (${ideas.length})`;
     if (!listEl) return;
     if (ideas.length === 0) {
-      listEl.innerHTML = `<div class="empty-state">Aucune idée enregistrée pour le moment — note une pensée libre ci-dessus pour la convertir en tâche plus tard.</div>`;
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <p>Aucune idée enregistrée pour le moment.</p>
+          <button class="btn btn-secondary btn-sm" type="button" data-empty-focus="idea-quick-input">+ Noter une idée</button>
+        </div>
+      `;
       return;
     }
     listEl.innerHTML = ideas
@@ -3253,7 +3323,7 @@
         .slice(0, 14);
       if (dismissible.length === 0) {
         bodyEl.innerHTML = `
-          <div class="empty-state">Aucun cours ENT à venir détecté pour les prochains jours.</div>
+          <div class="empty-state"><p>Aucun cours ENT à venir à annuler.</p></div>
           <div class="quick-modal-footer">
             <button class="btn btn-secondary" type="button" data-qm-close>Fermer</button>
           </div>
@@ -3684,9 +3754,30 @@
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.addEventListener("click", () => navigate(btn.dataset.view));
     });
-    $("sidebar-status-card").addEventListener("click", () => navigate("settings"));
-    $("btn-planning-open-settings").addEventListener("click", () => navigate("settings"));
+    $("sidebar-status-card").addEventListener("click", () => navigate("settings", "agenda"));
+    $("btn-planning-open-settings").addEventListener("click", () => navigate("settings", "agenda"));
     $("btn-refresh-agenda").addEventListener("click", () => refreshAgenda(false));
+
+    // Actions des états vides compacts (1 phrase + 1 bouton)
+    document.addEventListener("click", (ev) => {
+      const focusBtn = ev.target.closest("button[data-empty-focus]");
+      if (focusBtn) {
+        const target = document.getElementById(focusBtn.dataset.emptyFocus);
+        if (target) target.focus();
+        return;
+      }
+      const clickBtn = ev.target.closest("button[data-empty-click]");
+      if (clickBtn) {
+        const target = document.getElementById(clickBtn.dataset.emptyClick);
+        if (target) target.click();
+        return;
+      }
+      const navBtn = ev.target.closest("button[data-empty-nav]");
+      if (navBtn) {
+        const [viewKey, subKey] = String(navBtn.dataset.emptyNav || "").split(":");
+        if (viewKey) navigate(viewKey, subKey || null);
+      }
+    });
 
     // Vue Tâches & IA
     $("btn-add-task").addEventListener("click", () => {
@@ -3897,14 +3988,37 @@
       });
     });
 
-    // Tracker Routines & Habitudes
-    $("btn-add-routine").addEventListener("click", handleAddRoutine);
+    // Tracker Routines & Habitudes (Semaine + Réglages)
+    $("btn-add-routine").addEventListener("click", () => handleAddRoutine(false));
     $("routine-title-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        handleAddRoutine();
+        handleAddRoutine(false);
       }
     });
+    if ($("btn-settings-add-routine")) {
+      $("btn-settings-add-routine").addEventListener("click", () => handleAddRoutine(true));
+    }
+    if ($("settings-routine-title")) {
+      $("settings-routine-title").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          handleAddRoutine(true);
+        }
+      });
+    }
+    if ($("settings-routines-list")) {
+      $("settings-routines-list").addEventListener("click", (ev) => {
+        const delBtn = ev.target.closest("button[data-routine-del]");
+        if (delBtn) handleDeleteRoutine(delBtn.dataset.routineDel);
+      });
+    }
+    if ($("btn-settings-open-routines-week")) {
+      $("btn-settings-open-routines-week").addEventListener("click", () => {
+        navigate("planning");
+        setWeekDrawerOpen(true, true);
+      });
+    }
     $("routines-tracker-list").addEventListener("click", (ev) => {
       const toggleBtn = ev.target.closest("button[data-routine-toggle]");
       if (toggleBtn) {
@@ -3917,7 +4031,13 @@
       }
     });
 
-    // Vue Réglages
+    // Vue Réglages : 5 sous-onglets
+    if ($("settings-subtabs")) {
+      $("settings-subtabs").addEventListener("click", (ev) => {
+        const tabBtn = ev.target.closest("button[data-settings-subtab]");
+        if (tabBtn) setSettingsSubtab(tabBtn.dataset.settingsSubtab);
+      });
+    }
     $("btn-connect-google").addEventListener("click", handleConnectGoogle);
     $("btn-disconnect-google").addEventListener("click", handleDisconnectGoogle);
     $("btn-refresh-calendars").addEventListener("click", () => refreshAgenda(false));
@@ -3931,9 +4051,6 @@
     if ($("btn-settings-quick-louanne")) {
       $("btn-settings-quick-louanne").addEventListener("click", handleAddPresetLouanne);
     }
-    if ($("btn-settings-jump-dynamic")) {
-      $("btn-settings-jump-dynamic").addEventListener("click", openPermanentRulesSettings);
-    }
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
     $("btn-save-settings").addEventListener("click", handleSaveSettings);
 
@@ -3943,9 +4060,6 @@
       if (chip) chip.classList.toggle("active");
     });
     $("btn-add-dynamic-rule").addEventListener("click", handleAddDynamicRule);
-    if ($("btn-preset-louanne")) {
-      $("btn-preset-louanne").addEventListener("click", handleAddPresetLouanne);
-    }
     $("btn-sync-dynamic-rules").addEventListener("click", handleSyncDynamicRules);
     $("dynamic-rules-list").addEventListener("change", async (ev) => {
       const toggle = ev.target.closest(".dyn-rule-toggle");
