@@ -216,6 +216,7 @@ class SmartPlannerBridge:
         self._custom_gemini_service = gemini_service
 
         self._events: list[CalendarEvent] = []
+        self._raw_events: list[CalendarEvent] = []
         self._dynamic_events: list[CalendarEvent] = []
         self._constraints: list[CalendarEvent] = []
         self._proposals: list[ValidatedProposedEvent] = []
@@ -482,6 +483,34 @@ class SmartPlannerBridge:
                 if fs.start.astimezone(tz).date() == day and fs.duration_minutes >= 20
             ]
 
+            day_dismissed_items: list[dict[str, Any]] = []
+            dismissed_set = set(self._config.dismissed_ics_events)
+            if dismissed_set:
+                seen_dismiss_keys: set[str] = set()
+                for raw_ev in self._raw_events:
+                    if raw_ev.is_holiday or raw_ev.start.astimezone(tz).date() != day:
+                        continue
+                    d_key = compute_ics_dismissal_key(raw_ev, tz=tz)
+                    if d_key in dismissed_set and d_key not in seen_dismiss_keys:
+                        seen_dismiss_keys.add(d_key)
+                        cat_d, pref_d, _ = _classify_event(raw_ev)
+                        rs = raw_ev.start.astimezone(tz)
+                        re_dt = raw_ev.end.astimezone(tz)
+                        day_dismissed_items.append(
+                            {
+                                "id": raw_ev.id,
+                                "title": raw_ev.title,
+                                "display_title": _compact_title(raw_ev.title, pref_d),
+                                "category": cat_d,
+                                "time_label": "Journée" if raw_ev.is_all_day else f"{rs.strftime('%H:%M')} - {re_dt.strftime('%H:%M')}",
+                                "start_iso": rs.isoformat(),
+                                "end_iso": re_dt.isoformat(),
+                                "location": raw_ev.location or raw_ev.campus or "",
+                                "is_dismissed": True,
+                                "dismiss_key": d_key,
+                            }
+                        )
+
             days_payload.append(
                 {
                     "date_iso": day.isoformat(),
@@ -492,6 +521,7 @@ class SmartPlannerBridge:
                     "holiday_title": holidays[0].title if holidays else None,
                     "party_alert": party_alert,
                     "items": serialized_items,
+                    "dismissed_items": day_dismissed_items,
                     "free_slots": day_free_slots,
                 }
             )
@@ -715,6 +745,7 @@ class SmartPlannerBridge:
             except Exception as exc:
                 logger.warning("Lecture cache .ics impossible au démarrage rapide : %s", exc)
 
+        self._raw_events = list(cached_events)
         self._events = self._merge_local_confirmed_events(
             filter_dismissed_ics_events(
                 cached_events,
@@ -736,8 +767,19 @@ class SmartPlannerBridge:
         offset_weeks = self._week_offset if week_offset is None else int(week_offset)
         self._refresh_google_meta()
         scheduler = self._build_scheduler()
-        events, warnings = scheduler.collect_week_events(now=now, week_offset=offset_weeks)
-        self._events = self._merge_local_confirmed_events(events, self._config.get_zoneinfo())
+        raw_events, warnings = scheduler.collect_week_events(
+            now=now,
+            week_offset=offset_weeks,
+            include_dismissed=True,
+        )
+        tz_sync = self._config.get_zoneinfo()
+        self._raw_events = list(raw_events)
+        filtered_sync = filter_dismissed_ics_events(
+            raw_events,
+            self._config.dismissed_ics_events,
+            tz=tz_sync,
+        )
+        self._events = self._merge_local_confirmed_events(filtered_sync, tz_sync)
 
         # Lecture automatique des tâches vocales Android dans SmartPlanner Inbox
         if self._google_connected and self._voice_inbox_calendar_id:
@@ -1739,6 +1781,22 @@ class SmartPlannerBridge:
                     transvilles_service=self._transvilles_service,
                 )
 
+                loc_imp = LocalConfirmedEvent(
+                    title=new_event.title,
+                    start_iso=new_event.start.astimezone(tz).isoformat(),
+                    end_iso=new_event.end.astimezone(tz).isoformat(),
+                    description=new_event.description or "",
+                    category="soiree" if is_party else "personnel",
+                    status="confirmed",
+                    synced_google=False,
+                )
+                self._config = self._config_manager.save(
+                    self._config.model_copy(
+                        update={
+                            "local_confirmed_events": [*list(self._config.local_confirmed_events), loc_imp],
+                        }
+                    )
+                )
                 self._events = sorted(
                     list(self._events) + [new_event],
                     key=lambda e: (e.start, e.end, e.title),
@@ -2260,19 +2318,26 @@ class SmartPlannerBridge:
             return _err(f"Impossible d'importer ce fichier .ics : {exc}")
 
     def dismiss_ics_event(self, event_key: str) -> dict[str, Any]:
-        """Masque/annule définitivement un cours ENT (`.ics`) de l'emploi du temps et libère le créneau."""
+        """Annule un cours ENT (`.ics`) de l'emploi du temps, libère le créneau et recalcule les règles dynamiques."""
         try:
             key = str(event_key or "").strip()
             if not key:
                 return _err("Clé de cours invalide.")
 
             with self._lock:
+                tz = self._config.get_zoneinfo()
+                # Mémoriser tout événement actif pas encore présent dans _raw_events pour pouvoir l'afficher / le rétablir
+                raw_ids = {ev.id for ev in self._raw_events}
+                for ev in self._events:
+                    if ev.id not in raw_ids:
+                        self._raw_events.append(ev)
+                        raw_ids.add(ev.id)
+
                 existing = list(self._config.dismissed_ics_events)
                 if key not in existing:
                     existing.append(key)
                 updated_cfg = self._config.model_copy(update={"dismissed_ics_events": existing})
                 self._config = self._config_manager.save(updated_cfg)
-                tz = self._config.get_zoneinfo()
                 self._events = filter_dismissed_ics_events(self._events, self._config.dismissed_ics_events, tz=tz)
                 agenda = self._build_agenda_payload()
                 return _ok(
@@ -2285,7 +2350,37 @@ class SmartPlannerBridge:
                 )
         except Exception as exc:
             logger.exception("Erreur lors de dismiss_ics_event")
-            return _err(f"Impossible de masquer ce cours : {exc}")
+            return _err(f"Impossible d'annuler ce cours : {exc}")
+
+    def restore_single_dismissed_ics_event(self, event_key: str) -> dict[str, Any]:
+        """Rétablit en 1 clic un cours ENT annulé et recalcule immédiatement les règles récurrentes dynamiques."""
+        try:
+            key = str(event_key or "").strip()
+            if not key:
+                return _err("Clé de cours invalide.")
+
+            with self._lock:
+                remaining_keys = [k for k in self._config.dismissed_ics_events if k != key]
+                updated_cfg = self._config.model_copy(update={"dismissed_ics_events": remaining_keys})
+                self._config = self._config_manager.save(updated_cfg)
+                tz = self._config.get_zoneinfo()
+                if self._raw_events:
+                    base_restored = filter_dismissed_ics_events(self._raw_events, remaining_keys, tz=tz)
+                    self._events = self._merge_local_confirmed_events(base_restored, tz)
+                    agenda = self._build_agenda_payload()
+                else:
+                    agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "restored_key": key,
+                        "dismissed_count": len(self._config.dismissed_ics_events),
+                        "config": self._config.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de restore_single_dismissed_ics_event")
+            return _err(f"Impossible de rétablir ce cours : {exc}")
 
     def restore_dismissed_ics_events(self) -> dict[str, Any]:
         """Restaure tous les cours ENT (`.ics`) précédemment masqués et recharge l'emploi du temps."""

@@ -1038,6 +1038,7 @@
     renderWeekNavState();
 
     const showExtra = $("toggle-extra-constraints").checked;
+    const showDismissed = Boolean($("toggle-show-dismissed-courses") && $("toggle-show-dismissed-courses").checked);
     grid.classList.toggle("show-extra", showExtra);
 
     const nowDate = agenda.now_iso ? new Date(agenda.now_iso) : new Date();
@@ -1056,6 +1057,7 @@
           : "";
 
         const items = day.items || [];
+        const dismissedItems = showDismissed ? (day.dismissed_items || []) : [];
         const dayFreeSlots = (day.free_slots || []).filter((fs) => fs.duration_minutes >= 20);
         const visibleItems = items.filter((item) => showExtra || !item.is_extra_constraint);
         const nowLineHtml = `<div class="now-time-line" title="Heure actuelle">Maintenant · ${escapeHtml(nowTimeLabel)}</div>`;
@@ -1065,6 +1067,11 @@
             kind: "event",
             startMs: item.start_iso ? new Date(item.start_iso).getTime() : 0,
             html: renderEventPillHtml(item),
+          })),
+          ...dismissedItems.map((dItem) => ({
+            kind: "dismissed",
+            startMs: dItem.start_iso ? new Date(dItem.start_iso).getTime() : 0,
+            html: renderDismissedCoursePillHtml(dItem),
           })),
           ...dayFreeSlots.map((fs) => ({
             kind: "free",
@@ -1082,7 +1089,7 @@
         ].sort((a, b) => a.startMs - b.startMs);
 
         let itemsHtml = "";
-        if (timelineEntries.length === 0 || (visibleItems.length === 0 && dayFreeSlots.length === 0)) {
+        if (timelineEntries.length === 0 || (visibleItems.length === 0 && dismissedItems.length === 0 && dayFreeSlots.length === 0)) {
           const emptyItems = items.map((item) => renderEventPillHtml(item)).join("");
           itemsHtml = `${day.is_today ? nowLineHtml : ""}${emptyItems}<div class="day-empty">Libre</div>`;
         } else if (day.is_today) {
@@ -1141,7 +1148,7 @@
            data-action="dismiss-course"
            data-dismiss-key="${escapeHtml(item.dismiss_key)}"
            data-title="${escapeHtml(item.title || item.display_title)}"
-         >Annuler / Masquer ce cours</button>`
+         >Annuler ce cours</button>`
       );
     }
     if (item.can_postpone) {
@@ -1174,6 +1181,24 @@
         </div>
         <div class="event-title">${escapeHtml(item.display_title)}</div>
         ${subHtml}
+      </div>
+    `;
+  }
+
+  function renderDismissedCoursePillHtml(item) {
+    return `
+      <div class="event-pill cat-${escapeHtml(item.category || "course")} is-dismissed-course">
+        <div class="event-pill-top">
+          <div class="event-time">${escapeHtml(item.time_label)}</div>
+          <button
+            class="btn btn-ghost btn-sm"
+            type="button"
+            data-action="restore-course"
+            data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+            data-title="${escapeHtml(item.title || item.display_title)}"
+          >Rétablir</button>
+        </div>
+        <div class="event-title">${escapeHtml(item.display_title || item.title)}</div>
       </div>
     `;
   }
@@ -2605,15 +2630,31 @@
     const restoreBtn = $("btn-restore-dismissed-ics");
     if (restoreBtn) {
       restoreBtn.classList.toggle("hidden", dismissedCount <= 0);
-      restoreBtn.textContent = `Restaurer les cours masqués (${dismissedCount})`;
+      restoreBtn.textContent = `Restaurer les cours annulés (${dismissedCount})`;
     }
     const baseMsg = active
       ? "Copie locale active : timetable.ics (disponible hors-ligne)."
       : "Aucun fichier .ics importé pour le moment.";
     el.textContent =
       dismissedCount > 0
-        ? `${baseMsg} · ${dismissedCount} cours masqué(s) manuellement.`
+        ? `${baseMsg} · ${dismissedCount} cours annulé(s).`
         : baseMsg;
+  }
+
+  async function handleRestoreSingleIcsCourse(dismissKey, title) {
+    if (!dismissKey) return;
+    try {
+      const data = await callApi("restore_single_dismissed_ics_event", dismissKey);
+      if (data.config) state.config = data.config;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      showToast(
+        `Cours « ${title || "ENT"} » rétabli — règles récurrentes recalculées !`,
+        "success",
+        3800
+      );
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
   }
 
   async function handleDismissIcsCourse(dismissKey, title) {
@@ -2623,9 +2664,13 @@
       if (data.config) state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
       showToast(
-        `Cours « ${title || "ENT"} » masqué — créneau libéré et règles dynamiques recalculées !`,
-        "success",
-        4500
+        `Cours « ${title || "ENT"} » annulé — créneau libéré et règles dynamiques recalculées.`,
+        "info",
+        8000,
+        {
+          label: "Annuler",
+          onClick: () => handleRestoreSingleIcsCourse(dismissKey, title),
+        }
       );
     } catch (err) {
       showToast(err.message, "error", 5500);
@@ -2638,7 +2683,7 @@
       if (data.config) state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
       showToast(
-        `${data.restored_count || 0} cours masqué(s) restauré(s) dans l'emploi du temps !`,
+        `${data.restored_count || 0} cours annulé(s) rétabli(s) dans l'emploi du temps !`,
         "success",
         4000
       );
@@ -3200,13 +3245,13 @@
         const { room, details } = extractEventRoomAndIcs(ev);
         const dismissBtn = ev.can_dismiss && ev.dismiss_key
           ? `<button
-               class="btn-dismiss-course"
+               class="btn btn-ghost btn-sm btn-dismiss-course"
                type="button"
                data-action="dismiss-course"
                data-dismiss-key="${escapeHtml(ev.dismiss_key)}"
                data-title="${escapeHtml(ev.title || ev.display_title)}"
-               title="Annuler / masquer ce cours de l'emploi du temps et libérer le créneau"
-             >Annuler</button>`
+               title="Annuler ce cours de l'emploi du temps et libérer le créneau"
+             >Annuler ce cours</button>`
           : "";
         const line2Parts = [ev.time_label || ""];
         if (room) line2Parts.push(room);
@@ -3929,7 +3974,7 @@
     }
 
     if (kind === "impromptu") {
-      titleEl.textContent = "Soirée / Imprévu (horaires explicites)";
+      titleEl.textContent = "Soirée / imprévu";
       bodyEl.innerHTML = `
         <div class="field">
           <label for="qm-imp-title">Titre</label>
@@ -3941,17 +3986,17 @@
             <input type="date" id="qm-imp-date" class="input" value="${escapeHtml(todayIso)}" />
           </div>
           <div class="field">
-            <label for="qm-imp-start">Heure de début</label>
+            <label for="qm-imp-start">Heure début</label>
             <input type="time" id="qm-imp-start" class="input" value="20:00" />
           </div>
           <div class="field">
-            <label for="qm-imp-end">Heure de fin</label>
+            <label for="qm-imp-end">Heure fin</label>
             <input type="time" id="qm-imp-end" class="input" value="23:30" />
           </div>
         </div>
         <label class="task-check-opt">
-          <input type="checkbox" id="qm-imp-is-party" />
-          <span>Protéger la matinée du lendemain (mode soirée)</span>
+          <input type="checkbox" id="qm-imp-is-party" checked />
+          <span>Appliquer le lendemain de soirée</span>
         </label>
         <div class="quick-modal-footer">
           <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
@@ -3977,7 +4022,7 @@
           endDateStr = toLocalIsoDate(dObj);
         }
         const endIso = `${endDateStr}T${en}:00`;
-        const isParty = q("#qm-imp-is-party").checked ? true : null;
+        const isParty = Boolean(q("#qm-imp-is-party").checked);
         try {
           const data = await callApi("add_impromptu_event", title, startIso, endIso, isParty);
           if (Array.isArray(data.proposed_events)) state.proposals = data.proposed_events;
@@ -4001,8 +4046,68 @@
       return;
     }
 
+    if (kind === "event") {
+      titleEl.textContent = "Nouvel événement";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-ev-title">Titre</label>
+          <input type="text" id="qm-ev-title" class="input" placeholder="Ex : Réunion, Sport, Dentiste..." autocomplete="off" />
+        </div>
+        <div class="quick-modal-row-3">
+          <div class="field">
+            <label for="qm-ev-date">Date</label>
+            <input type="date" id="qm-ev-date" class="input" value="${escapeHtml(todayIso)}" />
+          </div>
+          <div class="field">
+            <label for="qm-ev-start">Heure début</label>
+            <input type="time" id="qm-ev-start" class="input" value="14:00" />
+          </div>
+          <div class="field">
+            <label for="qm-ev-end">Heure fin</label>
+            <input type="time" id="qm-ev-end" class="input" value="15:00" />
+          </div>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-ev">Ajouter l'événement</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const titleInp = q("#qm-ev-title");
+      const submitEv = async () => {
+        const title = (titleInp.value || "").trim();
+        const dt = (q("#qm-ev-date").value || "").trim();
+        const st = (q("#qm-ev-start").value || "").trim();
+        const en = (q("#qm-ev-end").value || "").trim();
+        if (!title || !dt || !st || !en) {
+          showToast("Renseigne le titre, la date, l'heure de début et l'heure de fin.", "warn");
+          return;
+        }
+        let endDateStr = dt;
+        if (en <= st) {
+          const dObj = new Date(`${dt}T12:00:00`);
+          dObj.setDate(dObj.getDate() + 1);
+          endDateStr = toLocalIsoDate(dObj);
+        }
+        try {
+          const data = await callApi("add_impromptu_event", title, `${dt}T${st}:00`, `${endDateStr}T${en}:00`, false);
+          if (Array.isArray(data.proposed_events)) state.proposals = data.proposed_events;
+          if (data.agenda) applyAgendaPayload(data.agenda);
+          renderProposalsList();
+          closeQuickModal();
+          showToast(`Événement « ${title} » (${st}–${en}) ajouté au planning !`, "success", 3600);
+        } catch (err) {
+          showToast(err.message, "error", 5000);
+        }
+      };
+      q("#qm-submit-ev").addEventListener("click", submitEv);
+      titleInp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); submitEv(); } });
+      titleInp.focus();
+      return;
+    }
+
     if (kind === "dismiss-course") {
-      titleEl.textContent = "Annuler un cours ENT cette semaine";
+      titleEl.textContent = "Cours à annuler";
       const dismissible = (state.upcoming14dEvents || [])
         .filter((ev) => ev.can_dismiss && ev.dismiss_key)
         .slice(0, 14);
@@ -4025,11 +4130,11 @@
                       <div class="hint-text">${escapeHtml(ev.day_label)} · ${escapeHtml(ev.time_label)}</div>
                     </div>
                     <button
-                      class="btn btn-secondary btn-sm"
+                      class="btn btn-ghost btn-sm"
                       type="button"
                       data-qm-dismiss-key="${escapeHtml(ev.dismiss_key)}"
                       data-qm-dismiss-title="${escapeHtml(ev.title || ev.display_title)}"
-                    >Annuler</button>
+                    >Annuler ce cours</button>
                   </div>
                 `
               )
@@ -4047,6 +4152,159 @@
         });
       }
       bd.classList.remove("hidden");
+      return;
+    }
+
+    if (kind === "grocery") {
+      titleEl.textContent = "Article de courses";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-groc-name">Nom de l'article</label>
+          <input type="text" id="qm-groc-name" class="input" placeholder="Ex : Lait demi-écrémé, Pâtes, Savon..." autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="qm-groc-aisle">Rayon</label>
+          <select id="qm-groc-aisle" class="input">
+            <option value="">Auto (détection intelligente)</option>
+            <option value="Frais">Frais</option>
+            <option value="Épicerie">Épicerie</option>
+            <option value="Hygiène">Hygiène</option>
+            <option value="Autre">Autre</option>
+          </select>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-groc">Ajouter aux courses</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const nameInp = q("#qm-groc-name");
+      const submitGroc = () => {
+        const cleanName = (nameInp.value || "").trim();
+        if (!cleanName) {
+          showToast("Indique un nom d'article.", "warn");
+          nameInp.focus();
+          return;
+        }
+        const chosenAisle = q("#qm-groc-aisle").value || classifyGroceryAisle(cleanName, "E.Leclerc Express");
+        state.groceryItems.push({
+          id: `g-${_grocerySeq++}`,
+          name: cleanName,
+          store: "E.Leclerc Express",
+          quantity: "",
+          aisle: chosenAisle,
+          checked: false,
+        });
+        renderGroceryList();
+        persistGroceryItemsAsync();
+        closeQuickModal();
+        showToast(`« ${cleanName} » ajouté au rayon ${chosenAisle} !`, "success", 2800);
+      };
+      q("#qm-submit-groc").addEventListener("click", submitGroc);
+      nameInp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); submitGroc(); } });
+      nameInp.focus();
+      return;
+    }
+
+    if (kind === "recurring") {
+      titleEl.textContent = "Nouveau créneau récurrent";
+      bodyEl.innerHTML = `
+        <div class="btn-group" style="justify-content:space-between;">
+          <span class="hint-text">Actif en local dans Semaine (sans Google requis)</span>
+          <button class="btn btn-secondary btn-sm" type="button" id="qm-rec-preset-louanne">+ Cours Complétude avec Louanne (Lun +30m)</button>
+        </div>
+        <div class="field">
+          <label for="qm-rec-title">Titre</label>
+          <input type="text" id="qm-rec-title" class="input" placeholder="Ex : Cours Complétude avec Louanne" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label>Jours</label>
+          <div class="weekday-picker" id="qm-rec-days">
+            <button class="weekday-chip active" type="button" data-day="0">Lun</button>
+            <button class="weekday-chip" type="button" data-day="1">Mar</button>
+            <button class="weekday-chip" type="button" data-day="2">Mer</button>
+            <button class="weekday-chip" type="button" data-day="3">Jeu</button>
+            <button class="weekday-chip" type="button" data-day="4">Ven</button>
+            <button class="weekday-chip" type="button" data-day="5">Sam</button>
+            <button class="weekday-chip" type="button" data-day="6">Dim</button>
+          </div>
+        </div>
+        <div class="quick-modal-row-2">
+          <div class="field">
+            <label for="qm-rec-anchor">Ancrage horaire</label>
+            <select id="qm-rec-anchor" class="input">
+              <option value="after_last_course" selected>Après le dernier cours</option>
+              <option value="fixed_time">Heure fixe</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="qm-rec-offset">Décalage (min)</label>
+            <input type="number" id="qm-rec-offset" class="input" min="0" max="240" step="5" value="30" />
+          </div>
+        </div>
+        <div class="quick-modal-row-2">
+          <div class="field">
+            <label for="qm-rec-dur">Durée (min)</label>
+            <input type="number" id="qm-rec-dur" class="input" min="15" max="480" step="15" value="60" />
+          </div>
+          <div class="field">
+            <label for="qm-rec-fallback">Repli si aucun cours (HH:MM)</label>
+            <input type="text" id="qm-rec-fallback" class="input" value="17:30" />
+          </div>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-rec">Enregistrer la règle</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const titleInp = q("#qm-rec-title");
+      q("#qm-rec-days").addEventListener("click", (ev) => {
+        const chip = ev.target.closest(".weekday-chip");
+        if (chip) chip.classList.toggle("active");
+      });
+      q("#qm-rec-preset-louanne").addEventListener("click", () => {
+        titleInp.value = "Cours Complétude avec Louanne";
+        q("#qm-rec-anchor").value = "after_last_course";
+        q("#qm-rec-offset").value = "30";
+        q("#qm-rec-dur").value = "60";
+        q("#qm-rec-fallback").value = "17:30";
+        q("#qm-rec-days").querySelectorAll(".weekday-chip").forEach((c) => {
+          c.classList.toggle("active", c.dataset.day === "0");
+        });
+      });
+      q("#qm-submit-rec").addEventListener("click", async () => {
+        const title = (titleInp.value || "").trim();
+        if (!title) {
+          showToast("Indique un titre pour la règle récurrente.", "warn");
+          titleInp.focus();
+          return;
+        }
+        const days = Array.from(q("#qm-rec-days").querySelectorAll(".weekday-chip.active"))
+          .map((b) => parseInt(b.dataset.day, 10))
+          .filter((n) => !Number.isNaN(n));
+        if (days.length === 0) {
+          showToast("Sélectionne au moins un jour.", "warn");
+          return;
+        }
+        state.dynamicRules.push({
+          id: `dyn-${Date.now().toString(36)}`,
+          title,
+          enabled: true,
+          days_of_week: days,
+          duration_minutes: Math.max(15, parseInt(q("#qm-rec-dur").value, 10) || 60),
+          anchor_mode: q("#qm-rec-anchor").value || "after_last_course",
+          offset_minutes: Math.max(0, parseInt(q("#qm-rec-offset").value, 10) || 0),
+          fallback_start_time: (q("#qm-rec-fallback").value || "").trim() || "17:30",
+          location: "",
+          description: "",
+        });
+        renderDynamicRulesList();
+        await persistDynamicRules();
+        closeQuickModal();
+        showToast(`Règle récurrente « ${title} » ajoutée au planning !`, "success", 3200);
+      });
+      titleInp.focus();
       return;
     }
 
@@ -4616,6 +4874,11 @@
     $("toggle-extra-constraints").addEventListener("change", () => {
       renderWeekGrid();
     });
+    if ($("toggle-show-dismissed-courses")) {
+      $("toggle-show-dismissed-courses").addEventListener("change", () => {
+        renderWeekGrid();
+      });
+    }
     $("btn-week-prev").addEventListener("click", () => handleChangeWeek(state.weekOffset - 1));
     $("btn-week-today").addEventListener("click", () => handleChangeWeek(0));
     $("btn-week-next").addEventListener("click", () => handleChangeWeek(state.weekOffset + 1));
@@ -4672,6 +4935,13 @@
           wrap.classList.add("is-open");
           menu.classList.remove("hidden");
         }
+        return;
+      }
+      const restoreBtn = ev.target.closest('button[data-action="restore-course"]');
+      if (restoreBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleRestoreSingleIcsCourse(restoreBtn.dataset.dismissKey, restoreBtn.dataset.title || "");
         return;
       }
       const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
@@ -4927,7 +5197,14 @@
     }
     if ($("overview-upcoming-list")) {
       $("overview-upcoming-list").addEventListener("click", (ev) => {
-        const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
+        const restoreBtn = ev.target.closest('button[data-action="restore-course"]');
+      if (restoreBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleRestoreSingleIcsCourse(restoreBtn.dataset.dismissKey, restoreBtn.dataset.title || "");
+        return;
+      }
+      const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
         if (!dismissBtn) return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -5127,7 +5404,14 @@
     }
     if ($("tasks-upcoming-list")) {
       $("tasks-upcoming-list").addEventListener("click", (ev) => {
-        const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
+        const restoreBtn = ev.target.closest('button[data-action="restore-course"]');
+      if (restoreBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleRestoreSingleIcsCourse(restoreBtn.dataset.dismissKey, restoreBtn.dataset.title || "");
+        return;
+      }
+      const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
         if (!dismissBtn) return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -5173,20 +5457,41 @@
       syncTaskDeadlinePill();
     }
 
-    // Bouton « + » global & Mini-modale rapide (5 actions)
+    // Bouton « + Ajouter » global & raccourci clavier N (8 actions)
     if ($("btn-global-quick-add") && $("global-quick-menu")) {
       const plusBtn = $("btn-global-quick-add");
       const qMenu = $("global-quick-menu");
-      plusBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const willOpen = qMenu.classList.contains("hidden");
+      const toggleGlobalMenu = (forceOpen = null) => {
+        const willOpen = forceOpen !== null ? forceOpen : qMenu.classList.contains("hidden");
         qMenu.classList.toggle("hidden", !willOpen);
         plusBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      };
+      plusBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleGlobalMenu();
       });
       qMenu.addEventListener("click", (ev) => {
         const item = ev.target.closest("button[data-quick-action]");
         if (!item) return;
         openQuickModal(item.dataset.quickAction);
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        if (ev.key !== "n" && ev.key !== "N") return;
+        const active = document.activeElement;
+        if (
+          active &&
+          (active.tagName === "INPUT" ||
+            active.tagName === "TEXTAREA" ||
+            active.tagName === "SELECT" ||
+            active.isContentEditable)
+        ) {
+          return;
+        }
+        const modalOpen = $("quick-modal-backdrop") && !$("quick-modal-backdrop").classList.contains("hidden");
+        if (modalOpen) return;
+        ev.preventDefault();
+        toggleGlobalMenu();
       });
     }
     if ($("btn-quick-modal-close")) {

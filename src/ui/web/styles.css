@@ -686,7 +686,7 @@ input[type="color"] {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-right: 52px;
+  padding-right: 126px;
   margin-bottom: 14px;
   flex-shrink: 0;
 }
@@ -3324,28 +3324,12 @@ select.input {
   z-index: 60;
 }
 
-.btn-global-plus {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 22px;
-  font-weight: 500;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
-  transition: background var(--ease), border-color var(--ease), transform 90ms ease;
-}
-
-.btn-global-plus:hover {
-  background: var(--bg-hover);
-  border-color: var(--text-secondary);
+.btn-global-add {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
 }
 
 .btn-global-plus:active {
@@ -4097,26 +4081,39 @@ select.input {
   align-items: center;
 }
 
-.transport-rules-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 2px;
+.transport-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
 }
 
-.transport-rule-item {
-  padding: 11px 13px;
+.transport-rule-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 13px;
   border-radius: var(--radius-control);
   background: var(--bg-input);
   border: 1px solid var(--border);
+}
+
+.transport-rule-icon {
+  font-size: 16px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.transport-rule-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
+  min-width: 0;
 }
 
 .transport-rule-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 700;
   color: var(--text-primary);
 }
 
@@ -4383,4 +4380,25 @@ select.input {
 .free-slot-pick-btn:hover {
   border-color: var(--accent);
   background: var(--bg-hover);
+}
+
+.event-pill.is-dismissed-course {
+  opacity: 0.62;
+  border-style: dashed !important;
+  background: var(--surface-subtle) !important;
+}
+
+.event-pill.is-dismissed-course .event-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.overview-event-row .btn-dismiss-course {
+  opacity: 0;
+  transition: opacity var(--ease), background var(--ease), color var(--ease);
+}
+
+.overview-event-row:hover .btn-dismiss-course,
+.overview-event-row:focus-within .btn-dismiss-course {
+  opacity: 1;
 }

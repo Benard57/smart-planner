@@ -117,41 +117,49 @@
 
     <!-- ==================== MAIN CONTENT ==================== -->
     <main class="main-content">
-      <!-- Bouton « + » global permanent en haut à droite -->
+      <!-- Bouton « + Ajouter » global permanent en haut à droite (raccourci clavier N) -->
       <div class="global-quick-add-wrap" id="global-quick-add-wrap">
         <button
-          class="btn-global-plus"
+          class="btn btn-primary btn-global-add"
           id="btn-global-quick-add"
           type="button"
-          title="Ajout rapide (+)"
-          aria-label="Ajout rapide"
+          title="Ajout rapide (raccourci N)"
+          aria-label="Ajouter"
           aria-haspopup="menu"
           aria-expanded="false"
-        >+</button>
+        >+ Ajouter</button>
         <div class="quick-add-menu hidden" id="global-quick-menu" role="menu">
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="task">
-            <span class="quick-menu-title">Nouvelle tâche</span>
-            <span class="quick-menu-sub">Saisie rapide avec échéance</span>
+            <span class="quick-menu-title">Tâche</span>
+            <span class="quick-menu-sub">Titre, échéance « Pour le… » et durée</span>
           </button>
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="idea">
-            <span class="quick-menu-title">Idée en vrac</span>
-            <span class="quick-menu-sub">Enregistrer dans la planche d'idées</span>
+            <span class="quick-menu-title">Idée</span>
+            <span class="quick-menu-sub">Note libre envoyée dans l'onglet Idées</span>
           </button>
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="impromptu">
             <span class="quick-menu-title">Soirée / imprévu</span>
-            <span class="quick-menu-sub">Date, heure de début et heure de fin</span>
+            <span class="quick-menu-sub">Horaires et protection du lendemain</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="event">
+            <span class="quick-menu-title">Événement</span>
+            <span class="quick-menu-sub">Titre, date, heure de début et fin</span>
           </button>
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="dismiss-course">
-            <span class="quick-menu-title">Annuler un cours</span>
+            <span class="quick-menu-title">Cours à annuler</span>
             <span class="quick-menu-sub">Libérer un créneau ENT cette semaine</span>
           </button>
-          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="mobile-capture">
-            <span class="quick-menu-title">Capture mobile (Inbox IA)</span>
-            <span class="quick-menu-sub">Phrase libre triée vers courses, agenda, tâche ou idée</span>
-          </button>
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="appointment">
-            <span class="quick-menu-title">Demander un RDV</span>
+            <span class="quick-menu-title">Rendez-vous</span>
             <span class="quick-menu-sub">Titre et durée souhaitée</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="grocery">
+            <span class="quick-menu-title">Article de courses</span>
+            <span class="quick-menu-sub">Nom de l'article et rayon</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="recurring">
+            <span class="quick-menu-title">Récurrent</span>
+            <span class="quick-menu-sub">Créneau permanent (ex. Louanne le lundi)</span>
           </button>
         </div>
       </div>
@@ -439,6 +447,11 @@
             </div>
           </div>
           <div class="planning-header-actions">
+            <label class="toggle-control">
+              <input type="checkbox" id="toggle-show-dismissed-courses" />
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              <span class="toggle-label">Afficher les cours annulés</span>
+            </label>
             <button class="btn btn-secondary btn-sm" id="btn-toggle-week-drawer" type="button" aria-expanded="false">
               Filtres &amp; Routines <span class="pill pill-neutral" id="routines-count-badge">0 habitude</span>
             </button>
@@ -446,8 +459,8 @@
         </header>
 
         <div class="offline-banner hidden" id="planning-offline-banner">
-          <span>Google Calendar n'est pas encore connecté — tes cours importés (.ics) s'affichent déjà dans la grille.</span>
-          <button class="btn btn-primary btn-sm" id="btn-planning-open-settings" type="button">Configurer</button>
+          <span>Mode local actif — tes cours (.ics) et règles récurrentes s'affichent et se recalculent déjà dans la grille.</span>
+          <button class="btn btn-secondary btn-sm" id="btn-planning-open-settings" type="button">Configurer Google</button>
         </div>
 
         <div class="planning-workspace">
@@ -1066,7 +1079,7 @@
                 <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
                 <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
                 <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button">
-                  Restaurer les cours masqués (0)
+                  Restaurer les cours annulés (0)
                 </button>
               </div>
               <p class="hint-text" id="settings-ics-cache-status"></p>
@@ -1341,18 +1354,27 @@
                 </div>
               </div>
 
-              <div class="transport-rules-grid">
-                <div class="transport-rule-item">
-                  <div class="transport-rule-title">Règle « À domicile »</div>
-                  <div class="transport-rule-desc">Les tâches cochées « À domicile » (ménage, lessive, cuisine) ne sont jamais placées entre deux cours sur le campus.</div>
+              <div class="transport-rules-list">
+                <div class="transport-rule-row">
+                  <span class="transport-rule-icon" aria-hidden="true">🏠</span>
+                  <div class="transport-rule-body">
+                    <div class="transport-rule-title">Règle « À domicile »</div>
+                    <div class="transport-rule-desc">Les tâches cochées « À domicile » (ménage, lessive, cuisine) ne sont jamais placées entre deux cours sur le campus.</div>
+                  </div>
                 </div>
-                <div class="transport-rule-item">
-                  <div class="transport-rule-title">Tâches bruyantes</div>
-                  <div class="transport-rule-desc">Fenêtre autorisée entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
+                <div class="transport-rule-row">
+                  <span class="transport-rule-icon" aria-hidden="true">🔇</span>
+                  <div class="transport-rule-body">
+                    <div class="transport-rule-title">Tâches bruyantes</div>
+                    <div class="transport-rule-desc">Fenêtre autorisée entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
+                  </div>
                 </div>
-                <div class="transport-rule-item">
-                  <div class="transport-rule-title">Horaire max du soir</div>
-                  <div class="transport-rule-desc">Plafond strict à <strong>21:30</strong> : aucune nouvelle tâche IA planifiée passé cette heure.</div>
+                <div class="transport-rule-row">
+                  <span class="transport-rule-icon" aria-hidden="true">🌙</span>
+                  <div class="transport-rule-body">
+                    <div class="transport-rule-title">Horaire max du soir</div>
+                    <div class="transport-rule-desc">Plafond strict à <strong>21:30</strong> : aucune nouvelle tâche IA planifiée passé cette heure.</div>
+                  </div>
                 </div>
               </div>
             </div>

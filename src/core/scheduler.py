@@ -3791,6 +3791,7 @@ class SmartScheduler:
         week_offset: int = 0,
         window_start: datetime | None = None,
         window_end: datetime | None = None,
+        include_dismissed: bool = False,
     ) -> tuple[list[CalendarEvent], list[str]]:
         """Collecte et fusionne Google Calendar + EDT `.ics` sur la semaine cible (avec lookback 12h)."""
         tz = self._config.get_zoneinfo()
@@ -3858,7 +3859,8 @@ class SmartScheduler:
                 warnings.append(f"Synchronisation Google Calendar incomplète : {exc}")
 
         merged = merge_events(ics_events, google_events, tz=tz)
-        merged = filter_dismissed_ics_events(merged, self._config.dismissed_ics_events, tz=tz)
+        if not include_dismissed:
+            merged = filter_dismissed_ics_events(merged, self._config.dismissed_ics_events, tz=tz)
         return merged, warnings
 
     def plan_tasks(
