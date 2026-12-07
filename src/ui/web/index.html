@@ -526,6 +526,11 @@
                       value="10"
                       title="Durée en minutes"
                     />
+                    <select id="routine-slot-select" class="input input-compact" title="Créneau de la journée">
+                      <option value="morning" selected>Matin</option>
+                      <option value="noon">Midi</option>
+                      <option value="evening">Soir</option>
+                    </select>
                     <select id="routine-days-select" class="input input-compact">
                       <option value="all" selected>Tous les jours</option>
                       <option value="weekdays">Lun – Ven</option>
@@ -664,7 +669,10 @@
             <div class="card split-panel">
               <div class="panel-header">
                 <h2 id="groceries-list-title">Liste d'articles (0)</h2>
-                <button class="btn-link" id="btn-clear-groceries" type="button">Tout vider</button>
+                <div class="btn-group">
+                  <button class="btn btn-ghost btn-sm" id="btn-grocery-group-mode" type="button" title="Basculer entre regroupement par rayon et par magasin">Par rayon</button>
+                  <button class="btn-link" id="btn-clear-groceries" type="button">Tout vider</button>
+                </div>
               </div>
               <div class="panel-scroll" id="groceries-list-container"></div>
             </div>
@@ -1256,6 +1264,11 @@
                     value="10"
                     title="Durée en minutes"
                   />
+                  <select id="settings-routine-slot" class="input input-compact settings-routine-slot" title="Créneau de la journée">
+                    <option value="morning" selected>Matin</option>
+                    <option value="noon">Midi</option>
+                    <option value="evening">Soir</option>
+                  </select>
                   <select id="settings-routine-days" class="input input-compact settings-routine-days">
                     <option value="all" selected>Tous les jours</option>
                     <option value="weekdays">Lun – Ven</option>

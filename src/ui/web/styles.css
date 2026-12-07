@@ -4044,3 +4044,100 @@ select.input {
   color: var(--text-secondary);
   line-height: 1.45;
 }
+
+/* ==================== CHECKLIST HABITUDES (MATIN/MIDI/SOIR) & RAYONS COURSES ==================== */
+
+.settings-routine-slot {
+  width: 96px;
+}
+
+.habit-slot-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.habit-slot-group:last-child {
+  margin-bottom: 0;
+}
+
+.habit-slot-heading {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  padding: 2px 2px 0;
+}
+
+.habit-today-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: transparent;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+}
+
+.habit-today-btn:hover {
+  border-color: var(--text-primary);
+}
+
+.habit-today-btn.checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.habit-title-done {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.grocery-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.grocery-group:last-child {
+  margin-bottom: 0;
+}
+
+.grocery-group-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+}
+
+.grocery-check-input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.grocery-item-checked {
+  opacity: 0.58;
+}
+
+.grocery-item-checked .grocery-item-name {
+  text-decoration: line-through;
+}

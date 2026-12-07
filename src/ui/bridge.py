@@ -558,6 +558,8 @@ class SmartPlannerBridge:
             "voice_inbox_tasks": list(self._voice_inbox_tasks),
             "transvilles_status": self._transvilles_service.get_schedule_status(),
             "routines": self._serialize_routines(today),
+            "last_reset_date": self._config.last_reset_date,
+            "grocery_items": [g.model_dump(mode="json") for g in self._config.grocery_items],
             "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
             "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
             "mobile_inbox": [m.model_dump(mode="json") for m in self._config.mobile_inbox],
@@ -707,6 +709,8 @@ class SmartPlannerBridge:
                         "mobile_inbox": agenda["mobile_inbox"],
                         "transvilles_status": agenda["transvilles_status"],
                         "routines": agenda["routines"],
+                        "last_reset_date": agenda["last_reset_date"],
+                        "grocery_items": agenda["grocery_items"],
                         "agenda": agenda,
                     }
                 )
@@ -740,14 +744,45 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de set_week_offset")
             return _err(f"Impossible de charger la semaine demandée : {exc}")
 
+    def _ensure_daily_habits_reset(self, reference_date: Any | None = None) -> bool:
+        """Remet à zéro `checked_today` des habitudes à chaque changement de jour (`last_reset_date`)."""
+        tz = self._config.get_zoneinfo()
+        today = reference_date or datetime.now(tz).date()
+        today_iso = today.isoformat()
+        if self._config.last_reset_date == today_iso:
+            return False
+
+        reset_routines = [
+            habit.model_copy(
+                update={"checked_today": bool(habit.completions.get(today_iso, False))}
+            )
+            for habit in self._config.routines
+        ]
+        updated_cfg = self._config.model_copy(
+            update={
+                "routines": reset_routines,
+                "last_reset_date": today_iso,
+            }
+        )
+        self._config = self._config_manager.save(updated_cfg)
+        return True
+
     def _serialize_routines(self, reference_date: Any | None = None) -> list[dict[str, Any]]:
         tz = self._config.get_zoneinfo()
         ref = reference_date or datetime.now(tz).date()
+        self._ensure_daily_habits_reset(ref)
+        ref_iso = ref.isoformat()
         serialized: list[dict[str, Any]] = []
         for habit in self._config.routines:
             d = habit.model_dump(mode="json")
+            done_today = bool(habit.completions.get(ref_iso, False))
+            week_done, week_target = habit.compute_week_regularity(ref)
             d["streak"] = habit.compute_streak(ref)
-            d["completed_today"] = bool(habit.completions.get(ref.isoformat(), False))
+            d["completed_today"] = done_today
+            d["checked_today"] = done_today
+            d["week_done"] = week_done
+            d["week_target"] = week_target
+            d["week_regularity_label"] = f"{week_done}/{week_target}"
             serialized.append(d)
         return serialized
 
@@ -758,12 +793,20 @@ class SmartPlannerBridge:
                 return _err("Liste de routines invalide.")
             validated = [RoutineHabit.model_validate(item) for item in routines_list]
             with self._lock:
-                updated_cfg = self._config.model_copy(update={"routines": validated})
+                today_iso = datetime.now(self._config.get_zoneinfo()).date().isoformat()
+                synced = [
+                    h.model_copy(update={"checked_today": bool(h.completions.get(today_iso, False))})
+                    for h in validated
+                ]
+                updated_cfg = self._config.model_copy(
+                    update={"routines": synced, "last_reset_date": today_iso}
+                )
                 self._config = self._config_manager.save(updated_cfg)
                 agenda = self._build_agenda_payload()
                 return _ok(
                     {
                         "routines": agenda["routines"],
+                        "last_reset_date": self._config.last_reset_date,
                         "agenda": agenda,
                     }
                 )
@@ -774,22 +817,24 @@ class SmartPlannerBridge:
     def toggle_routine_completion(
         self,
         habit_id: str,
-        date_iso: str,
+        date_iso: str = "",
         completed: bool | None = None,
     ) -> dict[str, Any]:
-        """Coche ou décoche une routine pour une date `YYYY-MM-DD` et recalcule le streak."""
+        """Coche ou décoche une routine pour une date `YYYY-MM-DD` (défaut: aujourd'hui) et recalcule le streak."""
         try:
             hid = str(habit_id or "").strip()
-            d_iso = str(date_iso or "").strip()
-            if not hid or not d_iso:
-                return _err("Identifiant de routine ou date manquant.")
+            today = datetime.now(self._config.get_zoneinfo()).date()
+            today_iso = today.isoformat()
+            d_iso = str(date_iso or "").strip() or today_iso
+            if not hid:
+                return _err("Identifiant de routine manquant.")
 
             with self._lock:
+                self._ensure_daily_habits_reset(today)
                 found = False
                 new_routines: list[RoutineHabit] = []
                 new_state = False
                 new_streak = 0
-                today = datetime.now(self._config.get_zoneinfo()).date()
 
                 for habit in self._config.routines:
                     if habit.id == hid:
@@ -801,7 +846,12 @@ class SmartPlannerBridge:
                             comp[d_iso] = True
                         else:
                             comp.pop(d_iso, None)
-                        updated_habit = habit.model_copy(update={"completions": comp})
+                        updated_habit = habit.model_copy(
+                            update={
+                                "completions": comp,
+                                "checked_today": bool(comp.get(today_iso, False)),
+                            }
+                        )
                         new_state = target_val
                         new_streak = updated_habit.compute_streak(today)
                         new_routines.append(updated_habit)
@@ -811,7 +861,9 @@ class SmartPlannerBridge:
                 if not found:
                     return _err(f"Routine introuvable : {hid}")
 
-                updated_cfg = self._config.model_copy(update={"routines": new_routines})
+                updated_cfg = self._config.model_copy(
+                    update={"routines": new_routines, "last_reset_date": today_iso}
+                )
                 self._config = self._config_manager.save(updated_cfg)
                 routines_payload = self._serialize_routines(today)
                 return _ok(
@@ -820,12 +872,67 @@ class SmartPlannerBridge:
                         "date_iso": d_iso,
                         "completed": new_state,
                         "streak": new_streak,
+                        "last_reset_date": self._config.last_reset_date,
                         "routines": routines_payload,
                     }
                 )
         except Exception as exc:
             logger.exception("Erreur lors de toggle_routine_completion")
             return _err(f"Impossible de mettre à jour la routine : {exc}")
+
+    def save_grocery_items(self, items_list: list[Any]) -> dict[str, Any]:
+        """Persiste la liste de courses avec classement automatique par rayon et état coché."""
+        try:
+            if not isinstance(items_list, list):
+                return _err("Liste d'articles invalide.")
+            validated = [GroceryItemInput.model_validate(item) for item in items_list]
+            with self._lock:
+                updated_cfg = self._config.model_copy(update={"grocery_items": validated})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "grocery_items": [g.model_dump(mode="json") for g in self._config.grocery_items],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de save_grocery_items")
+            return _err(f"Impossible d'enregistrer la liste de courses : {exc}")
+
+    def toggle_grocery_item_checked(
+        self,
+        item_id: str,
+        checked: bool | None = None,
+    ) -> dict[str, Any]:
+        """Coche ou décoche un article en magasin et persiste la liste de courses."""
+        try:
+            target = str(item_id or "").strip()
+            if not target:
+                return _err("Identifiant d'article manquant.")
+            with self._lock:
+                found = False
+                updated_items: list[GroceryItemInput] = []
+                new_checked = False
+                for item in self._config.grocery_items:
+                    if item.id == target:
+                        found = True
+                        new_checked = (not item.checked) if checked is None else bool(checked)
+                        updated_items.append(item.model_copy(update={"checked": new_checked}))
+                    else:
+                        updated_items.append(item)
+                if not found:
+                    return _err(f"Article introuvable : {target}")
+                updated_cfg = self._config.model_copy(update={"grocery_items": updated_items})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "item_id": target,
+                        "checked": new_checked,
+                        "grocery_items": [g.model_dump(mode="json") for g in self._config.grocery_items],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de toggle_grocery_item_checked")
+            return _err(f"Impossible de cocher cet article : {exc}")
 
     def _parse_tasks_payload(self, tasks_list: list[Any]) -> tuple[list[TaskItem], dict[str, set[str]]]:
         cleaned_tasks: list[TaskItem] = []

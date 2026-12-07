@@ -434,17 +434,195 @@ class TaskInput(BaseModel):
 TaskItem = TaskInput
 
 
+HabitTimeSlot = Literal["morning", "noon", "evening"]
+GroceryAisle = Literal["Frais", "Épicerie", "Hygiène", "Autre"]
+
+
+def classify_grocery_aisle(name: str, store: str = "") -> GroceryAisle:
+    """Classe automatiquement un article de courses dans Frais, Épicerie, Hygiène ou Autre."""
+    low = f"{name or ''}".strip().lower()
+    st = f"{store or ''}".strip().lower()
+
+    hygiene_kw = (
+        "savon",
+        "shampoing",
+        "shampooing",
+        "gel douche",
+        "dentifrice",
+        "brosse à dents",
+        "brosse a dents",
+        "papier toilette",
+        "pq",
+        "sopalin",
+        "essuie-tout",
+        "lessive",
+        "liquide vaisselle",
+        "vaisselle",
+        "éponge",
+        "eponge",
+        "déodorant",
+        "deodorant",
+        "coton",
+        "mouchoir",
+        "rasoir",
+        "crème hydratante",
+        "nettoyant",
+        "javel",
+        "sac poubelle",
+        "sacs poubelle",
+        "serviette",
+        "tampon",
+    )
+    if any(k in low for k in hygiene_kw):
+        return "Hygiène"
+
+    frais_kw = (
+        "lait",
+        "beurre",
+        "yaourt",
+        "fromage",
+        "crème fraîche",
+        "creme fraiche",
+        "crème liquide",
+        "creme liquide",
+        "œuf",
+        "oeuf",
+        "poulet",
+        "dinde",
+        "viande",
+        "jambon",
+        "steak",
+        "bœuf",
+        "boeuf",
+        "porc",
+        "lardon",
+        "poisson",
+        "saumon",
+        "cabillaud",
+        "crevette",
+        "fruit",
+        "légume",
+        "legume",
+        "tomate",
+        "salade",
+        "banane",
+        "pomme",
+        "poire",
+        "orange",
+        "citron",
+        "fraise",
+        "carotte",
+        "courgette",
+        "oignon",
+        "ail",
+        "avocat",
+        "champignon",
+        "brocoli",
+        "haricot vert",
+        "poivron",
+        "concombre",
+        "épinard",
+        "epinard",
+        "charcuterie",
+        "surgelé",
+        "surgele",
+        "pâte brisée",
+        "pate brisee",
+        "pâte feuilletée",
+        "pate feuilletee",
+        "pain frais",
+        "baguette",
+    )
+    if any(k in low for k in frais_kw) or "otera" in st or "picard" in st:
+        return "Frais"
+
+    epicerie_kw = (
+        "pâte",
+        "pate",
+        "riz",
+        "farine",
+        "sucre",
+        "sel",
+        "poivre",
+        "huile",
+        "vinaigre",
+        "sauce",
+        "conserve",
+        "café",
+        "cafe",
+        "thé",
+        "the",
+        "chocolat",
+        "biscuit",
+        "gâteau",
+        "gateau",
+        "céréale",
+        "cereale",
+        "confiture",
+        "miel",
+        "eau",
+        "jus",
+        "soda",
+        "coca",
+        "pain de mie",
+        "pain",
+        "épice",
+        "epice",
+        "curry",
+        "lentille",
+        "pois chiche",
+        "thon",
+        "maïs",
+        "mais",
+        "chips",
+        "noix",
+        "amande",
+        "noisette",
+        "compote",
+        "flocon",
+        "avoine",
+        "semoule",
+        "quinoa",
+        "bouillon",
+        "moutarde",
+        "ketchup",
+        "mayonnaise",
+    )
+    if any(k in low for k in epicerie_kw):
+        return "Épicerie"
+
+    return "Autre"
+
+
 class RoutineHabit(BaseModel):
-    """Habitude / routine quotidienne suivie avec historique de complétion et streak."""
+    """Habitude / routine quotidienne suivie par créneau (Matin/Midi/Soir) avec streak."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     title: str = Field(..., min_length=1)
+    time_slot: HabitTimeSlot = "morning"
     duration_minutes: Annotated[int, Field(ge=5, le=120)] = 10
     target_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
     completions: dict[str, bool] = Field(default_factory=dict)
+    checked_today: bool = False
     auto_schedule: bool = False
     preferred_time: str = "08:30"
     enabled: bool = True
+
+    @field_validator("time_slot", mode="before")
+    @classmethod
+    def _normalize_time_slot(cls, value: object) -> HabitTimeSlot:
+        raw = str(value or "").strip().lower()
+        mapping: dict[str, HabitTimeSlot] = {
+            "morning": "morning",
+            "matin": "morning",
+            "noon": "noon",
+            "midi": "noon",
+            "afternoon": "noon",
+            "evening": "evening",
+            "soir": "evening",
+            "night": "evening",
+        }
+        return mapping.get(raw, "morning")
 
     @field_validator("title")
     @classmethod
@@ -504,6 +682,21 @@ class RoutineHabit(BaseModel):
             else:
                 break
         return streak
+
+    def compute_week_regularity(self, reference_date: date | None = None) -> tuple[int, int]:
+        """Retourne `(jours_validés, jours_cibles)` sur la semaine Lundi → Dimanche en cours."""
+        ref = reference_date or date.today()
+        monday = ref - timedelta(days=ref.weekday())
+        target_set = set(self.target_days)
+        done = 0
+        total = 0
+        for offset in range(7):
+            day_d = monday + timedelta(days=offset)
+            if day_d.weekday() in target_set:
+                total += 1
+                if self.completions.get(day_d.isoformat(), False):
+                    done += 1
+        return done, total
 
 
 # ---------------------------------------------------------------------------
@@ -874,17 +1067,39 @@ STORE_PRESETS: tuple[GroceryStore, ...] = tuple(default_valenciennes_stores())
 
 
 class GroceryItemInput(BaseModel):
-    """Article de liste de courses associé à un magasin."""
+    """Article de liste de courses associé à un magasin et à un rayon."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     name: str = Field(..., min_length=1)
     store: str = Field(..., min_length=1)
     quantity: str = ""
+    aisle: GroceryAisle = "Autre"
+    checked: bool = False
 
     @field_validator("name", "store", "quantity")
     @classmethod
     def _strip_item_fields(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("aisle", mode="before")
+    @classmethod
+    def _normalize_aisle(cls, value: object) -> GroceryAisle:
+        raw = str(value or "").strip().lower()
+        mapping: dict[str, GroceryAisle] = {
+            "frais": "Frais",
+            "épicerie": "Épicerie",
+            "epicerie": "Épicerie",
+            "hygiène": "Hygiène",
+            "hygiene": "Hygiène",
+            "autre": "Autre",
+        }
+        return mapping.get(raw, "Autre")
+
+    @model_validator(mode="after")
+    def _auto_classify_aisle(self) -> GroceryItemInput:
+        if self.aisle == "Autre":
+            self.aisle = classify_grocery_aisle(self.name, self.store)
+        return self
 
 
 class MealPlanEntry(BaseModel):
@@ -1248,6 +1463,7 @@ class AppConfig(BaseModel):
     idea_notes: list[IdeaNote] = Field(default_factory=list)
     mobile_inbox: list[MobileInboxItem] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
+    last_reset_date: str | None = None
     ui_theme: str = DEFAULT_UI_THEME
     theme_preset: str = DEFAULT_UI_THEME
     category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))

@@ -44,6 +44,7 @@
     categoryColors: {},
     favoriteStores: [],
     groceryItems: [],
+    groceryGroupMode: "aisle",
     groceryPlan: null,
     mealPlan: [],
     mealPreviewItems: [],
@@ -315,6 +316,10 @@
     }
     if (Array.isArray(agenda.idea_notes)) {
       state.ideaNotes = agenda.idea_notes;
+    }
+    if (Array.isArray(agenda.grocery_items) && agenda.grocery_items.length > 0 && state.groceryItems.length === 0) {
+      state.groceryItems = agenda.grocery_items.map((g) => ({ ...g }));
+      renderGroceryList();
     }
     if (Array.isArray(agenda.mobile_inbox)) {
       state.mobileInbox = agenda.mobile_inbox;
@@ -1180,37 +1185,79 @@
   }
 
   // =========================================================================
-  // Tracker : Routines & Habitudes quotidiennes
+  // Tracker : Checklist quotidienne d'habitudes (Matin / Midi / Soir)
   // =========================================================================
+
+  const HABIT_SLOTS = [
+    { key: "morning", label: "Matin" },
+    { key: "noon", label: "Midi" },
+    { key: "evening", label: "Soir" },
+  ];
+
+  function normalizeHabitSlot(habit) {
+    const raw = String((habit && habit.time_slot) || "").toLowerCase();
+    if (raw === "noon" || raw === "midi") return "noon";
+    if (raw === "evening" || raw === "soir") return "evening";
+    return "morning";
+  }
 
   function renderRoutinesPanel() {
     const listEl = $("routines-tracker-list");
     const settingsListEl = $("settings-routines-list");
     const routines = state.routines || [];
+    const todayIso = toLocalIsoDate(getNowDateRef());
+
+    const bySlot = { morning: [], noon: [], evening: [] };
+    routines.forEach((h) => {
+      bySlot[normalizeHabitSlot(h)].push(h);
+    });
 
     if (settingsListEl) {
       if (routines.length === 0) {
         settingsListEl.innerHTML = `<span class="hint-text">Aucune habitude récurrente configurée.</span>`;
       } else {
-        settingsListEl.innerHTML = routines
-          .map((habit) => {
-            const streakVal = Number(habit.streak || 0);
-            const daysArr = Array.isArray(habit.target_days) ? habit.target_days : [0, 1, 2, 3, 4, 5, 6];
-            const daysLbl =
-              daysArr.length === 7
-                ? "Tous les jours"
-                : daysArr.length === 5 && !daysArr.includes(5) && !daysArr.includes(6)
-                  ? "Lun – Ven"
-                  : daysArr.map((d) => WEEKDAY_NAMES[d] || "").filter(Boolean).join(" · ");
+        settingsListEl.innerHTML = HABIT_SLOTS
+          .filter((slot) => bySlot[slot.key].length > 0)
+          .map((slot) => {
+            const itemsHtml = bySlot[slot.key]
+              .map((habit) => {
+                const doneToday = Boolean(
+                  habit.checked_today || habit.completed_today || (habit.completions && habit.completions[todayIso])
+                );
+                const streakVal = Number(habit.streak || 0);
+                const weekLbl = habit.week_regularity_label || `${habit.week_done || 0}/${habit.week_target || 7}`;
+                const daysArr = Array.isArray(habit.target_days) ? habit.target_days : [0, 1, 2, 3, 4, 5, 6];
+                const daysLbl =
+                  daysArr.length === 7
+                    ? "Tous les jours"
+                    : daysArr.length === 5 && !daysArr.includes(5) && !daysArr.includes(6)
+                      ? "Lun – Ven"
+                      : daysArr.map((d) => WEEKDAY_NAMES[d] || "").filter(Boolean).join(" · ");
+                return `
+                  <div class="settings-routine-item">
+                    <div class="settings-routine-meta">
+                      <button
+                        class="habit-today-btn ${doneToday ? "checked" : ""}"
+                        type="button"
+                        data-routine-today-toggle="${escapeHtml(habit.id)}"
+                        title="Cocher / décocher pour aujourd'hui"
+                        aria-pressed="${doneToday ? "true" : "false"}"
+                      >✓</button>
+                      <strong class="${doneToday ? "habit-title-done" : ""}">${escapeHtml(habit.title)}</strong>
+                      <span class="task-meta-badge">${escapeHtml(habit.duration_minutes)} min</span>
+                      <span class="task-meta-badge">${escapeHtml(daysLbl)}</span>
+                      <span class="task-meta-badge" title="Régularité sur la semaine">${escapeHtml(weekLbl)} sem.</span>
+                      <span class="routine-streak-badge" title="Jours consécutifs">🔥 ${streakVal} j</span>
+                    </div>
+                    <button class="icon-btn danger" type="button" data-routine-del="${escapeHtml(habit.id)}" title="Supprimer">✕</button>
+                  </div>
+                `;
+              })
+              .join("");
             return `
-              <div class="settings-routine-item">
-                <div class="settings-routine-meta">
-                  <strong>${escapeHtml(habit.title)}</strong>
-                  <span class="task-meta-badge">${escapeHtml(habit.duration_minutes)} min</span>
-                  <span class="task-meta-badge">${escapeHtml(daysLbl)}</span>
-                  <span class="routine-streak-badge" title="Jours consécutifs">🔥 ${streakVal} j</span>
-                </div>
-                <button class="icon-btn danger" type="button" data-routine-del="${escapeHtml(habit.id)}" title="Supprimer">✕</button>
+              <div class="habit-slot-group">
+                <div class="habit-slot-heading">${slot.label}</div>
+                ${itemsHtml}
               </div>
             `;
           })
@@ -1228,40 +1275,61 @@
     const weekDays = (state.agenda && state.agenda.days) ? state.agenda.days : [];
     const dayLetters = ["L", "M", "M", "J", "V", "S", "D"];
 
-    listEl.innerHTML = routines
-      .map((habit) => {
-        const comps = habit.completions || {};
-        const targets = new Set(Array.isArray(habit.target_days) ? habit.target_days : [0, 1, 2, 3, 4, 5, 6]);
-        const streakVal = Number(habit.streak || 0);
-        const autoPill = habit.auto_schedule
-          ? `<span class="task-meta-badge">Auto · ${habit.duration_minutes}m</span>`
-          : `<span class="task-meta-badge">${habit.duration_minutes}m</span>`;
+    listEl.innerHTML = HABIT_SLOTS
+      .filter((slot) => bySlot[slot.key].length > 0)
+      .map((slot) => {
+        const rowsHtml = bySlot[slot.key]
+          .map((habit) => {
+            const comps = habit.completions || {};
+            const doneToday = Boolean(habit.checked_today || habit.completed_today || comps[todayIso]);
+            const targets = new Set(Array.isArray(habit.target_days) ? habit.target_days : [0, 1, 2, 3, 4, 5, 6]);
+            const streakVal = Number(habit.streak || 0);
+            const weekLbl = habit.week_regularity_label || `${habit.week_done || 0}/${habit.week_target || targets.size}`;
+            const autoPill = habit.auto_schedule
+              ? `<span class="task-meta-badge">Auto · ${habit.duration_minutes}m</span>`
+              : `<span class="task-meta-badge">${habit.duration_minutes}m</span>`;
 
-        const checksHtml = weekDays
-          .map((d, idx) => {
-            const done = Boolean(comps[d.date_iso]);
-            const isTarget = targets.has(idx);
-            const cls = [
-              "routine-day-btn",
-              done ? "done" : "",
-              d.is_today ? "is-today" : "",
-              !isTarget ? "off-target" : "",
-            ]
-              .filter(Boolean)
-              .join(" ");
-            return `<button class="${cls}" type="button" data-routine-toggle="${escapeHtml(habit.id)}" data-date-iso="${escapeHtml(d.date_iso)}" title="${escapeHtml(d.full_label)}">${done ? "✓" : dayLetters[idx]}</button>`;
+            const checksHtml = weekDays
+              .map((d, idx) => {
+                const done = Boolean(comps[d.date_iso]);
+                const isTarget = targets.has(idx);
+                const cls = [
+                  "routine-day-btn",
+                  done ? "done" : "",
+                  d.is_today ? "is-today" : "",
+                  !isTarget ? "off-target" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                return `<button class="${cls}" type="button" data-routine-toggle="${escapeHtml(habit.id)}" data-date-iso="${escapeHtml(d.date_iso)}" title="${escapeHtml(d.full_label)}">${done ? "✓" : dayLetters[idx]}</button>`;
+              })
+              .join("");
+
+            return `
+              <div class="routine-row">
+                <div class="routine-info">
+                  <button
+                    class="habit-today-btn ${doneToday ? "checked" : ""}"
+                    type="button"
+                    data-routine-today-toggle="${escapeHtml(habit.id)}"
+                    title="Cocher / décocher aujourd'hui"
+                    aria-pressed="${doneToday ? "true" : "false"}"
+                  >✓</button>
+                  <span class="routine-title ${doneToday ? "habit-title-done" : ""}">${escapeHtml(habit.title)}</span>
+                  ${autoPill}
+                  <span class="task-meta-badge" title="Régularité cette semaine">${escapeHtml(weekLbl)}</span>
+                  <span class="routine-streak-badge" title="Jours consécutifs">🔥 ${streakVal} j</span>
+                </div>
+                <div class="routine-days-checks">${checksHtml}</div>
+                <button class="icon-btn danger" type="button" data-routine-del="${escapeHtml(habit.id)}" title="Supprimer">✕</button>
+              </div>
+            `;
           })
           .join("");
-
         return `
-          <div class="routine-row">
-            <div class="routine-info">
-              <span class="routine-title">${escapeHtml(habit.title)}</span>
-              ${autoPill}
-              <span class="routine-streak-badge" title="Jours consécutifs">🔥 ${streakVal} j</span>
-            </div>
-            <div class="routine-days-checks">${checksHtml}</div>
-            <button class="icon-btn danger" type="button" data-routine-del="${escapeHtml(habit.id)}" title="Supprimer">✕</button>
+          <div class="habit-slot-group">
+            <div class="habit-slot-heading">${slot.label}</div>
+            ${rowsHtml}
           </div>
         `;
       })
@@ -1272,6 +1340,7 @@
     const titleEl = fromSettings ? $("settings-routine-title") : $("routine-title-input");
     const durEl = fromSettings ? $("settings-routine-duration") : $("routine-duration-input");
     const daysEl = fromSettings ? $("settings-routine-days") : $("routine-days-select");
+    const slotEl = fromSettings ? $("settings-routine-slot") : $("routine-slot-select");
     const autoEl = fromSettings ? null : $("routine-auto-schedule");
     const title = titleEl ? titleEl.value.trim() : "";
     if (!title) {
@@ -1283,26 +1352,32 @@
     const daysMode = daysEl ? daysEl.value : "all";
     const targetDays =
       daysMode === "weekdays" ? [0, 1, 2, 3, 4] : daysMode === "weekend" ? [5, 6] : [0, 1, 2, 3, 4, 5, 6];
+    const timeSlot = slotEl ? slotEl.value : "morning";
+    const defaultTimeBySlot = { morning: "08:30", noon: "12:30", evening: "20:30" };
     const autoSchedule = Boolean(autoEl && autoEl.checked);
 
     const nextRoutines = [
       ...(state.routines || []).map((r) => ({
         id: r.id,
         title: r.title,
+        time_slot: normalizeHabitSlot(r),
         duration_minutes: r.duration_minutes,
         target_days: r.target_days,
         completions: r.completions || {},
+        checked_today: Boolean(r.checked_today || r.completed_today),
         auto_schedule: Boolean(r.auto_schedule),
         preferred_time: r.preferred_time || "08:30",
         enabled: r.enabled !== false,
       })),
       {
         title,
+        time_slot: timeSlot,
         duration_minutes: duration,
         target_days: targetDays,
         completions: {},
+        checked_today: false,
         auto_schedule: autoSchedule,
-        preferred_time: "08:30",
+        preferred_time: defaultTimeBySlot[timeSlot] || "08:30",
         enabled: true,
       },
     ];
@@ -1325,9 +1400,11 @@
       .map((r) => ({
         id: r.id,
         title: r.title,
+        time_slot: normalizeHabitSlot(r),
         duration_minutes: r.duration_minutes,
         target_days: r.target_days,
         completions: r.completions || {},
+        checked_today: Boolean(r.checked_today || r.completed_today),
         auto_schedule: Boolean(r.auto_schedule),
         preferred_time: r.preferred_time || "08:30",
         enabled: r.enabled !== false,
@@ -2020,6 +2097,42 @@
       .join("");
   }
 
+  const GROCERY_AISLE_ORDER = ["Frais", "Épicerie", "Hygiène", "Autre"];
+
+  function classifyGroceryAisle(name, store = "") {
+    const low = String(name || "").trim().toLowerCase();
+    const st = String(store || "").trim().toLowerCase();
+    const hygieneKw = [
+      "savon", "shampoing", "shampooing", "gel douche", "dentifrice", "brosse à dents", "brosse a dents",
+      "papier toilette", "pq", "sopalin", "essuie-tout", "lessive", "liquide vaisselle", "vaisselle",
+      "éponge", "eponge", "déodorant", "deodorant", "coton", "mouchoir", "rasoir", "nettoyant", "javel", "sac poubelle",
+    ];
+    if (hygieneKw.some((k) => low.includes(k))) return "Hygiène";
+
+    const fraisKw = [
+      "lait", "beurre", "yaourt", "fromage", "crème fraîche", "creme fraiche", "crème liquide", "œuf", "oeuf",
+      "poulet", "dinde", "viande", "jambon", "steak", "bœuf", "boeuf", "porc", "lardon", "poisson", "saumon",
+      "fruit", "légume", "legume", "tomate", "salade", "banane", "pomme", "poire", "orange", "citron", "fraise",
+      "carotte", "courgette", "oignon", "ail", "avocat", "champignon", "brocoli", "poivron", "concombre",
+      "charcuterie", "surgelé", "surgele", "baguette",
+    ];
+    if (fraisKw.some((k) => low.includes(k)) || st.includes("otera") || st.includes("picard")) return "Frais";
+
+    const epicerieKw = [
+      "pâte", "pate", "riz", "farine", "sucre", "sel", "poivre", "huile", "vinaigre", "sauce", "conserve",
+      "café", "cafe", "thé", "the", "chocolat", "biscuit", "gâteau", "gateau", "céréale", "cereale",
+      "confiture", "miel", "eau", "jus", "soda", "pain", "épice", "epice", "lentille", "thon", "maïs",
+      "chips", "noix", "compote", "avoine", "quinoa", "moutarde", "ketchup",
+    ];
+    if (epicerieKw.some((k) => low.includes(k))) return "Épicerie";
+
+    return "Autre";
+  }
+
+  function persistGroceryItemsAsync() {
+    callApi("save_grocery_items", state.groceryItems).catch(() => {});
+  }
+
   function addGroceryItem(name, store, quantity = "") {
     const cleanName = String(name || "").trim();
     const cleanStore = String(store || "").trim() || "Otera";
@@ -2031,20 +2144,38 @@
       name: cleanName,
       store: cleanStore,
       quantity: cleanQty,
+      aisle: classifyGroceryAisle(cleanName, cleanStore),
+      checked: false,
     });
     renderGroceryList();
+    persistGroceryItemsAsync();
   }
 
   function removeGroceryItem(itemId) {
     state.groceryItems = state.groceryItems.filter((g) => g.id !== itemId);
     renderGroceryList();
+    persistGroceryItemsAsync();
+  }
+
+  function toggleGroceryItemChecked(itemId) {
+    state.groceryItems = state.groceryItems.map((g) =>
+      g.id === itemId ? { ...g, checked: !g.checked } : g
+    );
+    renderGroceryList();
+    callApi("toggle_grocery_item_checked", itemId).catch(() => {
+      persistGroceryItemsAsync();
+    });
   }
 
   function renderGroceryList() {
     const titleEl = $("groceries-list-title");
     const container = $("groceries-list-container");
+    const modeBtn = $("btn-grocery-group-mode");
     if (!titleEl || !container) return;
 
+    if (modeBtn) {
+      modeBtn.textContent = state.groceryGroupMode === "store" ? "Par magasin" : "Par rayon";
+    }
     titleEl.textContent = `Liste d'articles (${state.groceryItems.length})`;
     if (state.groceryItems.length === 0) {
       container.innerHTML = `
@@ -2056,22 +2187,65 @@
       return;
     }
 
-    container.innerHTML = state.groceryItems
-      .map(
-        (item, idx) => `
-          <div class="task-item">
-            <span class="task-index">${idx + 1}</span>
-            <div class="task-text selectable">
-              <strong>${escapeHtml(item.name)}</strong>${item.quantity ? ` <span class="hint-text">(${escapeHtml(item.quantity)})</span>` : ""}
-              <span class="pill pill-courses" style="margin-left:8px;">${escapeHtml(item.store)}</span>
+    const groupsMap = new Map();
+    if (state.groceryGroupMode === "store") {
+      state.groceryItems.forEach((item) => {
+        const key = item.store || "Autre magasin";
+        if (!groupsMap.has(key)) groupsMap.set(key, []);
+        groupsMap.get(key).push(item);
+      });
+    } else {
+      GROCERY_AISLE_ORDER.forEach((aisle) => groupsMap.set(aisle, []));
+      state.groceryItems.forEach((item) => {
+        const aisle = item.aisle && item.aisle !== "Autre"
+          ? item.aisle
+          : classifyGroceryAisle(item.name, item.store);
+        const bucket = groupsMap.has(aisle) ? aisle : "Autre";
+        groupsMap.get(bucket).push({ ...item, aisle: bucket });
+      });
+    }
+
+    const groupBlocks = [];
+    groupsMap.forEach((items, groupName) => {
+      if (!items || items.length === 0) return;
+      const rowsHtml = items
+        .map((item) => {
+          const isChecked = Boolean(item.checked);
+          const secondaryTag = state.groceryGroupMode === "store"
+            ? `<span class="task-meta-badge" style="margin-left:8px;">${escapeHtml(item.aisle || classifyGroceryAisle(item.name, item.store))}</span>`
+            : `<span class="pill pill-courses" style="margin-left:8px;">${escapeHtml(item.store)}</span>`;
+          return `
+            <div class="task-item ${isChecked ? "grocery-item-checked" : ""}">
+              <input
+                type="checkbox"
+                class="grocery-check-input"
+                data-grocery-check="${escapeHtml(item.id)}"
+                ${isChecked ? "checked" : ""}
+                title="Cocher en magasin"
+              />
+              <div class="task-text selectable">
+                <strong class="grocery-item-name">${escapeHtml(item.name)}</strong>${item.quantity ? ` <span class="hint-text">(${escapeHtml(item.quantity)})</span>` : ""}
+                ${secondaryTag}
+              </div>
+              <div class="task-actions">
+                <button class="icon-btn danger" data-grocery-del="${escapeHtml(item.id)}" type="button" title="Supprimer">✕</button>
+              </div>
             </div>
-            <div class="task-actions">
-              <button class="icon-btn danger" data-grocery-del="${escapeHtml(item.id)}" type="button" title="Supprimer">✕</button>
-            </div>
+          `;
+        })
+        .join("");
+      groupBlocks.push(`
+        <div class="grocery-group">
+          <div class="grocery-group-heading">
+            <span>${escapeHtml(groupName)}</span>
+            <span>${items.length}</span>
           </div>
-        `
-      )
-      .join("");
+          ${rowsHtml}
+        </div>
+      `);
+    });
+
+    container.innerHTML = groupBlocks.join("");
   }
 
   function renderGroceryPlan() {
@@ -4223,6 +4397,11 @@
     }
     if ($("settings-routines-list")) {
       $("settings-routines-list").addEventListener("click", (ev) => {
+        const todayBtn = ev.target.closest("button[data-routine-today-toggle]");
+        if (todayBtn) {
+          handleToggleRoutineDay(todayBtn.dataset.routineTodayToggle, "");
+          return;
+        }
         const delBtn = ev.target.closest("button[data-routine-del]");
         if (delBtn) handleDeleteRoutine(delBtn.dataset.routineDel);
       });
@@ -4234,6 +4413,11 @@
       });
     }
     $("routines-tracker-list").addEventListener("click", (ev) => {
+      const todayBtn = ev.target.closest("button[data-routine-today-toggle]");
+      if (todayBtn) {
+        handleToggleRoutineDay(todayBtn.dataset.routineTodayToggle, "");
+        return;
+      }
       const toggleBtn = ev.target.closest("button[data-routine-toggle]");
       if (toggleBtn) {
         handleToggleRoutineDay(toggleBtn.dataset.routineToggle, toggleBtn.dataset.dateIso);
@@ -4378,6 +4562,17 @@
       state.groceryPlan = null;
       renderGroceryList();
       renderGroceryPlan();
+      persistGroceryItemsAsync();
+    });
+    if ($("btn-grocery-group-mode")) {
+      $("btn-grocery-group-mode").addEventListener("click", () => {
+        state.groceryGroupMode = state.groceryGroupMode === "aisle" ? "store" : "aisle";
+        renderGroceryList();
+      });
+    }
+    $("groceries-list-container").addEventListener("change", (ev) => {
+      const chk = ev.target.closest("input[data-grocery-check]");
+      if (chk) toggleGroceryItemChecked(chk.dataset.groceryCheck);
     });
     $("groceries-list-container").addEventListener("click", (ev) => {
       if (ev.target.closest("button[data-grocery-empty-focus]")) {
