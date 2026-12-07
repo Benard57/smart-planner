@@ -50,6 +50,7 @@ from src.models import (
     ExternalAppointmentSlot,
     GoogleCalendarInfo,
     GroceryItemInput,
+    IdeaNote,
     MealPlanEntry,
     RecurringGroceryItem,
     RoutineHabit,
@@ -556,6 +557,7 @@ class SmartPlannerBridge:
             "transvilles_status": self._transvilles_service.get_schedule_status(),
             "routines": self._serialize_routines(today),
             "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+            "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
             "upcoming_14d_events": upcoming_14d,
             "proactive_appointment_proposals": proactive_appts,
             "drive_reminder": drive_reminder,
@@ -1279,6 +1281,12 @@ class SmartPlannerBridge:
                     if end_iso and end_iso.strip()
                     else None
                 )
+                if start_dt is not None and start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=tz)
+                if end_dt is not None and end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=tz)
+                if start_dt is not None and end_dt is not None and end_dt <= start_dt:
+                    end_dt = end_dt + timedelta(days=1)
 
                 new_event, updated_proposals, notices, unscheduled = add_impromptu_event_and_reschedule(
                     title=clean_title,
@@ -2145,6 +2153,70 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de save_todo_tasks")
             return _err(f"Impossible d'enregistrer les tâches : {exc}")
+
+    def add_idea_note(self, text: str) -> dict[str, Any]:
+        """Ajoute une idée en vrac dans la planche d'idées persistée."""
+        try:
+            cleaned = str(text or "").strip()
+            if not cleaned:
+                return _err("Indique un texte pour l'idée.")
+            note = IdeaNote(text=cleaned)
+            with self._lock:
+                updated_notes = [note, *list(self._config.idea_notes)]
+                updated_cfg = self._config.model_copy(update={"idea_notes": updated_notes})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "idea": note.model_dump(mode="json"),
+                        "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de add_idea_note")
+            return _err(f"Impossible d'enregistrer l'idée : {exc}")
+
+    def delete_idea_note(self, idea_id: str) -> dict[str, Any]:
+        """Supprime une idée de la planche d'idées."""
+        try:
+            target = str(idea_id or "").strip()
+            with self._lock:
+                remaining = [n for n in self._config.idea_notes if n.id != target]
+                updated_cfg = self._config.model_copy(update={"idea_notes": remaining})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de delete_idea_note")
+            return _err(f"Impossible de supprimer l'idée : {exc}")
+
+    def promote_idea_to_task(self, idea_id: str) -> dict[str, Any]:
+        """Transforme une idée en vrac en tâche à planifier."""
+        try:
+            target = str(idea_id or "").strip()
+            with self._lock:
+                match = next((n for n in self._config.idea_notes if n.id == target), None)
+                if match is None:
+                    return _err("Idée introuvable.")
+                new_task = TaskInput(raw_text=match.text)
+                remaining_ideas = [n for n in self._config.idea_notes if n.id != target]
+                updated_tasks = [*list(self._config.todo_tasks), new_task]
+                updated_cfg = self._config.model_copy(
+                    update={"idea_notes": remaining_ideas, "todo_tasks": updated_tasks}
+                )
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "task": new_task.model_dump(mode="json"),
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de promote_idea_to_task")
+            return _err(f"Impossible de transformer l'idée en tâche : {exc}")
 
     def schedule_task_now(self, task_payload: dict[str, Any]) -> dict[str, Any]:
         """Insère immédiatement une tâche sur le créneau libre en cours (« Faire maintenant »)

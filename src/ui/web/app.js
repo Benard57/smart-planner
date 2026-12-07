@@ -26,6 +26,7 @@
     calendars: [],
     agenda: null,
     tasks: [],
+    ideaNotes: [],
     editingTaskId: null,
     proposals: [],
     unscheduledTasks: [],
@@ -234,6 +235,9 @@
       state.tasks = agenda.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
       renderTasksList();
     }
+    if (Array.isArray(agenda.idea_notes)) {
+      state.ideaNotes = agenda.idea_notes;
+    }
     syncVoiceInboxIntoTasks();
     renderSidebarStatus();
     renderWeekGrid();
@@ -247,6 +251,7 @@
     renderIcsCacheStatus();
     renderDynamicOccurrencesSummary();
     updateConfirmButton();
+    renderApprovalsCard();
   }
 
   // =========================================================================
@@ -316,10 +321,98 @@
     if (!explicitOptions) {
       if ($("task-description-input")) $("task-description-input").value = "";
       if ($("task-due-date-input")) $("task-due-date-input").value = "";
+      syncTaskDeadlinePill();
     }
     renderTasksList();
     renderOverviewPanel();
     persistTodoTasks();
+  }
+
+  // =========================================================================
+  // Pastille Deadline explicite (« Pour le… ») & badges d'urgence colorés
+  // =========================================================================
+
+  function getNowDateRef() {
+    return state.agenda && state.agenda.now_iso ? new Date(state.agenda.now_iso) : new Date();
+  }
+
+  function toLocalIsoDate(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function computeDeadlinePresetIso(preset, baseNow = null) {
+    const now = baseNow ? new Date(baseNow.getTime()) : getNowDateRef();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (preset === "today") return toLocalIsoDate(d);
+    if (preset === "tomorrow") {
+      d.setDate(d.getDate() + 1);
+      return toLocalIsoDate(d);
+    }
+    if (preset === "weekend") {
+      const dow = d.getDay(); // 0=Dim, 6=Sam
+      const delta = dow === 6 ? 0 : (dow === 0 ? 0 : 6 - dow);
+      d.setDate(d.getDate() + delta);
+      return toLocalIsoDate(d);
+    }
+    return "";
+  }
+
+  function getDeadlineUrgencyInfo(dueDateStr, baseNow = null) {
+    if (!dueDateStr) return null;
+    const raw = String(dueDateStr).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      return { cls: "deadline-later", label: `Pour le ${raw}` };
+    }
+    const now = baseNow || getNowDateRef();
+    const todayMid = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const [yy, mm, dd] = raw.split("-").map((n) => parseInt(n, 10));
+    const dueMid = new Date(yy, mm - 1, dd);
+    const dueEnd = new Date(yy, mm - 1, dd, 23, 59, 59);
+    const diffDays = Math.round((dueMid.getTime() - todayMid.getTime()) / (1000 * 60 * 60 * 24));
+    const diffHours = (dueEnd.getTime() - now.getTime()) / (1000 * 60 * 60);
+    const shortFr = `${String(dd).padStart(2, "0")}/${String(mm).padStart(2, "0")}`;
+
+    if (diffDays < 0) {
+      return { cls: "deadline-urgent", label: `En retard (${shortFr})` };
+    }
+    if (diffHours <= 24 || diffDays === 0) {
+      return { cls: "deadline-urgent", label: "Pour aujourd'hui" };
+    }
+    if (diffDays < 3) {
+      const lbl = diffDays === 1 ? "Pour demain" : `Dans ${diffDays} j (${shortFr})`;
+      return { cls: "deadline-soon", label: lbl };
+    }
+    return { cls: "deadline-later", label: `Pour le ${shortFr}` };
+  }
+
+  function renderDeadlineBadgeHtml(dueDateStr, baseNow = null) {
+    const info = getDeadlineUrgencyInfo(dueDateStr, baseNow);
+    if (!info) return "";
+    return `<span class="deadline-badge ${info.cls}">${escapeHtml(info.label)}</span>`;
+  }
+
+  function syncDeadlinePillElement(inputEl, labelEl, clearEl, pillBtnEl) {
+    if (!inputEl || !labelEl || !pillBtnEl) return;
+    const val = (inputEl.value || "").trim();
+    if (!val) {
+      labelEl.textContent = "Pour le…";
+      pillBtnEl.classList.remove("has-date");
+      if (clearEl) clearEl.classList.add("hidden");
+      return;
+    }
+    const info = getDeadlineUrgencyInfo(val);
+    labelEl.textContent = info ? info.label : `Pour le ${val}`;
+    pillBtnEl.classList.add("has-date");
+    if (clearEl) clearEl.classList.remove("hidden");
+  }
+
+  function syncTaskDeadlinePill() {
+    syncDeadlinePillElement(
+      $("task-due-date-input"),
+      $("task-deadline-pill-label"),
+      $("btn-task-deadline-clear"),
+      $("btn-task-deadline-pill")
+    );
   }
 
   function removeTask(taskId) {
@@ -401,7 +494,7 @@
             metaBadges.push(`<span class="task-meta-badge light">Basse</span>`);
           }
           if (task.due_date) {
-            metaBadges.push(`<span class="task-meta-badge">Échéance ${escapeHtml(task.due_date)}</span>`);
+            metaBadges.push(renderDeadlineBadgeHtml(task.due_date));
           }
           if (task.preferred_weekday !== null && task.preferred_weekday !== undefined && FULL_WEEKDAY_NAMES[task.preferred_weekday]) {
             metaBadges.push(`<span class="task-meta-badge weekday">${FULL_WEEKDAY_NAMES[task.preferred_weekday]}</span>`);
@@ -570,6 +663,7 @@
       .join("");
 
     updateConfirmButton();
+    renderApprovalsCard();
   }
 
   function updateConfirmButton() {
@@ -621,6 +715,7 @@
       $("btn-cancel-ai").classList.toggle("hidden", !active);
     }
     updateConfirmButton();
+    renderApprovalsCard();
   }
 
   async function _runProposalGeneration({ forceLocal = false } = {}) {
@@ -2406,7 +2501,7 @@
     const impLabel = task.importance === "high" ? "Haute" : task.importance === "low" ? "Basse" : "";
     const metaParts = [durLbl];
     if (impLabel) metaParts.push(`Priorité ${impLabel}`);
-    if (task.due_date) metaParts.push(`Échéance ${task.due_date}`);
+    const deadlineBadgeHtml = task.due_date ? renderDeadlineBadgeHtml(task.due_date) : "";
     const descHtml = task.description
       ? `<div class="task-desc-sub">${escapeHtml(task.description)}</div>`
       : "";
@@ -2424,7 +2519,10 @@
         <div class="overview-todo-top">
           <div class="overview-todo-main">
             <div class="overview-todo-title">${escapeHtml(task.raw_text)}</div>
-            <div class="overview-todo-meta-line">${escapeHtml(metaParts.join(" · "))}</div>
+            <div class="overview-todo-meta-line">
+              <span>${escapeHtml(metaParts.join(" · "))}</span>
+              ${deadlineBadgeHtml}
+            </div>
             ${descHtml}
           </div>
           ${ctaBtnHtml}
@@ -2574,6 +2672,38 @@
       todosContainer.innerHTML = `${topHtml}${backlogHtml}`;
     }
 
+    // Planche d'idées en vrac (si des idées existent)
+    const ideas = state.ideaNotes || [];
+    if (ideas.length > 0) {
+      const ideasRows = ideas
+        .map(
+          (note) => `
+            <div class="idea-row" data-idea-id="${escapeHtml(note.id)}">
+              <span class="idea-text">${escapeHtml(note.text)}</span>
+              <div class="idea-actions">
+                <button class="btn btn-ghost btn-sm" type="button" data-idea-action="promote" data-idea-id="${escapeHtml(note.id)}" title="Transformer en tâche">→ Tâche</button>
+                <button class="icon-btn danger" type="button" data-idea-action="delete" data-idea-id="${escapeHtml(note.id)}" title="Supprimer">✕</button>
+              </div>
+            </div>
+          `
+        )
+        .join("");
+      todosContainer.insertAdjacentHTML(
+        "beforeend",
+        `
+          <details class="today-ideas-details" open>
+            <summary class="today-backlog-summary">
+              <span>Planche d'idées (${ideas.length})</span>
+            </summary>
+            <div class="today-backlog-body">${ideasRows}</div>
+          </details>
+        `
+      );
+    }
+
+    // Carte unifiée « À valider »
+    renderApprovalsCard();
+
     // 3. Colonne droite : Agenda du jour (2 lignes propres + détails ICS en accordéon + trajets 28px)
     const nonCommuteCount = upcoming.filter((ev) => !isCommuteEvent(ev)).length;
     if (upcomingBadge) {
@@ -2642,6 +2772,474 @@
         `);
       }
       upcomingContainer.innerHTML = chunks.join("");
+    }
+  }
+
+  // =========================================================================
+  // Carte unifiée « À valider » (Créneaux IA + RDV proactifs + Drive)
+  // =========================================================================
+
+  function renderApprovalsCard() {
+    const card = $("overview-approvals-card");
+    const titleEl = $("overview-approvals-title");
+    const listEl = $("overview-approvals-list");
+    const confirmAllAiBtn = $("btn-approvals-confirm-all-ai");
+    if (!card || !titleEl || !listEl) return;
+
+    const rows = [];
+    const aiProps = state.proposals || [];
+    const proactiveAppts = state.proactiveAppointments || [];
+    const driveRem = state.driveReminder && state.driveReminder.should_remind ? state.driveReminder : null;
+
+    aiProps.forEach((prop) => {
+      rows.push(`
+        <div class="approval-row">
+          <div class="approval-main">
+            <div class="approval-top-line">
+              <span class="approval-kind-tag">Créneau IA</span>
+              <span class="approval-title">${escapeHtml(prop.title)}</span>
+            </div>
+            <div class="approval-sub">${escapeHtml(prop.day_label || "")} · ${escapeHtml(prop.time_range || "")}${prop.rationale ? ` — ${escapeHtml(prop.rationale)}` : ""}</div>
+          </div>
+          <div class="approval-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-approval-action="confirm-proposal" data-prop-id="${escapeHtml(prop.id)}">Valider</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-approval-action="edit-proposal" data-prop-id="${escapeHtml(prop.id)}">Modifier</button>
+          </div>
+        </div>
+      `);
+    });
+
+    proactiveAppts.forEach((prop, idx) => {
+      rows.push(`
+        <div class="approval-row">
+          <div class="approval-main">
+            <div class="approval-top-line">
+              <span class="approval-kind-tag">Rendez-vous</span>
+              <span class="approval-title">${escapeHtml(prop.headline || prop.request_title)}</span>
+            </div>
+            <div class="approval-sub">${escapeHtml(prop.request_title || "")}${prop.provider_name ? ` · ${escapeHtml(prop.provider_name)}` : ""}${prop.rationale ? ` — ${escapeHtml(prop.rationale)}` : ""}</div>
+          </div>
+          <div class="approval-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-approval-action="confirm-proactive-appt" data-idx="${idx}">Confirmer</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-approval-action="other-appt-slot" data-req-id="${escapeHtml(prop.request_id || "")}">Autre créneau</button>
+          </div>
+        </div>
+      `);
+    });
+
+    if (driveRem) {
+      rows.push(`
+        <div class="approval-row">
+          <div class="approval-main">
+            <div class="approval-top-line">
+              <span class="approval-kind-tag">Drive récurrent</span>
+              <span class="approval-title">${escapeHtml(driveRem.provider || "Commande Drive")}</span>
+            </div>
+            <div class="approval-sub">${escapeHtml(driveRem.message || "Panier récurrent prêt à être lancé.")}</div>
+          </div>
+          <div class="approval-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-approval-action="confirm-drive">Confirmer</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-approval-action="edit-drive">Modifier la liste</button>
+          </div>
+        </div>
+      `);
+    }
+
+    const totalCount = rows.length;
+    titleEl.textContent = `À valider (${totalCount})`;
+    if (confirmAllAiBtn) {
+      confirmAllAiBtn.classList.toggle("hidden", aiProps.length < 2);
+    }
+    if (totalCount === 0) {
+      card.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    card.classList.remove("hidden");
+    listEl.innerHTML = rows.join("");
+  }
+
+  async function handleConfirmSingleProposal(propId) {
+    if (!state.googleConnected) {
+      navigate("settings");
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    try {
+      const data = await callApi("confirm_proposals", [propId]);
+      state.proposals = data.remaining_proposals || state.proposals.filter((p) => p.id !== propId);
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderProposalsList();
+      renderApprovalsCard();
+      showToast("Créneau validé et ajouté à ton Google Agenda !", "success", 3800);
+    } catch (err) {
+      showToast(err.message, "error", 5500);
+    }
+  }
+
+  async function handleIdeaAction(action, ideaId) {
+    try {
+      if (action === "delete") {
+        const data = await callApi("delete_idea_note", ideaId);
+        state.ideaNotes = data.idea_notes || [];
+        renderOverviewPanel();
+        showToast("Idée supprimée.", "info", 2200);
+      } else if (action === "promote") {
+        const data = await callApi("promote_idea_to_task", ideaId);
+        state.ideaNotes = data.idea_notes || [];
+        if (data.task) {
+          state.tasks.push(data.task);
+        }
+        renderTasksList();
+        renderOverviewPanel();
+        showToast("Idée transformée en tâche à planifier !", "success", 2800);
+      }
+    } catch (err) {
+      showToast(err.message, "error", 4500);
+    }
+  }
+
+  // =========================================================================
+  // Bouton « + » global & Mini-modale d'actions rapides (5 actions)
+  // =========================================================================
+
+  function closeGlobalQuickMenu() {
+    const menu = $("global-quick-menu");
+    const btn = $("btn-global-quick-add");
+    if (menu) menu.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function closeQuickModal() {
+    const bd = $("quick-modal-backdrop");
+    if (bd) bd.classList.add("hidden");
+  }
+
+  function openQuickModal(kind) {
+    closeGlobalQuickMenu();
+    const bd = $("quick-modal-backdrop");
+    const titleEl = $("quick-modal-title");
+    const bodyEl = $("quick-modal-body");
+    if (!bd || !titleEl || !bodyEl) return;
+
+    const todayIso = toLocalIsoDate(getNowDateRef());
+    const q = (sel) => bodyEl.querySelector(sel);
+
+    if (kind === "task") {
+      titleEl.textContent = "Nouvelle tâche rapide";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-task-title">Tâche</label>
+          <input type="text" id="qm-task-title" class="input" placeholder="Ex : Relire le TP d'automatique" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="qm-task-desc">Description / contrainte (optionnel)</label>
+          <input type="text" id="qm-task-desc" class="input" placeholder="Ex : Avant le cours de jeudi" autocomplete="off" />
+        </div>
+        <div class="quick-modal-row-3">
+          <div class="field">
+            <label>Échéance</label>
+            <div class="deadline-pill-wrap" id="qm-deadline-wrap">
+              <button class="deadline-pill" id="qm-deadline-btn" type="button" aria-haspopup="true" aria-expanded="false">
+                <span id="qm-deadline-label">Pour le…</span>
+                <span class="deadline-pill-clear hidden" id="qm-deadline-clear" title="Effacer">×</span>
+              </button>
+              <div class="deadline-popover hidden" id="qm-deadline-popover">
+                <button class="deadline-opt" type="button" data-qm-preset="today">Aujourd'hui</button>
+                <button class="deadline-opt" type="button" data-qm-preset="tomorrow">Demain</button>
+                <button class="deadline-opt" type="button" data-qm-preset="weekend">Ce week-end</button>
+                <button class="deadline-opt" type="button" data-qm-preset="custom">Choisir une date…</button>
+              </div>
+              <input type="date" id="qm-task-due" class="deadline-native-input" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="qm-task-imp">Importance</label>
+            <select id="qm-task-imp" class="input">
+              <option value="high">Haute</option>
+              <option value="normal" selected>Normale</option>
+              <option value="low">Basse</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="qm-task-dur">Durée (min)</label>
+            <input type="number" id="qm-task-dur" class="input" min="5" max="480" step="5" placeholder="Auto" />
+          </div>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-task">Ajouter la tâche</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const inpTitle = q("#qm-task-title");
+      const dueInp = q("#qm-task-due");
+      const dlBtn = q("#qm-deadline-btn");
+      const dlPop = q("#qm-deadline-popover");
+      const dlLbl = q("#qm-deadline-label");
+      const dlClr = q("#qm-deadline-clear");
+
+      const syncQmDl = () => syncDeadlinePillElement(dueInp, dlLbl, dlClr, dlBtn);
+      dlBtn.addEventListener("click", (ev) => {
+        if (ev.target === dlClr) {
+          dueInp.value = "";
+          syncQmDl();
+          dlPop.classList.add("hidden");
+          return;
+        }
+        dlPop.classList.toggle("hidden");
+      });
+      dlPop.addEventListener("click", (ev) => {
+        const opt = ev.target.closest("button[data-qm-preset]");
+        if (!opt) return;
+        const p = opt.dataset.qmPreset;
+        dlPop.classList.add("hidden");
+        if (p === "custom") {
+          if (typeof dueInp.showPicker === "function") dueInp.showPicker();
+          else dueInp.focus();
+          return;
+        }
+        dueInp.value = computeDeadlinePresetIso(p);
+        syncQmDl();
+      });
+      dueInp.addEventListener("change", syncQmDl);
+
+      const submitTask = () => {
+        const raw = (inpTitle.value || "").trim();
+        if (!raw) {
+          showToast("Indique un intitulé de tâche.", "warn");
+          inpTitle.focus();
+          return;
+        }
+        const durNum = parseInt((q("#qm-task-dur").value || "").trim(), 10);
+        addTask(raw, {
+          description: (q("#qm-task-desc").value || "").trim(),
+          importance: q("#qm-task-imp").value || "normal",
+          due_date: (dueInp.value || "").trim() || null,
+          duration_minutes: Number.isFinite(durNum) && durNum >= 5 ? durNum : null,
+        });
+        closeQuickModal();
+        showToast(`Tâche « ${raw} » ajoutée.`, "success", 2800);
+      };
+      q("#qm-submit-task").addEventListener("click", submitTask);
+      inpTitle.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); submitTask(); } });
+      inpTitle.focus();
+      return;
+    }
+
+    if (kind === "idea") {
+      titleEl.textContent = "Idée en vrac";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-idea-text">Note rapide (planche d'idées)</label>
+          <textarea id="qm-idea-text" class="input" rows="3" style="height:auto; padding:10px 12px;" placeholder="Ex : Penser à réviser le chapitre 4, idée de cadeau, projet audio..."></textarea>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-idea">Enregistrer l'idée</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const ta = q("#qm-idea-text");
+      const submitIdea = async () => {
+        const text = (ta.value || "").trim();
+        if (!text) {
+          showToast("Écris une idée avant d'enregistrer.", "warn");
+          ta.focus();
+          return;
+        }
+        try {
+          const data = await callApi("add_idea_note", text);
+          state.ideaNotes = data.idea_notes || [];
+          renderOverviewPanel();
+          closeQuickModal();
+          showToast("Idée ajoutée à la planche d'idées !", "success", 2600);
+        } catch (err) {
+          showToast(err.message, "error", 4500);
+        }
+      };
+      q("#qm-submit-idea").addEventListener("click", submitIdea);
+      ta.focus();
+      return;
+    }
+
+    if (kind === "impromptu") {
+      titleEl.textContent = "Soirée / Imprévu (horaires explicites)";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-imp-title">Titre</label>
+          <input type="text" id="qm-imp-title" class="input" placeholder="Ex : Soirée anniversaire, Dîner imprévu..." autocomplete="off" />
+        </div>
+        <div class="quick-modal-row-3">
+          <div class="field">
+            <label for="qm-imp-date">Date</label>
+            <input type="date" id="qm-imp-date" class="input" value="${escapeHtml(todayIso)}" />
+          </div>
+          <div class="field">
+            <label for="qm-imp-start">Heure de début</label>
+            <input type="time" id="qm-imp-start" class="input" value="20:00" />
+          </div>
+          <div class="field">
+            <label for="qm-imp-end">Heure de fin</label>
+            <input type="time" id="qm-imp-end" class="input" value="23:30" />
+          </div>
+        </div>
+        <label class="task-check-opt">
+          <input type="checkbox" id="qm-imp-is-party" />
+          <span>Protéger la matinée du lendemain (mode soirée)</span>
+        </label>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-impromptu">Ajouter au planning</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const titleInp = q("#qm-imp-title");
+      const submitImpromptu = async () => {
+        const title = (titleInp.value || "").trim();
+        const dt = (q("#qm-imp-date").value || "").trim();
+        const st = (q("#qm-imp-start").value || "").trim();
+        const en = (q("#qm-imp-end").value || "").trim();
+        if (!title || !dt || !st || !en) {
+          showToast("Renseigne le titre, la date, l'heure de début et l'heure de fin.", "warn");
+          return;
+        }
+        const startIso = `${dt}T${st}:00`;
+        let endDateStr = dt;
+        if (en <= st) {
+          const dObj = new Date(`${dt}T12:00:00`);
+          dObj.setDate(dObj.getDate() + 1);
+          endDateStr = toLocalIsoDate(dObj);
+        }
+        const endIso = `${endDateStr}T${en}:00`;
+        const isParty = q("#qm-imp-is-party").checked ? true : null;
+        try {
+          const data = await callApi("add_impromptu_event", title, startIso, endIso, isParty);
+          if (Array.isArray(data.proposed_events)) state.proposals = data.proposed_events;
+          if (data.agenda) applyAgendaPayload(data.agenda);
+          renderProposalsList();
+          closeQuickModal();
+          const shifted = (data.rescheduled_notices || []).length;
+          showToast(
+            shifted > 0
+              ? `« ${title} » (${st}–${en}) ajouté — ${shifted} tâche(s) décalée(s) !`
+              : `« ${title} » (${st}–${en}) ajouté au planning.`,
+            "success",
+            4800
+          );
+        } catch (err) {
+          showToast(err.message, "error", 5500);
+        }
+      };
+      q("#qm-submit-impromptu").addEventListener("click", submitImpromptu);
+      titleInp.focus();
+      return;
+    }
+
+    if (kind === "dismiss-course") {
+      titleEl.textContent = "Annuler un cours ENT cette semaine";
+      const dismissible = (state.upcoming14dEvents || [])
+        .filter((ev) => ev.can_dismiss && ev.dismiss_key)
+        .slice(0, 14);
+      if (dismissible.length === 0) {
+        bodyEl.innerHTML = `
+          <div class="empty-state">Aucun cours ENT à venir détecté pour les prochains jours.</div>
+          <div class="quick-modal-footer">
+            <button class="btn btn-secondary" type="button" data-qm-close>Fermer</button>
+          </div>
+        `;
+      } else {
+        bodyEl.innerHTML = `
+          <div class="quick-course-pick-list" id="qm-course-list">
+            ${dismissible
+              .map(
+                (ev) => `
+                  <div class="quick-course-pick-row">
+                    <div>
+                      <div class="overview-todo-title">${escapeHtml(ev.display_title || ev.title)}</div>
+                      <div class="hint-text">${escapeHtml(ev.day_label)} · ${escapeHtml(ev.time_label)}</div>
+                    </div>
+                    <button
+                      class="btn btn-secondary btn-sm"
+                      type="button"
+                      data-qm-dismiss-key="${escapeHtml(ev.dismiss_key)}"
+                      data-qm-dismiss-title="${escapeHtml(ev.title || ev.display_title)}"
+                    >Annuler</button>
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+          <div class="quick-modal-footer">
+            <button class="btn btn-ghost" type="button" data-qm-close>Fermer</button>
+          </div>
+        `;
+        q("#qm-course-list").addEventListener("click", async (ev) => {
+          const btn = ev.target.closest("button[data-qm-dismiss-key]");
+          if (!btn) return;
+          await handleDismissIcsCourse(btn.dataset.qmDismissKey, btn.dataset.qmDismissTitle || "");
+          closeQuickModal();
+        });
+      }
+      bd.classList.remove("hidden");
+      return;
+    }
+
+    if (kind === "appointment") {
+      titleEl.textContent = "Demander un rendez-vous";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-appt-title">Intitulé du RDV</label>
+          <input type="text" id="qm-appt-title" class="input" placeholder="Ex : Coiffeur, Esthéticienne, Dentiste..." autocomplete="off" />
+        </div>
+        <div class="quick-modal-row-2">
+          <div class="field">
+            <label for="qm-appt-dur">Durée (min)</label>
+            <input type="number" id="qm-appt-dur" class="input" min="15" max="240" step="5" value="45" />
+          </div>
+          <div class="field">
+            <label for="qm-appt-provider">Prestataire (optionnel)</label>
+            <input type="text" id="qm-appt-provider" class="input" placeholder="Ex : Institut Valenciennes" autocomplete="off" />
+          </div>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-appt">Enregistrer le RDV</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const titleInp = q("#qm-appt-title");
+      const submitAppt = async () => {
+        const title = (titleInp.value || "").trim();
+        const dur = Math.max(15, parseInt(q("#qm-appt-dur").value, 10) || 45);
+        const provider = (q("#qm-appt-provider").value || "").trim();
+        if (!title) {
+          showToast("Indique un intitulé de rendez-vous.", "warn");
+          titleInp.focus();
+          return;
+        }
+        const req = {
+          title,
+          provider_name: provider,
+          duration_minutes: dur,
+          target_window_days: 14,
+          min_gap_before_next_event_minutes: 60,
+          preferred_time_range: ["09:30", "18:30"],
+          no_courses_same_day: true,
+        };
+        try {
+          const data = await callApi("save_appointment_requests", [...(state.appointmentRequests || []), req]);
+          state.appointmentRequests = data.appointment_requests || [];
+          renderAppointmentRequests();
+          await refreshAgenda(true);
+          closeQuickModal();
+          showToast(`Demande « ${title} » (${dur} min) enregistrée !`, "success", 3500);
+        } catch (err) {
+          showToast(err.message, "error", 5000);
+        }
+      };
+      q("#qm-submit-appt").addEventListener("click", submitAppt);
+      titleInp.focus();
     }
   }
 
@@ -3375,6 +3973,11 @@
         }
       });
       $("overview-todos-list").addEventListener("click", (ev) => {
+        const ideaBtn = ev.target.closest("button[data-idea-action]");
+        if (ideaBtn) {
+          handleIdeaAction(ideaBtn.dataset.ideaAction, ideaBtn.dataset.ideaId);
+          return;
+        }
         const btn = ev.target.closest("button[data-overview-action]");
         if (btn) {
           const action = btn.dataset.overviewAction;
@@ -3394,6 +3997,121 @@
         }
       });
     }
+
+    // Carte unifiée « À valider » (IA + RDV proactifs + Drive)
+    if ($("btn-approvals-confirm-all-ai")) {
+      $("btn-approvals-confirm-all-ai").addEventListener("click", () => handleConfirmProposals());
+    }
+    if ($("overview-approvals-list")) {
+      $("overview-approvals-list").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-approval-action]");
+        if (!btn) return;
+        const action = btn.dataset.approvalAction;
+        if (action === "confirm-proposal") {
+          handleConfirmSingleProposal(btn.dataset.propId);
+        } else if (action === "edit-proposal") {
+          state.editingProposalId = btn.dataset.propId || null;
+          navigate("tasks");
+          renderProposalsList();
+        } else if (action === "confirm-proactive-appt") {
+          handleAssistBookAppointment(parseInt(btn.dataset.idx, 10));
+        } else if (action === "other-appt-slot") {
+          const reqId = btn.dataset.reqId;
+          navigate("appointments");
+          if (reqId) handleSearchAppointmentSlots(reqId);
+        } else if (action === "confirm-drive") {
+          handleLaunchDriveCart();
+        } else if (action === "edit-drive") {
+          navigate("groceries");
+          const card = $("card-recurring-drive");
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+
+    // Pastille Deadline explicite « Pour le… » dans Tâches & IA
+    if ($("btn-task-deadline-pill") && $("task-deadline-popover") && $("task-due-date-input")) {
+      const dlBtn = $("btn-task-deadline-pill");
+      const dlPop = $("task-deadline-popover");
+      const dlClr = $("btn-task-deadline-clear");
+      const dlInp = $("task-due-date-input");
+
+      dlBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (ev.target === dlClr) {
+          dlInp.value = "";
+          syncTaskDeadlinePill();
+          dlPop.classList.add("hidden");
+          dlBtn.setAttribute("aria-expanded", "false");
+          return;
+        }
+        const willOpen = dlPop.classList.contains("hidden");
+        dlPop.classList.toggle("hidden", !willOpen);
+        dlBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      });
+      dlPop.addEventListener("click", (ev) => {
+        const opt = ev.target.closest("button[data-deadline-preset]");
+        if (!opt) return;
+        const preset = opt.dataset.deadlinePreset;
+        dlPop.classList.add("hidden");
+        dlBtn.setAttribute("aria-expanded", "false");
+        if (preset === "custom") {
+          if (typeof dlInp.showPicker === "function") dlInp.showPicker();
+          else dlInp.focus();
+          return;
+        }
+        dlInp.value = computeDeadlinePresetIso(preset);
+        syncTaskDeadlinePill();
+      });
+      dlInp.addEventListener("change", syncTaskDeadlinePill);
+      syncTaskDeadlinePill();
+    }
+
+    // Bouton « + » global & Mini-modale rapide (5 actions)
+    if ($("btn-global-quick-add") && $("global-quick-menu")) {
+      const plusBtn = $("btn-global-quick-add");
+      const qMenu = $("global-quick-menu");
+      plusBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const willOpen = qMenu.classList.contains("hidden");
+        qMenu.classList.toggle("hidden", !willOpen);
+        plusBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      });
+      qMenu.addEventListener("click", (ev) => {
+        const item = ev.target.closest("button[data-quick-action]");
+        if (!item) return;
+        openQuickModal(item.dataset.quickAction);
+      });
+    }
+    if ($("btn-quick-modal-close")) {
+      $("btn-quick-modal-close").addEventListener("click", closeQuickModal);
+    }
+    if ($("quick-modal-backdrop")) {
+      $("quick-modal-backdrop").addEventListener("click", (ev) => {
+        if (ev.target === $("quick-modal-backdrop") || ev.target.closest("[data-qm-close]")) {
+          closeQuickModal();
+        }
+      });
+    }
+    document.addEventListener("click", (ev) => {
+      if (!ev.target.closest("#global-quick-add-wrap")) {
+        closeGlobalQuickMenu();
+      }
+      if (!ev.target.closest("#task-deadline-wrap")) {
+        const dlPop = $("task-deadline-popover");
+        const dlBtn = $("btn-task-deadline-pill");
+        if (dlPop) dlPop.classList.add("hidden");
+        if (dlBtn) dlBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        closeGlobalQuickMenu();
+        closeQuickModal();
+        const dlPop = $("task-deadline-popover");
+        if (dlPop) dlPop.classList.add("hidden");
+      }
+    });
 
     // Panier récurrent & Drive (Picnic / E.Leclerc Drive)
     if ($("btn-add-rec-grocery")) {

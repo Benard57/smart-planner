@@ -125,6 +125,41 @@
 
     <!-- ==================== MAIN CONTENT ==================== -->
     <main class="main-content">
+      <!-- Bouton « + » global permanent en haut à droite -->
+      <div class="global-quick-add-wrap" id="global-quick-add-wrap">
+        <button
+          class="btn-global-plus"
+          id="btn-global-quick-add"
+          type="button"
+          title="Ajout rapide (+)"
+          aria-label="Ajout rapide"
+          aria-haspopup="menu"
+          aria-expanded="false"
+        >+</button>
+        <div class="quick-add-menu hidden" id="global-quick-menu" role="menu">
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="task">
+            <span class="quick-menu-title">Nouvelle tâche</span>
+            <span class="quick-menu-sub">Saisie rapide avec échéance</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="idea">
+            <span class="quick-menu-title">Idée en vrac</span>
+            <span class="quick-menu-sub">Enregistrer dans la planche d'idées</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="impromptu">
+            <span class="quick-menu-title">Soirée / imprévu</span>
+            <span class="quick-menu-sub">Date, heure de début et heure de fin</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="dismiss-course">
+            <span class="quick-menu-title">Annuler un cours</span>
+            <span class="quick-menu-sub">Libérer un créneau ENT cette semaine</span>
+          </button>
+          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="appointment">
+            <span class="quick-menu-title">Demander un RDV</span>
+            <span class="quick-menu-sub">Titre et durée souhaitée</span>
+          </button>
+        </div>
+      </div>
+
       <!-- Bannière d'action prioritaire : Créneau optimal de RDV trouvé -->
       <div class="appt-priority-banner hidden" id="appointment-alert-banner">
         <div class="appt-banner-body">
@@ -175,12 +210,24 @@
               <option value="normal" selected>Importance : Normale</option>
               <option value="low">Importance : Basse</option>
             </select>
-            <input
-              type="date"
-              id="task-due-date-input"
-              class="input input-compact"
-              title="Échéance cible (optionnel)"
-            />
+            <div class="deadline-pill-wrap" id="task-deadline-wrap">
+              <button class="deadline-pill" id="btn-task-deadline-pill" type="button" aria-haspopup="true" aria-expanded="false" title="Choisir une échéance">
+                <span id="task-deadline-pill-label">Pour le…</span>
+                <span class="deadline-pill-clear hidden" id="btn-task-deadline-clear" role="button" tabindex="0" title="Effacer l'échéance">×</span>
+              </button>
+              <div class="deadline-popover hidden" id="task-deadline-popover" role="menu">
+                <button class="deadline-opt" type="button" data-deadline-preset="today">Aujourd'hui</button>
+                <button class="deadline-opt" type="button" data-deadline-preset="tomorrow">Demain</button>
+                <button class="deadline-opt" type="button" data-deadline-preset="weekend">Ce week-end</button>
+                <button class="deadline-opt" type="button" data-deadline-preset="custom">Choisir une date…</button>
+              </div>
+              <input
+                type="date"
+                id="task-due-date-input"
+                class="deadline-native-input"
+                title="Échéance cible (optionnel)"
+              />
+            </div>
           </div>
 
           <div class="task-options-bar" id="task-options-bar">
@@ -456,6 +503,17 @@
 
         <!-- Focus immédiat : Prochain créneau / Prochain événement -->
         <div class="card today-focus-card" id="overview-next-slot-card"></div>
+
+        <!-- Carte unifiée « À valider » (IA + RDV proactifs + Drive) -->
+        <div class="card approvals-card hidden" id="overview-approvals-card">
+          <div class="approvals-header">
+            <h2 id="overview-approvals-title">À valider (0)</h2>
+            <button class="btn btn-secondary btn-sm hidden" id="btn-approvals-confirm-all-ai" type="button">
+              Tout valider (IA)
+            </button>
+          </div>
+          <div class="approvals-list" id="overview-approvals-list"></div>
+        </div>
 
         <div class="split-grid today-split-grid">
           <div class="card split-panel">
@@ -1175,6 +1233,17 @@
       </section>
       </div>
     </main>
+  </div>
+
+  <!-- Mini-modale globale d'ajout rapide (+) -->
+  <div class="quick-modal-backdrop hidden" id="quick-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="quick-modal-title">
+    <div class="card quick-modal" id="quick-modal">
+      <div class="quick-modal-header">
+        <h2 id="quick-modal-title">Action rapide</h2>
+        <button class="icon-btn" id="btn-quick-modal-close" type="button" title="Fermer">✕</button>
+      </div>
+      <div class="quick-modal-body" id="quick-modal-body"></div>
+    </div>
   </div>
 
   <!-- Toast notification flottant -->

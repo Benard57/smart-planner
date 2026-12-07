@@ -1115,6 +1115,22 @@ class GroceryOptimizationProposal(BaseModel):
     assistant_summary: str = ""
 
 
+class IdeaNote(BaseModel):
+    """Idée en vrac capturée rapidement dans la planche d'idées."""
+
+    id: str = Field(default_factory=lambda: f"idea-{uuid4().hex[:8]}")
+    text: str = Field(..., min_length=1, max_length=400)
+    created_at_iso: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+    @field_validator("text")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("L'idée ne peut pas être vide.")
+        return cleaned
+
+
 class AppConfig(BaseModel):
     """Configuration complète de SmartPlanner enregistrée dans `config.json`."""
 
@@ -1137,6 +1153,7 @@ class AppConfig(BaseModel):
     dynamic_rules: list[DynamicRecurringRule] = Field(default_factory=list)
     recurring_dynamic_events: list[DynamicRecurringRule] = Field(default_factory=list)
     todo_tasks: list[TaskInput] = Field(default_factory=list)
+    idea_notes: list[IdeaNote] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
     ui_theme: str = DEFAULT_UI_THEME
     theme_preset: str = DEFAULT_UI_THEME
