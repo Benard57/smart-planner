@@ -3133,6 +3133,22 @@ select.input {
   flex-shrink: 0;
 }
 
+.proactive-appts-card .panel-header {
+  padding: 0 0 10px;
+}
+
+#view-appointments .split-grid {
+  flex: 0 0 auto;
+}
+
+#view-appointments .split-panel {
+  min-height: 160px;
+}
+
+#view-appointments .panel-scroll {
+  padding: 24px 16px;
+}
+
 .proactive-appt-row {
   padding: 10px 12px;
   background: var(--ai-bg);
