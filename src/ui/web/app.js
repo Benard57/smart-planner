@@ -176,6 +176,13 @@
     }
   }
 
+  function applyExclusivePaneState(paneEl, isActive) {
+    if (!paneEl) return;
+    paneEl.classList.toggle("active", isActive);
+    paneEl.hidden = !isActive;
+    paneEl.style.display = isActive ? "flex" : "none";
+  }
+
   function setTasksSubtab(tabKey) {
     const key = tabKey === "ideas" ? "ideas" : "todo";
     state.tasksSubtab = key;
@@ -185,8 +192,8 @@
       b.classList.toggle("active", active);
       b.setAttribute("aria-selected", active ? "true" : "false");
     });
-    if ($("tasks-pane-todo")) $("tasks-pane-todo").classList.toggle("active", key === "todo");
-    if ($("tasks-pane-ideas")) $("tasks-pane-ideas").classList.toggle("active", key === "ideas");
+    applyExclusivePaneState($("tasks-pane-todo"), key === "todo");
+    applyExclusivePaneState($("tasks-pane-ideas"), key === "ideas");
   }
 
   function setGroceriesSubtab(tabKey) {
@@ -199,9 +206,9 @@
       b.classList.toggle("active", active);
       b.setAttribute("aria-selected", active ? "true" : "false");
     });
-    if ($("groceries-pane-list")) $("groceries-pane-list").classList.toggle("active", key === "list");
-    if ($("groceries-pane-drive")) $("groceries-pane-drive").classList.toggle("active", key === "drive");
-    if ($("view-appointments")) $("view-appointments").classList.toggle("active", key === "appointments");
+    applyExclusivePaneState($("groceries-pane-list"), key === "list");
+    applyExclusivePaneState($("groceries-pane-drive"), key === "drive");
+    applyExclusivePaneState($("view-appointments"), key === "appointments");
     if ($("sel-grocery-departure")) {
       $("sel-grocery-departure").classList.toggle("hidden", key !== "list");
     }
@@ -225,7 +232,7 @@
       ai: $("settings-pane-ai"),
     };
     Object.keys(panes).forEach((k) => {
-      if (panes[k]) panes[k].classList.toggle("active", k === key);
+      applyExclusivePaneState(panes[k], k === key);
     });
     const scroller = document.querySelector("#view-settings .settings-scroll");
     if (scroller) scroller.scrollTop = 0;

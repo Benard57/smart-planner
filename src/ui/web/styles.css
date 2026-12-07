@@ -360,9 +360,32 @@ select,
 textarea {
   font: inherit;
   color: var(--text-primary);
-  background-color: var(--bg-surface);
+  background-color: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
+}
+
+button,
+input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+select,
+textarea {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="email"],
+input[type="tel"],
+input[type="url"],
+input[type="number"],
+input[type="date"],
+input[type="time"],
+select,
+textarea {
+  background-color: var(--bg-input);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 button {
@@ -2775,8 +2798,8 @@ select.input {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 18px;
-  margin-bottom: 14px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-card);
@@ -3212,8 +3235,8 @@ select.input {
 /* ==================== CARTE UNIFIÉE « À VALIDER » ==================== */
 
 .approvals-card {
-  padding: 12px 16px;
-  margin-bottom: 14px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
   border: 1px solid var(--border-strong);
   border-left: 3px solid var(--accent);
   background: var(--bg-card);
@@ -3710,10 +3733,21 @@ select.input {
   flex: 1;
   min-height: 0;
   flex-direction: column;
+  gap: 16px;
 }
 
-.subtab-pane.active {
+.subtab-pane[hidden] {
+  display: none !important;
+}
+
+.subtab-pane.active:not([hidden]) {
   display: flex !important;
+}
+
+.view-subtab-bar {
+  margin-bottom: 16px;
+  align-self: flex-start;
+  flex-shrink: 0;
 }
 
 .today-quick-add-row {
@@ -4290,11 +4324,11 @@ select.input {
 }
 
 .next-free-slot-card {
-  padding: 12px 16px;
-  margin-bottom: 14px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
@@ -4302,7 +4336,7 @@ select.input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -4315,18 +4349,30 @@ select.input {
 .next-free-slot-tasks {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .next-free-slot-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 6px 10px;
+  gap: 12px;
+  padding: 8px 12px;
   border-radius: var(--radius-control);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
+}
+
+.next-free-slot-row .approval-main {
+  flex-direction: row;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.next-free-slot-row .btn {
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .free-slot-popover {

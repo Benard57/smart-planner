@@ -120,7 +120,7 @@
       <!-- Bouton « + Ajouter » global permanent en haut à droite (raccourci clavier N) -->
       <div class="global-quick-add-wrap" id="global-quick-add-wrap">
         <button
-          class="btn btn-primary btn-global-add"
+          class="btn btn-secondary btn-global-add"
           id="btn-global-quick-add"
           type="button"
           title="Ajout rapide (raccourci N)"
@@ -187,13 +187,14 @@
             <p class="page-subtitle">Capture tes objectifs, planifie avec l'IA ou dépose tes idées en vrac sans friction.</p>
           </div>
           <div class="header-right-cluster">
-            <div class="subtab-bar" id="tasks-subtabs" role="tablist" aria-label="Sous-onglets Tâches">
-              <button class="subtab-btn active" type="button" role="tab" data-tasks-subtab="todo" aria-selected="true">À faire</button>
-              <button class="subtab-btn" type="button" role="tab" data-tasks-subtab="ideas" aria-selected="false">Idées <span class="subtab-count" id="ideas-tab-count">0</span></button>
-            </div>
             <span class="pill pill-neutral" id="tasks-free-slots-badge">Analyse en cours…</span>
           </div>
         </header>
+
+        <div class="subtab-bar view-subtab-bar" id="tasks-subtabs" role="tablist" aria-label="Sous-onglets Tâches">
+          <button class="subtab-btn active" type="button" role="tab" data-tasks-subtab="todo" aria-selected="true">À faire</button>
+          <button class="subtab-btn" type="button" role="tab" data-tasks-subtab="ideas" aria-selected="false">Idées <span class="subtab-count" id="ideas-tab-count">0</span></button>
+        </div>
 
         <!-- Sous-onglet 1 : À faire -->
         <div class="subtab-pane active" id="tasks-pane-todo">
@@ -410,7 +411,7 @@
         </div>
 
         <!-- Sous-onglet 2 : Planche d'idées en vrac -->
-        <div class="subtab-pane" id="tasks-pane-ideas">
+        <div class="subtab-pane" id="tasks-pane-ideas" hidden>
           <div class="card composer-card">
             <div class="composer-row" style="margin-bottom: 0;">
               <input
@@ -623,17 +624,18 @@
             <p class="page-subtitle">Liste de courses, panier Drive récurrent et rendez-vous externes regroupés en un seul espace.</p>
           </div>
           <div class="header-right-cluster">
-            <div class="subtab-bar" id="groceries-subtabs" role="tablist" aria-label="Sous-onglets Courses et RDV">
-              <button class="subtab-btn active" type="button" role="tab" data-groceries-subtab="list" aria-selected="true">Liste</button>
-              <button class="subtab-btn" type="button" role="tab" data-groceries-subtab="drive" aria-selected="false">Drive auto</button>
-              <button class="subtab-btn" type="button" role="tab" data-groceries-subtab="appointments" aria-selected="false">Rendez-vous</button>
-            </div>
             <select id="sel-grocery-departure" class="input" style="width: auto; min-width: 200px;">
               <option value="auto">Départ auto (fin de cours ou domicile)</option>
               <option value="home">Départ : 14 rue Jean Bernier</option>
             </select>
           </div>
         </header>
+
+        <div class="subtab-bar view-subtab-bar" id="groceries-subtabs" role="tablist" aria-label="Sous-onglets Courses et RDV">
+          <button class="subtab-btn active" type="button" role="tab" data-groceries-subtab="list" aria-selected="true">Liste</button>
+          <button class="subtab-btn" type="button" role="tab" data-groceries-subtab="drive" aria-selected="false">Drive auto</button>
+          <button class="subtab-btn" type="button" role="tab" data-groceries-subtab="appointments" aria-selected="false">Rendez-vous</button>
+        </div>
 
         <!-- Sous-onglet 1 : Liste de courses + Menu de la semaine repliable -->
         <div class="subtab-pane active" id="groceries-pane-list">
@@ -778,7 +780,7 @@
         </div>
 
         <!-- Sous-onglet 2 : Drive auto récurrent -->
-        <div class="subtab-pane" id="groceries-pane-drive">
+        <div class="subtab-pane" id="groceries-pane-drive" hidden>
           <div class="card settings-card drive-recurring-card" id="card-recurring-drive" style="margin-top: 0;">
             <div class="card-head-row">
               <div>
@@ -833,7 +835,7 @@
         </div>
 
         <!-- Sous-onglet 3 : Rendez-vous externes -->
-        <div class="subtab-pane" id="view-appointments">
+        <div class="subtab-pane" id="view-appointments" hidden>
           <!-- Propositions proactives automatiques -->
           <div class="card proactive-appts-card" id="card-proactive-appointments">
             <div class="panel-header">
@@ -1065,7 +1067,7 @@
           </div>
 
           <!-- Sous-onglet 2 : Agenda & EDT -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-agenda" role="tabpanel">
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-agenda" role="tabpanel" hidden>
             <div class="card settings-card">
               <h2>Emploi du temps UPHF (.ics)</h2>
               <p class="card-desc">Colle le lien .ics de l'ENT, importe un fichier local ou restaure les cours que tu as masqués.</p>
@@ -1131,7 +1133,7 @@
           </div>
 
           <!-- Sous-onglet 3 : Vie quotidienne -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-daily" role="tabpanel">
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-daily" role="tabpanel" hidden>
             <div class="card settings-card">
               <h2>Rythme de vie &amp; Repas</h2>
               <p class="card-desc">Protège automatiquement ton sommeil, tes repas adaptatifs et tes lendemains de soirée.</p>
@@ -1301,7 +1303,7 @@
           </div>
 
           <!-- Sous-onglet 4 : Transports -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-transport" role="tabpanel">
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-transport" role="tabpanel" hidden>
             <div class="card settings-card" id="card-transit">
               <div class="card-head-row">
                 <div>
@@ -1381,7 +1383,7 @@
           </div>
 
           <!-- Sous-onglet 5 : IA -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-ai" role="tabpanel">
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-ai" role="tabpanel" hidden>
             <div class="card settings-card">
               <div class="card-head-row">
                 <div>
