@@ -52,6 +52,7 @@ from src.models import (
     GroceryItemInput,
     IdeaNote,
     MealPlanEntry,
+    MobileInboxItem,
     RecurringGroceryItem,
     RoutineHabit,
     STORE_PRESETS,
@@ -74,6 +75,7 @@ from src.services.gemini_service import (
     GeminiSchedulerService,
     _norm_grocery_key,
     add_quantities,
+    classify_mobile_capture_local,
     merge_grocery_items,
 )
 from src.services.google_calendar import GoogleCalendarService, VOICE_INBOX_CALENDAR_NAME
@@ -558,6 +560,7 @@ class SmartPlannerBridge:
             "routines": self._serialize_routines(today),
             "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
             "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
+            "mobile_inbox": [m.model_dump(mode="json") for m in self._config.mobile_inbox],
             "upcoming_14d_events": upcoming_14d,
             "proactive_appointment_proposals": proactive_appts,
             "drive_reminder": drive_reminder,
@@ -701,6 +704,7 @@ class SmartPlannerBridge:
                         "voice_inbox_calendar_id": agenda["voice_inbox_calendar_id"],
                         "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
                         "voice_inbox_tasks": agenda["voice_inbox_tasks"],
+                        "mobile_inbox": agenda["mobile_inbox"],
                         "transvilles_status": agenda["transvilles_status"],
                         "routines": agenda["routines"],
                         "agenda": agenda,
@@ -2217,6 +2221,196 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de promote_idea_to_task")
             return _err(f"Impossible de transformer l'idée en tâche : {exc}")
+
+    # ------------------------------------------------------------------
+    # Boîte de réception mobile (Inbox IA -> Carte unifiée « À valider »)
+    # ------------------------------------------------------------------
+
+    def ingest_mobile_capture(
+        self,
+        raw_text: str,
+        source_label: str = "Mobile",
+        inbox_event_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Trie une phrase libre capturée sur mobile (`grocery`, `event`, `task`, `idea`)
+        et l'ajoute à la file « À valider » persistée dans `config.json`.
+        """
+        try:
+            cleaned = str(raw_text or "").strip()
+            if not cleaned:
+                return _err("La phrase capturée ne peut pas être vide.")
+
+            tz = self._config.get_zoneinfo()
+            now_dt = datetime.now(tz)
+            try:
+                gemini = self._build_gemini_service()
+                triaged = gemini.ingest_mobile_capture(
+                    cleaned,
+                    now=now_dt,
+                    source_label=(source_label or "Mobile").strip() or "Mobile",
+                    inbox_event_id=inbox_event_id,
+                )
+            except Exception as exc:
+                logger.warning("Repli local pour ingest_mobile_capture (%s)", exc)
+                triaged = classify_mobile_capture_local(
+                    cleaned,
+                    now=now_dt,
+                    source_label=(source_label or "Mobile").strip() or "Mobile",
+                    inbox_event_id=inbox_event_id,
+                )
+
+            with self._lock:
+                existing = list(self._config.mobile_inbox)
+                if inbox_event_id and any(m.inbox_event_id == inbox_event_id for m in existing):
+                    return _ok(
+                        {
+                            "item": next(m for m in existing if m.inbox_event_id == inbox_event_id).model_dump(mode="json"),
+                            "mobile_inbox": [m.model_dump(mode="json") for m in existing],
+                        }
+                    )
+                updated_inbox = [triaged, *existing]
+                updated_cfg = self._config.model_copy(update={"mobile_inbox": updated_inbox})
+                self._config = self._config_manager.save(updated_cfg)
+                return _ok(
+                    {
+                        "item": triaged.model_dump(mode="json"),
+                        "mobile_inbox": [m.model_dump(mode="json") for m in self._config.mobile_inbox],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de ingest_mobile_capture")
+            return _err(f"Impossible de trier la capture mobile : {exc}")
+
+    def validate_mobile_capture(
+        self,
+        item_id: str,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Valide une capture mobile triée et l'insère dans la bonne destination
+        (`grocery` -> courses, `event` -> agenda, `task` -> tâches, `idea` -> idées).
+        """
+        try:
+            target = str(item_id or "").strip()
+            edits = overrides if isinstance(overrides, dict) else {}
+
+            with self._lock:
+                match = next((m for m in self._config.mobile_inbox if m.id == target), None)
+                if match is None:
+                    return _err("Capture mobile introuvable.")
+
+                kind = str(edits.get("kind") or match.kind).strip().lower()
+                if kind not in ("grocery", "event", "task", "idea"):
+                    kind = match.kind
+                title = str(edits.get("title") or match.title).strip() or match.title
+                date_iso = str(edits.get("date_iso") if "date_iso" in edits else (match.date_iso or "")).strip() or None
+                start_time = str(edits.get("start_time") if "start_time" in edits else (match.start_time or "")).strip() or None
+                due_date = str(edits.get("due_date") if "due_date" in edits else (match.due_date or "")).strip() or None
+                raw_dur = edits.get("duration_minutes") if "duration_minutes" in edits else match.duration_minutes
+                try:
+                    duration_minutes = int(raw_dur) if raw_dur not in (None, "") else None
+                except (TypeError, ValueError):
+                    duration_minutes = match.duration_minutes
+                quantity = str(edits.get("quantity") if "quantity" in edits else match.quantity).strip()
+                store = str(edits.get("store") if "store" in edits else match.store).strip() or "E.Leclerc Express"
+
+                remaining_inbox = [m for m in self._config.mobile_inbox if m.id != target]
+                updated_fields: dict[str, Any] = {"mobile_inbox": remaining_inbox}
+                created_payload: dict[str, Any] = {}
+                agenda_payload: dict[str, Any] | None = None
+
+                if kind == "grocery":
+                    incoming = [GroceryItemInput(name=title, quantity=quantity, store=store)]
+                    merged_groceries, _, _ = merge_grocery_items(self._config.grocery_items, incoming)
+                    updated_fields["grocery_items"] = merged_groceries
+                    created_payload = incoming[0].model_dump(mode="json")
+                elif kind == "idea":
+                    note = IdeaNote(text=title)
+                    updated_fields["idea_notes"] = [note, *list(self._config.idea_notes)]
+                    created_payload = note.model_dump(mode="json")
+                elif kind == "task":
+                    new_task = TaskInput(
+                        raw_text=title,
+                        duration_minutes=duration_minutes,
+                        due_date=due_date or date_iso,
+                    )
+                    updated_fields["todo_tasks"] = [*list(self._config.todo_tasks), new_task]
+                    created_payload = new_task.model_dump(mode="json")
+
+                updated_cfg = self._config.model_copy(update=updated_fields)
+                self._config = self._config_manager.save(updated_cfg)
+
+                if match.inbox_event_id and self._google_connected and self._voice_inbox_calendar_id:
+                    try:
+                        self._google_service.delete_event(self._voice_inbox_calendar_id, match.inbox_event_id)
+                        self._voice_inbox_tasks = [
+                            t for t in self._voice_inbox_tasks if t.get("event_id") != match.inbox_event_id
+                        ]
+                    except Exception:
+                        pass
+
+            # Pour un événement, créer directement dans l'agenda via add_impromptu_event (hors verrou)
+            if kind == "event":
+                tz = self._config.get_zoneinfo()
+                now_dt = datetime.now(tz)
+                ev_date = date_iso or now_dt.strftime("%Y-%m-%d")
+                ev_start = start_time or "14:00"
+                ev_dur = max(15, min(480, duration_minutes or 60))
+                try:
+                    start_dt = datetime.strptime(f"{ev_date} {ev_start}", "%Y-%m-%d %H:%M")
+                except ValueError:
+                    start_dt = now_dt.replace(tzinfo=None, second=0, microsecond=0)
+                end_dt = start_dt + timedelta(minutes=ev_dur)
+                ev_resp = self.add_impromptu_event(
+                    title=title,
+                    start_iso=start_dt.strftime("%Y-%m-%dT%H:%M:%S"),
+                    end_iso=end_dt.strftime("%Y-%m-%dT%H:%M:%S"),
+                    is_party=False,
+                )
+                if ev_resp.get("ok") and isinstance(ev_resp.get("data"), dict):
+                    created_payload = ev_resp["data"].get("event") or {}
+                    agenda_payload = ev_resp["data"].get("agenda")
+
+            with self._lock:
+                return _ok(
+                    {
+                        "validated_kind": kind,
+                        "created": created_payload,
+                        "mobile_inbox": [m.model_dump(mode="json") for m in self._config.mobile_inbox],
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "idea_notes": [n.model_dump(mode="json") for n in self._config.idea_notes],
+                        "grocery_items": [g.model_dump(mode="json") for g in self._config.grocery_items],
+                        "agenda": agenda_payload,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de validate_mobile_capture")
+            return _err(f"Impossible de valider la capture mobile : {exc}")
+
+    def dismiss_mobile_capture(self, item_id: str) -> dict[str, Any]:
+        """Ignore et retire une capture mobile de la carte « À valider »."""
+        try:
+            target = str(item_id or "").strip()
+            with self._lock:
+                match = next((m for m in self._config.mobile_inbox if m.id == target), None)
+                remaining = [m for m in self._config.mobile_inbox if m.id != target]
+                updated_cfg = self._config.model_copy(update={"mobile_inbox": remaining})
+                self._config = self._config_manager.save(updated_cfg)
+                if match and match.inbox_event_id and self._google_connected and self._voice_inbox_calendar_id:
+                    try:
+                        self._google_service.delete_event(self._voice_inbox_calendar_id, match.inbox_event_id)
+                        self._voice_inbox_tasks = [
+                            t for t in self._voice_inbox_tasks if t.get("event_id") != match.inbox_event_id
+                        ]
+                    except Exception:
+                        pass
+                return _ok(
+                    {
+                        "mobile_inbox": [m.model_dump(mode="json") for m in self._config.mobile_inbox],
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de dismiss_mobile_capture")
+            return _err(f"Impossible d'ignorer la capture mobile : {exc}")
 
     def schedule_task_now(self, task_payload: dict[str, Any]) -> dict[str, Any]:
         """Insère immédiatement une tâche sur le créneau libre en cours (« Faire maintenant »)

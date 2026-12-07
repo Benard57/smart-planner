@@ -1131,6 +1131,98 @@ class IdeaNote(BaseModel):
         return cleaned
 
 
+MobileCaptureKind = Literal["grocery", "event", "task", "idea"]
+
+
+class MobileCaptureTriageResult(BaseModel):
+    """Schéma JSON retourné par Gemini pour le tri d'une capture mobile brute."""
+
+    kind: MobileCaptureKind = "task"
+    title: str = Field(..., min_length=1, max_length=240)
+    date_iso: str | None = None
+    start_time: str | None = None
+    duration_minutes: int | None = Field(default=None, ge=5, le=480)
+    due_date: str | None = None
+    quantity: str = Field(default="", max_length=80)
+    store: str = Field(default="E.Leclerc Express", max_length=80)
+    rationale: str = Field(default="", max_length=240)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            raise ValueError("Le titre trié ne peut pas être vide.")
+        return cleaned
+
+    @field_validator("date_iso", "due_date", mode="before")
+    @classmethod
+    def _normalize_optional_date(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned or not _DATE_ISO_REGEX.match(cleaned):
+            return None
+        return cleaned
+
+    @field_validator("start_time", mode="before")
+    @classmethod
+    def _normalize_optional_time(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned or not _HHMM_REGEX.match(cleaned):
+            return None
+        h, m = cleaned.split(":")
+        return f"{int(h):02d}:{int(m):02d}"
+
+
+class MobileInboxItem(BaseModel):
+    """Capture mobile triée par l'IA, en attente de validation dans la carte « À valider »."""
+
+    id: str = Field(default_factory=lambda: f"mob-{uuid4().hex[:8]}")
+    raw_text: str = Field(..., min_length=1, max_length=500)
+    kind: MobileCaptureKind = "task"
+    title: str = Field(..., min_length=1, max_length=240)
+    source_label: str = Field(default="Mobile", max_length=40)
+    date_iso: str | None = None
+    start_time: str | None = None
+    duration_minutes: int | None = Field(default=None, ge=5, le=480)
+    due_date: str | None = None
+    quantity: str = Field(default="", max_length=80)
+    store: str = Field(default="E.Leclerc Express", max_length=80)
+    rationale: str = Field(default="", max_length=240)
+    inbox_event_id: str | None = None
+    created_at_iso: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+    @field_validator("raw_text", "title")
+    @classmethod
+    def _strip_required(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            raise ValueError("Le texte d'une capture mobile ne peut pas être vide.")
+        return cleaned
+
+    @field_validator("date_iso", "due_date", mode="before")
+    @classmethod
+    def _clean_dates(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned if _DATE_ISO_REGEX.match(cleaned) else None
+
+    @field_validator("start_time", mode="before")
+    @classmethod
+    def _clean_start_time(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned or not _HHMM_REGEX.match(cleaned):
+            return None
+        h, m = cleaned.split(":")
+        return f"{int(h):02d}:{int(m):02d}"
+
+
 class AppConfig(BaseModel):
     """Configuration complète de SmartPlanner enregistrée dans `config.json`."""
 
@@ -1154,6 +1246,7 @@ class AppConfig(BaseModel):
     recurring_dynamic_events: list[DynamicRecurringRule] = Field(default_factory=list)
     todo_tasks: list[TaskInput] = Field(default_factory=list)
     idea_notes: list[IdeaNote] = Field(default_factory=list)
+    mobile_inbox: list[MobileInboxItem] = Field(default_factory=list)
     routines: list[RoutineHabit] = Field(default_factory=list)
     ui_theme: str = DEFAULT_UI_THEME
     theme_preset: str = DEFAULT_UI_THEME

@@ -31,6 +31,7 @@
     agenda: null,
     tasks: [],
     ideaNotes: [],
+    mobileInbox: [],
     editingTaskId: null,
     proposals: [],
     unscheduledTasks: [],
@@ -314,6 +315,9 @@
     }
     if (Array.isArray(agenda.idea_notes)) {
       state.ideaNotes = agenda.idea_notes;
+    }
+    if (Array.isArray(agenda.mobile_inbox)) {
+      state.mobileInbox = agenda.mobile_inbox;
     }
     syncVoiceInboxIntoTasks();
     renderSidebarStatus();
@@ -2953,8 +2957,36 @@
   }
 
   // =========================================================================
-  // Carte unifiée « À valider » (Créneaux IA + RDV proactifs + Drive)
+  // Carte unifiée « À valider » (Inbox Mobile + Créneaux IA + RDV + Drive)
   // =========================================================================
+
+  const MOBILE_KIND_LABELS = {
+    grocery: "Courses",
+    event: "Agenda",
+    task: "Tâche",
+    idea: "Idée",
+  };
+
+  function formatMobileInboxSubtitle(item) {
+    const parts = [];
+    if (item.kind === "grocery") {
+      if (item.quantity) parts.push(item.quantity);
+      if (item.store) parts.push(item.store);
+    } else if (item.kind === "event") {
+      if (item.date_iso) parts.push(item.date_iso);
+      if (item.start_time) parts.push(item.start_time);
+      if (item.duration_minutes) parts.push(`${item.duration_minutes} min`);
+    } else if (item.kind === "task") {
+      if (item.due_date) parts.push(`Avant le ${item.due_date}`);
+      if (item.duration_minutes) parts.push(`~${item.duration_minutes} min`);
+    } else if (item.kind === "idea") {
+      parts.push("Planche d'idées");
+    }
+    if (item.raw_text && item.raw_text.toLowerCase() !== String(item.title || "").toLowerCase()) {
+      parts.push(`« ${item.raw_text} »`);
+    }
+    return parts.join(" · ") || item.rationale || "Prêt à être classé.";
+  }
 
   function renderApprovalsCard() {
     const card = $("overview-approvals-card");
@@ -2964,9 +2996,32 @@
     if (!card || !titleEl || !listEl) return;
 
     const rows = [];
+    const mobileItems = state.mobileInbox || [];
     const aiProps = state.proposals || [];
     const proactiveAppts = state.proactiveAppointments || [];
     const driveRem = state.driveReminder && state.driveReminder.should_remind ? state.driveReminder : null;
+
+    mobileItems.forEach((item) => {
+      const kindLabel = MOBILE_KIND_LABELS[item.kind] || "Tâche";
+      const sourceLabel = item.source_label || "Mobile";
+      const subText = formatMobileInboxSubtitle(item);
+      rows.push(`
+        <div class="approval-row" data-mobile-inbox-id="${escapeHtml(item.id)}">
+          <div class="approval-main">
+            <div class="approval-top-line">
+              <span class="approval-source-badge">${escapeHtml(sourceLabel)}</span>
+              <span class="approval-kind-tag">${escapeHtml(kindLabel)}</span>
+              <span class="approval-title">${escapeHtml(item.title)}</span>
+            </div>
+            <div class="approval-sub">${escapeHtml(subText)}</div>
+          </div>
+          <div class="approval-actions">
+            <button class="btn btn-secondary btn-sm" type="button" data-approval-action="validate-mobile" data-mobile-id="${escapeHtml(item.id)}">Valider</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-approval-action="edit-mobile" data-mobile-id="${escapeHtml(item.id)}">Modifier / Ignorer</button>
+          </div>
+        </div>
+      `);
+    });
 
     aiProps.forEach((prop) => {
       rows.push(`
@@ -3036,6 +3091,51 @@
     listEl.innerHTML = rows.join("");
   }
 
+  async function handleValidateMobileCapture(itemId, overrides = null) {
+    try {
+      const data = await callApi("validate_mobile_capture", itemId, overrides || {});
+      state.mobileInbox = data.mobile_inbox || [];
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+        renderTasksList();
+      }
+      if (Array.isArray(data.idea_notes)) {
+        state.ideaNotes = data.idea_notes;
+        renderIdeasBoard();
+      }
+      if (Array.isArray(data.grocery_items)) {
+        state.groceryItems = data.grocery_items;
+        renderGroceryList();
+      }
+      if (data.agenda) {
+        applyAgendaPayload(data.agenda);
+      } else {
+        renderOverviewPanel();
+        renderApprovalsCard();
+      }
+      const kindMsg = {
+        grocery: "Ajouté à ta liste de courses !",
+        event: "Événement ajouté à ton agenda !",
+        task: "Tâche ajoutée dans « À faire » !",
+        idea: "Idée enregistrée dans la planche d'idées !",
+      };
+      showToast(kindMsg[data.validated_kind] || "Capture mobile validée !", "success", 3200);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleDismissMobileCapture(itemId) {
+    try {
+      const data = await callApi("dismiss_mobile_capture", itemId);
+      state.mobileInbox = data.mobile_inbox || [];
+      renderApprovalsCard();
+      showToast("Capture mobile ignorée.", "info", 2400);
+    } catch (err) {
+      showToast(err.message, "error", 4500);
+    }
+  }
+
   async function handleConfirmSingleProposal(propId) {
     if (!state.googleConnected) {
       navigate("settings");
@@ -3094,7 +3194,7 @@
     if (bd) bd.classList.add("hidden");
   }
 
-  function openQuickModal(kind) {
+  function openQuickModal(kind, payload = null) {
     closeGlobalQuickMenu();
     const bd = $("quick-modal-backdrop");
     const titleEl = $("quick-modal-title");
@@ -3103,6 +3203,120 @@
 
     const todayIso = toLocalIsoDate(getNowDateRef());
     const q = (sel) => bodyEl.querySelector(sel);
+
+    if (kind === "mobile-capture") {
+      titleEl.textContent = "Capture rapide (Inbox mobile IA)";
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-mobile-raw">Phrase libre capturée sur mobile</label>
+          <input type="text" id="qm-mobile-raw" class="input" placeholder="Ex : ajouter lait à la liste de courses, dentiste jeudi 14h..." autocomplete="off" />
+        </div>
+        <p class="hint-text">L'IA détecte automatiquement s'il s'agit d'un article de courses, d'un événement, d'une tâche ou d'une idée et l'ajoute dans « À valider ».</p>
+        <div class="quick-modal-footer">
+          <button class="btn btn-ghost" type="button" data-qm-close>Annuler</button>
+          <button class="btn btn-primary" type="button" id="qm-submit-mobile-raw">Trier vers « À valider »</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      const rawInp = q("#qm-mobile-raw");
+      const submitRaw = async () => {
+        const text = (rawInp.value || "").trim();
+        if (!text) {
+          rawInp.focus();
+          return;
+        }
+        try {
+          const data = await callApi("ingest_mobile_capture", text, "Mobile");
+          state.mobileInbox = data.mobile_inbox || [];
+          renderApprovalsCard();
+          closeQuickModal();
+          navigate("overview");
+          showToast("Capture triée et ajoutée dans « À valider » !", "success", 3000);
+        } catch (err) {
+          showToast(err.message, "error", 5000);
+        }
+      };
+      q("#qm-submit-mobile-raw").addEventListener("click", submitRaw);
+      rawInp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitRaw();
+        }
+      });
+      rawInp.focus();
+      return;
+    }
+
+    if (kind === "edit-mobile" && payload) {
+      titleEl.textContent = "Modifier ou ignorer la capture mobile";
+      const item = payload;
+      bodyEl.innerHTML = `
+        <div class="field">
+          <label for="qm-mob-kind">Destination</label>
+          <select id="qm-mob-kind" class="input">
+            <option value="grocery" ${item.kind === "grocery" ? "selected" : ""}>Liste de courses</option>
+            <option value="event" ${item.kind === "event" ? "selected" : ""}>Agenda (événement)</option>
+            <option value="task" ${item.kind === "task" ? "selected" : ""}>Tâches à faire</option>
+            <option value="idea" ${item.kind === "idea" ? "selected" : ""}>Planche d'idées</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="qm-mob-title">Titre</label>
+          <input type="text" id="qm-mob-title" class="input" value="${escapeHtml(item.title || "")}" autocomplete="off" />
+        </div>
+        <div class="quick-modal-row-3">
+          <div class="field">
+            <label for="qm-mob-date">Date / Échéance</label>
+            <input type="date" id="qm-mob-date" class="input" value="${escapeHtml(item.date_iso || item.due_date || "")}" />
+          </div>
+          <div class="field">
+            <label for="qm-mob-time">Heure (agenda)</label>
+            <input type="time" id="qm-mob-time" class="input" value="${escapeHtml(item.start_time || "")}" />
+          </div>
+          <div class="field">
+            <label for="qm-mob-dur">Durée (min)</label>
+            <input type="number" id="qm-mob-dur" class="input" min="5" max="480" step="5" value="${escapeHtml(item.duration_minutes || "")}" placeholder="60" />
+          </div>
+        </div>
+        <div class="quick-modal-row-2">
+          <div class="field">
+            <label for="qm-mob-qty">Quantité (courses)</label>
+            <input type="text" id="qm-mob-qty" class="input" value="${escapeHtml(item.quantity || "")}" placeholder="Ex : 1 L, 6 œufs" />
+          </div>
+          <div class="field">
+            <label for="qm-mob-store">Magasin (courses)</label>
+            <input type="text" id="qm-mob-store" class="input" value="${escapeHtml(item.store || "E.Leclerc Express")}" />
+          </div>
+        </div>
+        <div class="quick-modal-footer">
+          <button class="btn btn-danger-soft" type="button" id="qm-mob-dismiss">Ignorer</button>
+          <button class="btn btn-primary" type="button" id="qm-mob-validate">Valider et classer</button>
+        </div>
+      `;
+      bd.classList.remove("hidden");
+      q("#qm-mob-dismiss").addEventListener("click", async () => {
+        await handleDismissMobileCapture(item.id);
+        closeQuickModal();
+      });
+      q("#qm-mob-validate").addEventListener("click", async () => {
+        const chosenKind = q("#qm-mob-kind").value;
+        const chosenDate = q("#qm-mob-date").value || null;
+        const overrides = {
+          kind: chosenKind,
+          title: (q("#qm-mob-title").value || "").trim() || item.title,
+          date_iso: chosenKind === "event" ? chosenDate : null,
+          due_date: chosenKind === "task" ? chosenDate : null,
+          start_time: q("#qm-mob-time").value || null,
+          duration_minutes: q("#qm-mob-dur").value ? parseInt(q("#qm-mob-dur").value, 10) : null,
+          quantity: (q("#qm-mob-qty").value || "").trim(),
+          store: (q("#qm-mob-store").value || "").trim() || "E.Leclerc Express",
+        };
+        await handleValidateMobileCapture(item.id, overrides);
+        closeQuickModal();
+      });
+      q("#qm-mob-title").focus();
+      return;
+    }
 
     if (kind === "task") {
       titleEl.textContent = "Nouvelle tâche rapide";
@@ -4262,7 +4476,12 @@
         const btn = ev.target.closest("button[data-approval-action]");
         if (!btn) return;
         const action = btn.dataset.approvalAction;
-        if (action === "confirm-proposal") {
+        if (action === "validate-mobile") {
+          handleValidateMobileCapture(btn.dataset.mobileId);
+        } else if (action === "edit-mobile") {
+          const item = (state.mobileInbox || []).find((m) => m.id === btn.dataset.mobileId);
+          if (item) openQuickModal("edit-mobile", item);
+        } else if (action === "confirm-proposal") {
           handleConfirmSingleProposal(btn.dataset.propId);
         } else if (action === "edit-proposal") {
           state.editingProposalId = btn.dataset.propId || null;

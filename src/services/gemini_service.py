@@ -15,7 +15,7 @@ import re
 import threading
 import time
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Sequence
 
 from google import genai
@@ -32,6 +32,8 @@ from src.models import (
     MealGroceryIngredient,
     MealPlanEntry,
     MealsToGroceriesProposal,
+    MobileCaptureTriageResult,
+    MobileInboxItem,
     ScheduleProposal,
     TaskInput,
     WeeklyMealPlanProposal,
@@ -972,6 +974,82 @@ class GeminiSchedulerService:
             or f"{len(ordered_keys)} ingrédient(s) généré(s) depuis {len(normalized_meals)} plat(s).",
         )
 
+    def ingest_mobile_capture(
+        self,
+        raw_text: str,
+        *,
+        now: datetime | None = None,
+        source_label: str = "Mobile",
+        inbox_event_id: str | None = None,
+        temperature: float = 0.05,
+    ) -> MobileInboxItem:
+        """Trie une capture brute issue du mobile en 1 phrase vers `grocery`, `event`, `task` ou `idea`."""
+        cleaned = str(raw_text or "").strip()
+        if not cleaned:
+            raise ValueError("La capture mobile ne peut pas être vide.")
+
+        ref_now = now or datetime.now()
+        local_guess = classify_mobile_capture_local(
+            cleaned,
+            now=ref_now,
+            source_label=source_label,
+            inbox_event_id=inbox_event_id,
+        )
+
+        if not self.api_key:
+            return local_guess
+
+        prompt = "\n".join(
+            [
+                f"Date et heure actuelles : {_format_french_day(ref_now)} {ref_now.strftime('%H:%M')} (ISO: {ref_now.strftime('%Y-%m-%d')}).",
+                f'Phrase capturée sur mobile : "{cleaned}"',
+                "",
+                "Classe cette capture dans EXACTEMENT une catégorie (`kind`) :",
+                '- "grocery" : article ou produit à ajouter à la liste de courses (ex. "ajouter lait à la liste de courses", "acheter 2L de lait").',
+                '- "event" : rendez-vous, sortie ou événement daté/horodaté à inscrire directement dans l\'agenda (ex. "dentiste jeudi 14h", "dîner samedi 20h").',
+                '- "task" : tâche à faire / devoir / révision / démarche à planifier (ex. "réviser le TP d\'optique avant vendredi").',
+                '- "idea" : idée libre, note, envie, suggestion sans contrainte horaire immédiate (ex. "idée cadeau anniversaire").',
+                "",
+                "Extrais aussi un `title` propre en français (sans verbe de commande superflu comme « ajouter à la liste de courses »), "
+                "et si pertinent : `date_iso` (YYYY-MM-DD), `start_time` (HH:MM), `duration_minutes` (entier), `due_date` (YYYY-MM-DD), "
+                "`quantity` (pour grocery), `store` (E.Leclerc Express, Otera, Picard, Auchan ou Lidl), et une `rationale` courte (1 phrase max).",
+                "Retourne strictement un objet JSON conforme au schéma MobileCaptureTriageResult.",
+            ]
+        )
+
+        try:
+            cleaned_json = self._call_gemini_json(
+                system_instruction=(
+                    "Tu es SmartPlanner, assistant de tri instantané pour une boîte de réception mobile. "
+                    "Réponds en français clair, strictement au format JSON demandé."
+                ),
+                prompt=prompt,
+                schema_cls=MobileCaptureTriageResult,
+                temperature=temperature,
+            )
+            triaged = MobileCaptureTriageResult.model_validate_json(cleaned_json)
+        except (GeminiServiceError, ValidationError) as exc:
+            logger.warning(
+                "Gemini indisponible pour ingest_mobile_capture (%s) — repli local déterministe.",
+                exc,
+            )
+            return local_guess
+
+        return MobileInboxItem(
+            raw_text=cleaned,
+            kind=triaged.kind,
+            title=triaged.title,
+            source_label=source_label,
+            date_iso=triaged.date_iso or (local_guess.date_iso if triaged.kind == "event" else None),
+            start_time=triaged.start_time or (local_guess.start_time if triaged.kind == "event" else None),
+            duration_minutes=triaged.duration_minutes or local_guess.duration_minutes,
+            due_date=triaged.due_date or (local_guess.due_date if triaged.kind == "task" else None),
+            quantity=triaged.quantity or (local_guess.quantity if triaged.kind == "grocery" else ""),
+            store=triaged.store or local_guess.store,
+            rationale=triaged.rationale or local_guess.rationale,
+            inbox_event_id=inbox_event_id,
+        )
+
     def suggest_weekly_meals(
         self,
         *,
@@ -1286,3 +1364,260 @@ def compute_optimal_store_loop(
     travel_minutes = max(5, int(round(best_dist * 2.5)) + 4 * len(ordered))
     shop_minutes = sum(s.avg_shop_minutes for s in ordered)
     return ordered, travel_minutes, shop_minutes
+
+
+_FRENCH_DAY_TO_IDX: dict[str, int] = {
+    "lundi": 0,
+    "mardi": 1,
+    "mercredi": 2,
+    "jeudi": 3,
+    "vendredi": 4,
+    "samedi": 5,
+    "dimanche": 6,
+}
+
+_GROCERY_EXPLICIT_RE = re.compile(
+    r"\b(?:liste\s+de\s+courses?|aux\s+courses?|courses?|supermarch[eé]|drive|picnic|leclerc|auchan|lidl|otera|picard|acheter|manque\s+de|plus\s+de)\b",
+    re.IGNORECASE,
+)
+_GROCERY_STAPLES_RE = re.compile(
+    r"\b(?:lait|pain|oeufs?|œufs?|beurre|p[aâ]tes?|riz|poulet|l[eé]gumes?|fruits?|yaourts?|fromage|caf[eé]|th[eé]|eau|farine|sucre|huile|tomates?|bananes?|pommes?|papier\s+toilette|lessive|savon|shampoing|dentifrice|jambon|cr[eè]me)\b",
+    re.IGNORECASE,
+)
+_IDEA_RE = re.compile(
+    r"^(?:id[eé]e\b|note\s*[:\-]|penser\s+[àa]\b|envie\s+de\b|projet\s*[:\-]|tester\b|film\s+[àa]\s+voir\b|livre\s+[àa]\s+lire\b)|\b(?:id[eé]e\s+(?:de\s+)?cadeau|cadeau\s+anniversaire|id[eé]e\s+pour)\b",
+    re.IGNORECASE,
+)
+_EVENT_KEYWORDS_RE = re.compile(
+    r"\b(?:dentiste|m[eé]decin|docteur|coiffeur|esth[eé]ticienne|kin[eé]|ophtalmo|ost[eé]o|rdv|rendez[- ]vous|soir[eé]e|d[iî]ner\s+avec|d[eé]jeuner\s+avec|r[eé]union|entretien|appel\s+avec|anniversaire\s+de|concert|cin[eé]ma)\b",
+    re.IGNORECASE,
+)
+_TIME_CLOCK_RE = re.compile(r"\b(?:[àa]\s*)?(\d{1,2})\s*[h:]\s*(\d{2})?\b", re.IGNORECASE)
+_DURATION_EXPLICIT_RE = re.compile(
+    r"\b(?:pendant\s+|dur[eé]e\s*)?(\d+)\s*(?:h(?:eures?)?\s*(\d{1,2})?|min(?:utes?)?)\b",
+    re.IGNORECASE,
+)
+_DATE_DM_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+_MOBILE_QTY_RE = re.compile(
+    r"\b(\d+(?:[.,]\d+)?\s*(?:kg|g|gr|l|cl|ml|bo[iî]tes?|paquets?|bouteilles?|packs?|tranches?|pi[eè]ces?|lots?))\b",
+    re.IGNORECASE,
+)
+
+
+def _next_weekday_date(ref: datetime, target_weekday: int, *, allow_today: bool = False) -> datetime:
+    delta = (target_weekday - ref.weekday()) % 7
+    if delta == 0 and not allow_today:
+        delta = 7
+    return ref + timedelta(days=delta)
+
+
+def _extract_date_from_text(text: str, ref: datetime) -> str | None:
+    low = text.lower()
+    if "après-demain" in low or "apres-demain" in low:
+        return (ref + timedelta(days=2)).strftime("%Y-%m-%d")
+    if "demain" in low:
+        return (ref + timedelta(days=1)).strftime("%Y-%m-%d")
+    if "aujourd'hui" in low or "aujourdhui" in low:
+        return ref.strftime("%Y-%m-%d")
+
+    dm = _DATE_DM_RE.search(low)
+    if dm:
+        day_val = int(dm.group(1))
+        month_val = int(dm.group(2))
+        year_val = int(dm.group(3)) if dm.group(3) else ref.year
+        if year_val < 100:
+            year_val += 2000
+        try:
+            parsed = datetime(year_val, month_val, day_val)
+            return parsed.strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+
+    for day_name, wd in _FRENCH_DAY_TO_IDX.items():
+        if re.search(rf"\b{day_name}\b", low):
+            return _next_weekday_date(ref, wd, allow_today=False).strftime("%Y-%m-%d")
+    return None
+
+
+def _extract_clock_time(text: str) -> str | None:
+    low = text.lower()
+    if re.search(r"\bmidi\b", low):
+        return "12:00"
+    for match in _TIME_CLOCK_RE.finditer(text):
+        # Ignorer une durée explicite du type "1h30" précédée de "pendant" ou "de"
+        prefix = text[max(0, match.start() - 12) : match.start()].lower()
+        if re.search(r"\b(?:pendant|dur[eé]e|env\.?|environ)\s*$", prefix):
+            continue
+        hour = int(match.group(1))
+        minute = int(match.group(2) or "0")
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            # Exclure "2h" sans contexte d'heure si c'est clairement une durée (< 7h)
+            if hour < 7 and not re.search(r"[àa]\s*$", prefix):
+                continue
+            return f"{hour:02d}:{minute:02d}"
+    return None
+
+
+def _extract_duration_minutes(text: str, *, clock_time: str | None) -> int | None:
+    low = text.lower()
+    for match in _DURATION_EXPLICIT_RE.finditer(low):
+        raw_token = match.group(0).strip()
+        # Si le token correspond exactement à l'heure extraite (ex. "14h"), ne pas le prendre pour une durée
+        if clock_time:
+            h_str, m_str = clock_time.split(":")
+            if raw_token in (f"{int(h_str)}h", f"{int(h_str)}h{m_str}", f"{h_str}h", f"{h_str}h{m_str}"):
+                continue
+        val = int(match.group(1))
+        if "min" in raw_token:
+            return max(5, min(480, val))
+        extra_min = int(match.group(2) or "0")
+        if 1 <= val <= 8:
+            return max(15, min(480, val * 60 + extra_min))
+    return None
+
+
+def _clean_grocery_title(raw_text: str) -> tuple[str, str, str]:
+    text = raw_text.strip()
+    store = "E.Leclerc Express"
+    store_patterns = (
+        (r"\b(?:chez\s+|au\s+|à\s+)?picard\b", "Picard"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?otera\b", "Otera"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?auchan\b", "Auchan"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?lidl\b", "Lidl"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?(?:e\.?\s*)?leclerc(?:\s+express)?\b", "E.Leclerc Express"),
+    )
+    for pat, canon in store_patterns:
+        if re.search(pat, text, flags=re.IGNORECASE):
+            store = canon
+            text = re.sub(pat, "", text, flags=re.IGNORECASE)
+            break
+
+    qty = ""
+    qty_match = _MOBILE_QTY_RE.search(text)
+    if qty_match:
+        qty = re.sub(r"\s+", " ", qty_match.group(1).strip())
+        text = (text[: qty_match.start()] + " " + text[qty_match.end() :]).strip()
+
+    text = re.sub(
+        r"^(?:il\s+faut\s+|pense[r]?\s+[àa]\s+)?(?:ajouter|rajouter|mettre|acheter|prendre|racheter|noter)\s+(?:du\s+|de\s+la\s+|de\s+l'|des\s+|un\s+|une\s+|le\s+|la\s+|les\s+|d')?",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\s*(?:[àa]\s+la\s+liste\s+de\s+courses?|dans\s+la\s+liste\s+de\s+courses?|sur\s+la\s+liste\s+de\s+courses?|aux\s+courses?|pour\s+les\s+courses?)\s*$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"^(?:de\s+|d'|du\s+|des\s+)", "", text.strip(), flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" .,:;-")
+    if not text:
+        text = raw_text.strip()
+    title = text[0].upper() + text[1:] if text else "Article"
+    return title, qty, store
+
+
+def classify_mobile_capture_local(
+    raw_text: str,
+    *,
+    now: datetime | None = None,
+    source_label: str = "Mobile",
+    inbox_event_id: str | None = None,
+) -> MobileInboxItem:
+    """Classe localement (déterministe, hors-ligne) une capture mobile brute en 1 phrase."""
+    cleaned = str(raw_text or "").strip()
+    if not cleaned:
+        raise ValueError("La capture mobile ne peut pas être vide.")
+
+    ref = now or datetime.now()
+    clock_time = _extract_clock_time(cleaned)
+    date_iso = _extract_date_from_text(cleaned, ref)
+    explicit_duration = _extract_duration_minutes(cleaned, clock_time=clock_time)
+
+    # 1. Courses (grocery) : mention explicite de liste de courses / achat ou aliment simple
+    has_grocery_explicit = bool(_GROCERY_EXPLICIT_RE.search(cleaned))
+    has_grocery_staple = bool(_GROCERY_STAPLES_RE.search(cleaned))
+    if has_grocery_explicit and not _EVENT_KEYWORDS_RE.search(cleaned):
+        title, qty, store = _clean_grocery_title(cleaned)
+        return MobileInboxItem(
+            raw_text=cleaned,
+            kind="grocery",
+            title=title,
+            source_label=source_label,
+            quantity=qty,
+            store=store,
+            rationale="Article détecté pour la liste de courses.",
+            inbox_event_id=inbox_event_id,
+        )
+
+    # 2. Idée libre (idea) : pas d'heure ni d'événement daté
+    if _IDEA_RE.search(cleaned) and not clock_time and not _EVENT_KEYWORDS_RE.search(cleaned):
+        idea_title = re.sub(r"^(?:id[eé]e\s*[:\-]?\s*|note\s*[:\-]\s*)", "", cleaned, flags=re.IGNORECASE).strip()
+        idea_title = idea_title[0].upper() + idea_title[1:] if idea_title else cleaned
+        return MobileInboxItem(
+            raw_text=cleaned,
+            kind="idea",
+            title=idea_title,
+            source_label=source_label,
+            rationale="Note libre détectée pour la planche d'idées.",
+            inbox_event_id=inbox_event_id,
+        )
+
+    # 3. Événement / RDV daté ou horodaté (event)
+    is_event_kw = bool(_EVENT_KEYWORDS_RE.search(cleaned))
+    if clock_time or (is_event_kw and date_iso):
+        ev_date = date_iso or ref.strftime("%Y-%m-%d")
+        ev_time = clock_time or "14:00"
+        ev_dur = explicit_duration or 60
+        ev_title = re.sub(
+            r"\b(?:aujourd'hui|demain|apr[eè]s-demain|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        ev_title = _TIME_CLOCK_RE.sub("", ev_title)
+        ev_title = _DATE_DM_RE.sub("", ev_title)
+        ev_title = re.sub(r"\b(?:le|[àa])\s*$", "", ev_title.strip(), flags=re.IGNORECASE)
+        ev_title = re.sub(r"\s+", " ", ev_title).strip(" .,:;-")
+        ev_title = ev_title[0].upper() + ev_title[1:] if ev_title else cleaned
+        return MobileInboxItem(
+            raw_text=cleaned,
+            kind="event",
+            title=ev_title,
+            source_label=source_label,
+            date_iso=ev_date,
+            start_time=ev_time,
+            duration_minutes=ev_dur,
+            rationale=f"Rendez-vous / événement horodaté le {ev_date} à {ev_time}.",
+            inbox_event_id=inbox_event_id,
+        )
+
+    # Aliment seul sans verbe de tâche (ex. "2L de lait")
+    if has_grocery_staple and not _is_coursework_priority(cleaned) and not date_iso:
+        title, qty, store = _clean_grocery_title(cleaned)
+        return MobileInboxItem(
+            raw_text=cleaned,
+            kind="grocery",
+            title=title,
+            source_label=source_label,
+            quantity=qty,
+            store=store,
+            rationale="Produit du quotidien détecté pour les courses.",
+            inbox_event_id=inbox_event_id,
+        )
+
+    # 4. Par défaut : Tâche à planifier (task)
+    task_dur = explicit_duration or (90 if _is_coursework_priority(cleaned) else 45)
+    task_title = cleaned[0].upper() + cleaned[1:]
+    due_hint = f" · Échéance {date_iso}" if date_iso else ""
+    return MobileInboxItem(
+        raw_text=cleaned,
+        kind="task",
+        title=task_title,
+        source_label=source_label,
+        due_date=date_iso,
+        duration_minutes=task_dur,
+        rationale=f"Tâche à planifier (~{task_dur} min{due_hint}).",
+        inbox_event_id=inbox_event_id,
+    )
