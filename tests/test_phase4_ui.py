@@ -803,7 +803,19 @@ def test_official_smartplanner_ico_theme_anti_flash_and_fast_boot_cache(tmp_path
     """Vérifie l'icône officielle multi-résolutions `.ico`, l'anti-flash de thème et le démarrage cache-first."""
     from PIL import Image
 
-    from src.ui.app import get_app_icon_path, get_theme_window_appearance
+    from src.ui.app import (
+        build_window_start_url,
+        get_app_icon_path,
+        get_theme_window_appearance,
+    )
+
+    # 0. URL de démarrage WebView2 : jamais de chemin Windows brut suivi de `?` (cause ERR_FILE_NOT_FOUND / %3F)
+    start_url = build_window_start_url(get_web_index_path())
+    assert "%3f" not in start_url.lower()
+    if "?" in start_url:
+        assert start_url.startswith("file:///")
+    else:
+        assert Path(start_url).is_file()
 
     # 1. Icône officielle multi-résolutions `src/ui/web/assets/smartplanner.ico`
     ico_path = get_web_index_path().parent / "assets" / "smartplanner.ico"

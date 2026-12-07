@@ -25,6 +25,11 @@ def get_web_index_path() -> Path:
     return get_resource_path("src", "ui", "web", "index.html")
 
 
+def build_window_start_url(index_path: Path) -> str:
+    """Retourne un chemin de fichier local résolu propre (sans query string `?` ré-encodée en `%3F` par WebView2)."""
+    return str(index_path.resolve())
+
+
 def get_app_icon_path() -> Path:
     """Résout l'icône Windows officielle (`src/ui/web/assets/smartplanner.ico`, repli `assets/icon.ico`)."""
     official = get_resource_path("src", "ui", "web", "assets", "smartplanner.ico")
@@ -80,7 +85,7 @@ def launch_app(*, debug: bool = False) -> None:
     theme_key, bg_color, is_dark = get_theme_window_appearance(
         getattr(bridge._config, "ui_theme", DEFAULT_UI_THEME)
     )
-    start_url = f"{index_path.as_uri()}?theme={theme_key}"
+    start_url = build_window_start_url(index_path)
 
     icon_file = get_app_icon_path()
     icon_arg = str(icon_file) if icon_file.is_file() else None
