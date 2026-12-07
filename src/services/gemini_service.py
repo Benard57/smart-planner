@@ -100,6 +100,12 @@ RÈGLES IMPÉRATIVES :
     - Études, rattrapages de cours, présentations, TP, TD, révisions & CV : privilégie le dimanche au calme (10:00–12:30 et 14:00–18:30) avant lundi matin avec des pauses entre les blocs, au lieu de tout repousser à mardi/mercredi.
     - Respecte le rythme hebdomadaire (`relax`, `balanced` jusqu'à 4h30 de travail/courses sur le week-end en gardant une demi-journée libre, ou `productive`) et fais déborder le surplus sur la semaine suivante (J+7 à J+14).
 12. PRIORITÉ ÉCHÉANCES SCOLAIRES (« AVANT LUNDI ») : toute tâche scolaire contenant `rattraper`, `cours`, `réviser`, `tp`, `td`, `présentation`, `devoir` ou `partiel` a une priorité haute et une échéance implicite avant le prochain lundi 08:00. Place ces tâches scolaires en priorité pendant le week-end en cours (notamment le dimanche au calme), en repoussant si nécessaire les tâches sans échéance à partir de lundi ou mardi.
+13. MARGE AVANT COURS, TÂCHES À DOMICILE, BRUIT & PLAFOND 21h30 :
+    - Laisse toujours une marge minimale de 20 minutes avant le début du cours suivant (en plus du trajet) : ne colle jamais une tâche 10 min avant un cours.
+    - Toute tâche nécessitant d'être chez soi (PC fixe, comptes, prêt, courses, scier, lattes, bricolage, ménage, lessive, cuisiner, épilation...) est STRICTEMENT INTERDITE dans un trou entre deux cours sur le campus : place-la uniquement avant le 1er cours, après le dernier cours + trajet retour, ou le week-end.
+    - Plafond horaire strict : aucune tâche ne doit finir après 21:30 (jamais 23:30).
+    - Tâches bruyantes ou de bricolage (scier, percer, clouer, lattes, meuble, bricolage, aspirateur, tondre) : STRICTEMENT entre 09:00 et 20:00 (jamais après 20:00 ni avant 09:00).
+    - Équilibrage Samedi / Dimanche : répartis la charge du week-end entre le samedi (courses/magasins 13:30–19:00, bricolage/maison en journée) et le dimanche (max 55% du volume week-end sur un seul jour quand les deux jours ont des créneaux libres).
 """
 
 
@@ -597,6 +603,8 @@ class GeminiSchedulerService:
                     meta_parts.append("NE PAS placer après les cours")
                 if item.free_days_only:
                     meta_parts.append("UNIQUEMENT sur un jour sans cours")
+                if getattr(item, "requires_home", False):
+                    meta_parts.append("À DOMICILE UNIQUEMENT (interdit entre deux cours sur le campus)")
                 if item.buffer_before_next_event_min > 0:
                     meta_parts.append(
                         f"laisser au moins {item.buffer_before_next_event_min} min libres avant l'événement suivant"

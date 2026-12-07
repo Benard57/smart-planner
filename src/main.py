@@ -6,6 +6,25 @@ import logging
 import sys
 from pathlib import Path
 
+APP_USER_MODEL_ID = "smartplanner.desktop.app"
+
+
+def set_windows_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
+    """Assigne un AppUserModelID explicite avant pywebview pour afficher l'icône dans la barre des tâches Windows."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+        return True
+    except Exception:
+        return False
+
+
+# Doit être exécuté avant tout import/création de fenêtre pywebview
+set_windows_app_user_model_id()
+
 # Permet l'exécution directe via `python src/main.py` en plus de `python -m src.main` et PyInstaller
 if not getattr(sys, "frozen", False):
     _project_root = str(Path(__file__).resolve().parent.parent)

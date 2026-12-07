@@ -537,13 +537,13 @@ def test_weekend_smart_allocation_shops_saturday_self_care_evening_study_sunday_
 
     # Mix réaliste sur un week-end (début samedi 5 déc 09h00) :
     # - Cadeaux/courses (1h30) -> samedi après-midi 13:30–19:00
-    # - Rattraper cours (1h30) + Préparer présentation (1h30) -> dimanche au calme (total travail+courses = 4h30)
-    # - Épilation lumière pulsée (45 min) -> week-end en soirée (18:30–22:00), HORS plafond 4h30 !
+    # - Rattraper cours (1h15) + Préparer présentation (1h15) -> dimanche au calme (150 min <= 55% par jour)
+    # - Épilation lumière pulsée (45 min) -> week-end en soirée (18:30–21:30), HORS plafond 4h30 !
     tasks = [
         TaskItem(title="Acheter cadeaux et faire les courses", duration_minutes=90),
         TaskItem(title="Séance épilation lumière pulsée", duration_minutes=45),
-        TaskItem(title="Rattraper cours d'électromagnétisme", duration_minutes=90),
-        TaskItem(title="Préparer présentation de projet", duration_minutes=90),
+        TaskItem(title="Rattraper cours d'électromagnétisme", duration_minutes=75),
+        TaskItem(title="Préparer présentation de projet", duration_minutes=75),
     ]
     res = generate_schedule_proposal(
         tasks=tasks,

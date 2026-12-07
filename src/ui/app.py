@@ -50,6 +50,35 @@ def get_theme_window_appearance(theme_key: str | None) -> tuple[str, str, bool]:
     return key, bg_hex, is_dark
 
 
+def _apply_windows_window_icon(icon_path: Path | None) -> bool:
+    """Applique explicitement l'icône `.ico` via Win32 `WM_SETICON` (`ICON_SMALL` & `ICON_BIG`) sur le HWND."""
+    if sys.platform != "win32" or icon_path is None or not icon_path.is_file():
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+        if not hwnd:
+            return False
+
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x00000010
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+
+        icon_str = str(icon_path.resolve())
+        hicon_small = user32.LoadImageW(None, icon_str, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        hicon_big = user32.LoadImageW(None, icon_str, IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        if hicon_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+        if hicon_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
+        return bool(hicon_small or hicon_big)
+    except Exception:
+        logger.debug("Application Win32 WM_SETICON ignorée.")
+        return False
+
+
 def _apply_windows_titlebar_theme(is_dark: bool = True) -> None:
     """Aligne la barre de titre Windows 11 (`DWMWA_USE_IMMERSIVE_DARK_MODE`) sur le thème choisi."""
     if sys.platform != "win32":
@@ -107,7 +136,11 @@ def launch_app(*, debug: bool = False) -> None:
     bridge._attach_window(window)
 
     if window is not None and hasattr(window, "events"):
-        window.events.shown += lambda: _apply_windows_titlebar_theme(is_dark=is_dark)
+        def _on_window_shown() -> None:
+            _apply_windows_titlebar_theme(is_dark=is_dark)
+            _apply_windows_window_icon(icon_file)
+
+        window.events.shown += _on_window_shown
 
     logger.info("Ouverture de la fenêtre pywebview (%s, thème=%s, fond=%s).", index_path, theme_key, bg_color)
     webview.start(

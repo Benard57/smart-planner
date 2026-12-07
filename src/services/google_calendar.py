@@ -247,16 +247,25 @@ class GoogleCalendarService:
         return calendars[0].id if calendars else None
 
     def _parse_google_datetime(self, raw_bound: dict[str, Any]) -> tuple[datetime, bool]:
-        """Parse un bloc `start`/`end` Google Calendar (`dateTime` ou `date`) en `Europe/Paris`."""
+        """Parse un bloc `start`/`end` Google Calendar (`dateTime` ou `date`) en `Europe/Paris` sans jamais tronquer."""
         if "dateTime" in raw_bound:
-            iso_str = str(raw_bound["dateTime"]).replace("Z", "+00:00")
+            iso_str = str(raw_bound["dateTime"]).strip()
+            if iso_str.endswith("Z"):
+                iso_str = iso_str[:-1] + "+00:00"
             parsed = datetime.fromisoformat(iso_str)
             if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raw_tz_name = str(raw_bound.get("timeZone") or "").strip()
+                if raw_tz_name:
+                    try:
+                        source_tz = ZoneInfo(raw_tz_name)
+                        return parsed.replace(tzinfo=source_tz).astimezone(self._tz), False
+                    except Exception:
+                        pass
                 return parsed.replace(tzinfo=self._tz), False
             return parsed.astimezone(self._tz), False
 
         if "date" in raw_bound:
-            day = date.fromisoformat(str(raw_bound["date"]))
+            day = date.fromisoformat(str(raw_bound["date"]).strip())
             return datetime.combine(day, time(0, 0), tzinfo=self._tz), True
 
         raise ValueError("Format de date Google Calendar inconnu.")

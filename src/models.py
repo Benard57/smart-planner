@@ -328,6 +328,7 @@ class TaskInput(BaseModel):
     cognitive_load: CognitiveLoad = "medium"
     avoid_after_courses: bool = False
     free_days_only: bool = False
+    requires_home: bool = False
     buffer_before_next_event_min: Annotated[int, Field(ge=0, le=180)] = 0
     preferred_weekday: Annotated[int, Field(ge=0, le=6)] | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now().astimezone())
@@ -1148,6 +1149,7 @@ class AppConfig(BaseModel):
     meal_plan: list[MealPlanEntry] = Field(default_factory=list)
     user_identity: UserIdentity = Field(default_factory=UserIdentity)
     appointment_requests: list[AppointmentRequest] = Field(default_factory=list)
+    dismissed_ics_events: list[str] = Field(default_factory=list)
 
     def get_all_dynamic_rules(self) -> list[DynamicRecurringRule]:
         """Retourne l'union dédupliquée de `dynamic_rules` et `recurring_dynamic_events`."""
@@ -1223,7 +1225,12 @@ class AppConfig(BaseModel):
     def _strip_strings(cls, value: str) -> str:
         return value.strip()
 
-    @field_validator("google_personal_calendar_ids", "google_timetable_calendar_ids", "known_campuses")
+    @field_validator(
+        "google_personal_calendar_ids",
+        "google_timetable_calendar_ids",
+        "known_campuses",
+        "dismissed_ics_events",
+    )
     @classmethod
     def _deduplicate_string_list(cls, values: list[str]) -> list[str]:
         cleaned: list[str] = []

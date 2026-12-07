@@ -1338,6 +1338,146 @@ _CV_RE = re.compile(r"\bcv\b")
 
 SHOP_OPEN_TIME = time(9, 30)
 SHOP_CLOSE_TIME = time(19, 0)
+DEFAULT_LATEST_TASK_END = time(21, 30)
+NOISY_TASK_EARLIEST_START = time(9, 0)
+NOISY_TASK_LATEST_END = time(20, 0)
+DEFAULT_PRE_COURSE_MARGIN_MINUTES = 20
+
+_HOME_REQUIRED_KEYWORDS = (
+    "pc",
+    "ordinateur",
+    "comptes",
+    "pret",
+    "courses",
+    "scier",
+    "scie",
+    "lattes",
+    "bricolage",
+    "bricoler",
+    "menage",
+    "lessive",
+    "cuisiner",
+    "cuisine",
+    "epilation",
+    "epiler",
+    "lumiere pulsee",
+    "lave-vaisselle",
+    "lave vaisselle",
+    "lave-vaiselle",
+    "lave vaiselle",
+    "vaisselle",
+    "vaiselle",
+    "aspirateur",
+    "aspriateur",
+    "ranger",
+    "douche",
+    "etendre le linge",
+    "repassage",
+    "percer",
+    "clouer",
+    "meuble",
+    "meubles",
+    "tondre",
+    "poubelle",
+)
+_HOME_REQUIRED_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(k) for k in _HOME_REQUIRED_KEYWORDS) + r")\b"
+)
+
+_NOISY_TASK_KEYWORDS = (
+    "scier",
+    "scie",
+    "percer",
+    "perceuse",
+    "clouer",
+    "marteau",
+    "lattes",
+    "meuble",
+    "meubles",
+    "bricolage",
+    "bricoler",
+    "aspirateur",
+    "aspriateur",
+    "tondre",
+    "tondeuse",
+    "poncer",
+)
+_NOISY_TASK_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(k) for k in _NOISY_TASK_KEYWORDS) + r")\b"
+)
+
+
+def is_home_required_task(raw_text: str, task: TaskInput | None = None) -> bool:
+    """Détecte une tâche nécessitant d'être chez soi (interdite dans un trou entre deux cours sur le campus)."""
+    if task is not None and getattr(task, "requires_home", False):
+        return True
+    norm = _normalize_text(raw_text or "")
+    return bool(_HOME_REQUIRED_RE.search(norm))
+
+
+def is_noisy_task(raw_text: str) -> bool:
+    """Détecte une tâche bruyante / bricolage (autorisée uniquement entre 09h00 et 20h00)."""
+    norm = _normalize_text(raw_text or "")
+    return bool(_NOISY_TASK_RE.search(norm))
+
+
+def compute_ics_dismissal_key(ev: CalendarEvent, tz: ZoneInfo | None = None) -> str:
+    """Construit une clé stable (`uid|start_iso`) pour masquer/annuler un cours ENT `.ics`."""
+    start_dt = ev.start.astimezone(tz) if tz is not None else ev.start
+    ident = (ev.id or "").strip() or (ev.title or "").strip()
+    return f"{ident}|{start_dt.isoformat()}"
+
+
+def filter_dismissed_ics_events(
+    events: Sequence[CalendarEvent],
+    dismissed_keys: Sequence[str],
+    tz: ZoneInfo | None = None,
+) -> list[CalendarEvent]:
+    """Filtre les cours ENT (`.ics` / Google EDT) annulés ou masqués manuellement par l'utilisatrice."""
+    if not dismissed_keys:
+        return list(events)
+    dismissed_set = {k.strip() for k in dismissed_keys if k and k.strip()}
+    if not dismissed_set:
+        return list(events)
+
+    kept: list[CalendarEvent] = []
+    for ev in events:
+        if ev.is_course or ev.source in (EventSource.ICS_TIMETABLE, EventSource.GOOGLE_TIMETABLE):
+            start_dt = ev.start.astimezone(tz) if tz is not None else ev.start
+            uid_key = f"{(ev.id or '').strip()}|{start_dt.isoformat()}"
+            title_key = f"{(ev.title or '').strip()}|{start_dt.isoformat()}"
+            raw_uid_key = f"{(ev.id or '').strip()}|{ev.start.isoformat()}"
+            if uid_key in dismissed_set or title_key in dismissed_set or raw_uid_key in dismissed_set:
+                continue
+        kept.append(ev)
+    return kept
+
+
+def _build_pre_course_deadlines(
+    existing_events: Sequence[CalendarEvent],
+    constraint_blocks: Sequence[CalendarEvent],
+    tz: ZoneInfo,
+) -> list[datetime]:
+    """Calcule les bornes de début de cours (ou départ trajet aller) avant lesquelles laisser 20 min de marge."""
+    commutes = [
+        (b.start.astimezone(tz), b.end.astimezone(tz))
+        for b in constraint_blocks
+        if b.constraint_kind == ConstraintKind.COMMUTE
+    ]
+    deadlines: list[datetime] = []
+    for ev in existing_events:
+        if not ev.is_course or ev.is_holiday or ev.is_all_day:
+            continue
+        c_start = ev.start.astimezone(tz)
+        # Si un trajet aller précède immédiatement ce cours, la marge de 20 min s'applique avant le départ du trajet
+        effective_boundary = c_start
+        for cm_s, cm_e in commutes:
+            if cm_s < c_start and abs((c_start - cm_e).total_seconds()) <= 900:
+                if cm_s < effective_boundary:
+                    effective_boundary = cm_s
+        deadlines.append(effective_boundary)
+    deadlines.sort()
+    return deadlines
 
 
 def is_errand_or_shop_task(raw_text: str) -> bool:
@@ -1393,12 +1533,23 @@ class _WeekendBudgetTracker:
     - `productive` : jusqu'à 8h (`480 min`) sur le week-end.
     """
 
-    def __init__(self, work_intensity: str = "balanced") -> None:
+    def __init__(
+        self,
+        work_intensity: str = "balanced",
+        free_slots: Sequence[FreeSlot] = (),
+        tz: ZoneInfo | None = None,
+    ) -> None:
         raw = (work_intensity or "balanced").strip().lower()
         self.work_intensity = raw if raw in ("relax", "balanced", "productive") else "balanced"
         self._weekend_minutes: dict[tuple[int, int], int] = {}
+        self._day_minutes: dict[tuple[int, int, int], int] = {}
         self._sat_morning_work_minutes: dict[tuple[int, int], int] = {}
         self._morning_days: dict[tuple[int, int], set[int]] = {}
+        self._available_weekend_days: dict[tuple[int, int], set[int]] = {}
+        for slot in free_slots:
+            s_dt = slot.start.astimezone(tz) if tz is not None else slot.start
+            if s_dt.weekday() in (5, 6) and slot.duration_minutes >= 45:
+                self._available_weekend_days.setdefault(self._week_key(s_dt.date()), set()).add(s_dt.weekday())
 
     @staticmethod
     def _week_key(day: date) -> tuple[int, int]:
@@ -1408,6 +1559,9 @@ class _WeekendBudgetTracker:
     @staticmethod
     def _is_morning(start: datetime, end: datetime) -> bool:
         return start.time() < time(12, 30)
+
+    def _has_both_weekend_days_free(self, wk: tuple[int, int]) -> bool:
+        return self._available_weekend_days.get(wk, set()) == {5, 6}
 
     def check(self, start: datetime, end: datetime, task_text: str = "") -> tuple[bool, str | None]:
         weekday = start.weekday()
@@ -1419,6 +1573,7 @@ class _WeekendBudgetTracker:
         dur_min = max(0, int((end - start).total_seconds() // 60))
         wk = self._week_key(start.date())
         used_min = self._weekend_minutes.get(wk, 0)
+        day_used = self._day_minutes.get((wk[0], wk[1], weekday), 0)
         mornings = self._morning_days.get(wk, set())
 
         if self.work_intensity == "relax":
@@ -1439,16 +1594,54 @@ class _WeekendBudgetTracker:
         if self.work_intensity == "balanced":
             if used_min + dur_min > 270:
                 return False, "mode Équilibré : plafond de 4h30 atteint ce week-end (débordement semaine suivante)"
+            # Équilibrage Samedi / Dimanche : max ~55% (150 min) sur une seule journée quand les deux jours sont libres
+            other_wd = 6 if weekday == 5 else 5
+            other_day_used = self._day_minutes.get((wk[0], wk[1], other_wd), 0)
+            if (
+                self._has_both_weekend_days_free(wk)
+                and (day_used + dur_min) > 150
+                and day_used > 0
+                and not (other_day_used > 0 and (other_day_used + dur_min) > 150)
+            ):
+                return (
+                    False,
+                    "équilibrage week-end : maximum 55% du volume sur une seule journée (répartition samedi/dimanche)",
+                )
             if self._is_morning(start, end):
-                other_weekend_day = 6 if weekday == 5 else 5
-                if other_weekend_day in mornings:
+                if other_wd in mornings:
                     return False, "mode Équilibré : une matinée du week-end reste préservée pour le repos"
             return True, None
 
-        # Mode "productive" : plafond large (8h/week-end)
+        # Mode "productive" : plafond large (8h/week-end), équilibré max 55% par jour si les 2 jours sont libres
         if used_min + dur_min > 480:
             return False, "mode Productif : plafond week-end atteint"
+        other_wd = 6 if weekday == 5 else 5
+        other_day_used = self._day_minutes.get((wk[0], wk[1], other_wd), 0)
+        if (
+            self._has_both_weekend_days_free(wk)
+            and (day_used + dur_min) > 264
+            and day_used > 0
+            and not (other_day_used > 0 and (other_day_used + dur_min) > 264)
+        ):
+            return (
+                False,
+                "équilibrage week-end : maximum 55% du volume sur une seule journée (répartition samedi/dimanche)",
+            )
         return True, None
+
+    def day_balance_penalty(self, start: datetime, task_text: str = "") -> int:
+        """Favorise le jour le moins chargé entre samedi et dimanche pour équilibrer le week-end."""
+        weekday = start.weekday()
+        if weekday not in (5, 6):
+            return 0
+        if task_text and (is_self_care_task(task_text) or is_party_or_social_task(task_text)):
+            return 0
+        wk = self._week_key(start.date())
+        if not self._has_both_weekend_days_free(wk):
+            return 0
+        day_used = self._day_minutes.get((wk[0], wk[1], weekday), 0)
+        other_used = self._day_minutes.get((wk[0], wk[1], 6 if weekday == 5 else 5), 0)
+        return 1 if day_used > other_used + 30 else 0
 
     def record(self, start: datetime, end: datetime, task_text: str = "") -> None:
         weekday = start.weekday()
@@ -1459,6 +1652,7 @@ class _WeekendBudgetTracker:
         dur_min = max(0, int((end - start).total_seconds() // 60))
         wk = self._week_key(start.date())
         self._weekend_minutes[wk] = self._weekend_minutes.get(wk, 0) + dur_min
+        self._day_minutes[(wk[0], wk[1], weekday)] = self._day_minutes.get((wk[0], wk[1], weekday), 0) + dur_min
         if weekday == 5 and end.time() <= time(13, 0) and not (task_text and is_errand_or_shop_task(task_text)):
             self._sat_morning_work_minutes[wk] = self._sat_morning_work_minutes.get(wk, 0) + dur_min
         if self._is_morning(start, end):
@@ -1474,9 +1668,9 @@ def _slot_preference_penalty(start: datetime, end: datetime, task_text: str) -> 
     et = end.time()
 
     if is_self_care_task(task_text):
-        if wd in (5, 6) and st >= time(18, 30) and et <= time(22, 30):
+        if wd in (5, 6) and st >= time(18, 30) and et <= DEFAULT_LATEST_TASK_END:
             return 0
-        if st >= time(18, 30) and et <= time(22, 30):
+        if st >= time(18, 30) and et <= DEFAULT_LATEST_TASK_END:
             return 1
         return 2
 
@@ -1487,12 +1681,21 @@ def _slot_preference_penalty(start: datetime, end: datetime, task_text: str) -> 
             return 0
         return 1
 
+    if is_noisy_task(task_text) or (is_home_required_task(task_text) and not is_study_or_cv_task(task_text)):
+        if wd == 5 and time(9, 30) <= st and et <= time(19, 0):
+            return 0
+        if wd < 5 and time(9, 0) <= st and et <= NOISY_TASK_LATEST_END:
+            return 1
+        if wd == 6 and time(10, 0) <= st and et <= time(19, 0):
+            return 1
+        return 2
+
     if is_study_or_cv_task(task_text):
         if wd == 6 and ((st >= time(10, 0) and et <= time(12, 30)) or (st >= time(14, 0) and et <= time(18, 30))):
             return 0
-        if wd < 5 and time(9, 0) <= st and et <= time(19, 30):
-            return 1
         if wd == 5 and time(9, 30) <= st and et <= time(18, 30):
+            return 1
+        if wd < 5 and time(9, 0) <= st and et <= time(19, 30):
             return 1
         return 2
 
@@ -1525,17 +1728,50 @@ def _is_interval_allowed_for_task(
     *,
     task_text_override: str = "",
     weekend_tracker: _WeekendBudgetTracker | None = None,
+    pre_course_deadlines: Sequence[datetime] = (),
 ) -> tuple[bool, str | None]:
-    """Vérifie les contraintes explicites de `task`, les horaires commerces et l'équilibre week-end."""
+    """Vérifie les contraintes explicites de `task`, les horaires commerces/bruit/21h30, le domicile et la marge avant cours."""
     check_text = task.raw_text if task is not None else task_text_override
+    is_party = bool(check_text and is_party_or_social_task(check_text))
     is_shop = bool(check_text and is_errand_or_shop_task(check_text))
+    is_noisy = bool(check_text and is_noisy_task(check_text))
+    needs_home = is_home_required_task(check_text, task=task)
     explicit_weekday = task.preferred_weekday if task is not None else None
+
+    # Plafond horaire strict à 21h30 pour toute tâche planifiée (hors soirées/événements festifs)
+    if not is_party:
+        if end.date() > start.date() or end.time() > DEFAULT_LATEST_TASK_END:
+            return False, "les tâches planifiées doivent se terminer au plus tard à 21h30"
+
+    # Tâches bruyantes / bricolage : strictement entre 09h00 et 20h00
+    if is_noisy:
+        if start.time() < NOISY_TASK_EARLIEST_START or end.time() > NOISY_TASK_LATEST_END:
+            return False, "les tâches bruyantes ou de bricolage sont limitées à 09h00–20h00"
 
     if is_shop:
         if start.weekday() == 6:
             return False, "les commerces et services sont fermés le dimanche"
         if start.time() < SHOP_OPEN_TIME or end.time() > SHOP_CLOSE_TIME:
             return False, "horaires d'ouverture des commerces (lundi au samedi 09h30–19h00)"
+
+    # Règle domicile : interdit dans un trou entre deux cours sur le campus
+    day = start.date()
+    if needs_home and day in course_day_windows:
+        first_course_start, last_course_end = course_day_windows[day]
+        if not (end <= first_course_start or start >= last_course_end):
+            return False, "nécessite d'être chez soi (interdit entre deux cours sur le campus)"
+
+    # Marge obligatoire de 20 min avant le début du cours suivant (en plus du trajet)
+    if pre_course_deadlines and not is_party:
+        pre_course_gap = timedelta(minutes=DEFAULT_PRE_COURSE_MARGIN_MINUTES)
+        for deadline in pre_course_deadlines:
+            if deadline.date() == day and deadline >= end:
+                if (deadline - end) < pre_course_gap:
+                    return (
+                        False,
+                        f"marge minimale obligatoire de {DEFAULT_PRE_COURSE_MARGIN_MINUTES} min avant le cours suivant",
+                    )
+                break
 
     # Si l'utilisatrice a explicitement choisi un jour précis (sauf commerce demandé le dimanche), on le force en priorité absolue
     if explicit_weekday is not None and not (is_shop and explicit_weekday == 6):
@@ -1553,7 +1789,6 @@ def _is_interval_allowed_for_task(
     if task is None:
         return True, None
 
-    day = start.date()
     if task.free_days_only and day in course_day_windows:
         return False, "réservée aux jours sans cours"
 
@@ -1593,6 +1828,7 @@ def _find_nearest_relocation(
     weekend_tracker: _WeekendBudgetTracker | None = None,
     min_start: datetime | None = None,
     use_smart_preferences: bool = False,
+    pre_course_deadlines: Sequence[datetime] = (),
 ) -> tuple[str, datetime, datetime] | None:
     """Trouve le créneau libre valide le plus proche pouvant accueillir `duration` en respectant toutes les contraintes."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -1600,13 +1836,27 @@ def _find_nearest_relocation(
     c_windows = course_day_windows or {}
     used_dates = avoid_dates or set()
     buffer_delta = timedelta(minutes=task.buffer_before_next_event_min) if task else timedelta(0)
+    pre_course_delta = timedelta(minutes=DEFAULT_PRE_COURSE_MARGIN_MINUTES)
     check_text = task.raw_text if task is not None else task_text_override
+    is_party = bool(check_text and is_party_or_social_task(check_text))
     is_shop = bool(check_text and is_errand_or_shop_task(check_text))
+    is_noisy = bool(check_text and is_noisy_task(check_text))
     is_self_care = bool(check_text and is_self_care_task(check_text))
     is_study = bool(check_text and is_study_or_cv_task(check_text))
+    needs_home = is_home_required_task(check_text, task=task)
 
-    best_key: tuple[int, int, int, float, int] | None = None
+    best_key: tuple[int, int, int, int, int, float, int] | None = None
     best_fit: tuple[str, datetime, datetime] | None = None
+    is_coursework = bool(check_text and is_coursework_priority_task(check_text))
+    # Prochain lundi 08h00 à partir de `desired_start` (échéance implicite pour les tâches scolaires)
+    days_to_next_mon = (7 - desired_start.weekday()) % 7
+    if days_to_next_mon == 0 and desired_start.time() >= time(8, 0):
+        days_to_next_mon = 7
+    next_monday_8am = datetime.combine(
+        desired_start.date() + timedelta(days=days_to_next_mon),
+        time(8, 0),
+        tzinfo=desired_start.tzinfo,
+    )
 
     for sid, sub_s, sub_e in remaining:
         if (sub_e - sub_s) < duration:
@@ -1615,20 +1865,46 @@ def _find_nearest_relocation(
         # Respecter une borne minimale (ex. report strictement après le créneau manqué)
         effective_sub_s = max(sub_s, min_start) if min_start is not None else sub_s
         effective_sub_e = sub_e
+        tz_local = effective_sub_s.tzinfo
+        day_d = effective_sub_s.date()
+
+        # Plafond horaire strict à 21h30 (hors soirées)
+        if not is_party:
+            day_latest = datetime.combine(day_d, DEFAULT_LATEST_TASK_END, tzinfo=tz_local)
+            effective_sub_e = min(effective_sub_e, day_latest)
+
+        # Tâches bruyantes / bricolage : 09h00–20h00
+        if is_noisy:
+            noisy_open = datetime.combine(day_d, NOISY_TASK_EARLIEST_START, tzinfo=tz_local)
+            noisy_close = datetime.combine(day_d, NOISY_TASK_LATEST_END, tzinfo=tz_local)
+            effective_sub_s = max(effective_sub_s, noisy_open)
+            effective_sub_e = min(effective_sub_e, noisy_close)
 
         # Si tâche de type achats/commerces : exclure le dimanche et borner à 09h30–19h00
         if is_shop:
-            if effective_sub_s.weekday() == 6:
+            if day_d.weekday() == 6:
                 continue
-            day_open = datetime.combine(effective_sub_s.date(), SHOP_OPEN_TIME, tzinfo=effective_sub_s.tzinfo)
-            day_close = datetime.combine(effective_sub_s.date(), SHOP_CLOSE_TIME, tzinfo=effective_sub_s.tzinfo)
+            day_open = datetime.combine(day_d, SHOP_OPEN_TIME, tzinfo=tz_local)
+            day_close = datetime.combine(day_d, SHOP_CLOSE_TIME, tzinfo=tz_local)
             effective_sub_s = max(effective_sub_s, day_open)
             effective_sub_e = min(effective_sub_e, day_close)
 
         if (effective_sub_e - effective_sub_s) < duration:
             continue
 
-        # Si une marge avant l'événement suivant est exigée, réduire la borne supérieure du sous-intervalle
+        # Marge obligatoire de 20 min avant le début du cours suivant (en plus du trajet)
+        if pre_course_deadlines and not is_party:
+            for deadline in pre_course_deadlines:
+                if deadline.date() == day_d and deadline >= effective_sub_e:
+                    capped_course_e = deadline - pre_course_delta
+                    if capped_course_e < effective_sub_e:
+                        effective_sub_e = capped_course_e
+                    break
+
+        if (effective_sub_e - effective_sub_s) < duration:
+            continue
+
+        # Si une marge explicite avant l'événement suivant est exigée, réduire la borne supérieure
         if buffer_delta > timedelta(0):
             for b_start, _b_end in busy_intervals:
                 if b_start >= sub_e:
@@ -1656,14 +1932,14 @@ def _find_nearest_relocation(
             effective_sub_s,
         ]
         if use_smart_preferences:
-            tz_local = effective_sub_s.tzinfo
-            day_d = effective_sub_s.date()
             wd = day_d.weekday()
             anchor_times: list[time] = []
             if is_self_care:
                 anchor_times = [time(18, 30), time(20, 30)]
             elif is_shop:
                 anchor_times = [time(13, 30)] if wd == 5 else [time(16, 0)]
+            elif is_noisy or (needs_home and not is_study):
+                anchor_times = [time(10, 0), time(14, 0)]
             elif is_study and wd == 6:
                 anchor_times = [time(10, 0), time(14, 0)]
             for anchor_t in anchor_times:
@@ -1681,6 +1957,7 @@ def _find_nearest_relocation(
                 busy_intervals,
                 task_text_override=task_text_override,
                 weekend_tracker=weekend_tracker,
+                pre_course_deadlines=pre_course_deadlines,
             )
             if not allowed:
                 continue
@@ -1690,6 +1967,8 @@ def _find_nearest_relocation(
             has_strong_rules = bool(
                 used_dates
                 or is_shop
+                or is_noisy
+                or needs_home
                 or is_self_care
                 or use_smart_preferences
                 or min_start is not None
@@ -1700,6 +1979,7 @@ def _find_nearest_relocation(
                         task.preferred_weekday is not None
                         or task.free_days_only
                         or task.avoid_after_courses
+                        or task.requires_home
                         or task.buffer_before_next_event_min > 0
                     )
                 )
@@ -1708,10 +1988,20 @@ def _find_nearest_relocation(
                 continue
 
             day_already_used = 1 if cand_start.date() in used_dates else 0
+            # Ne jamais sauter à la semaine suivante si un créneau existe dans la semaine courante (surtout avant lundi 08h00)
+            if is_coursework and use_smart_preferences:
+                week_tier = 0 if cand_end <= next_monday_8am else 1 + max(0, (cand_start.date() - next_monday_8am.date()).days // 7)
+            else:
+                week_tier = max(0, (cand_start.date() - desired_start.date()).days // 7) if use_smart_preferences else 0
             pref_penalty = _slot_preference_penalty(cand_start, cand_end, check_text) if use_smart_preferences else 0
+            balance_penalty = (
+                weekend_tracker.day_balance_penalty(cand_start, check_text)
+                if (weekend_tracker is not None and use_smart_preferences)
+                else 0
+            )
             is_later = 1 if cand_start > desired_start else 0
             same_day_rank = 0 if (same_day and not used_dates and not use_smart_preferences) else 1
-            rank_key = (day_already_used, pref_penalty, same_day_rank, distance_sec, is_later)
+            rank_key = (day_already_used, week_tier, pref_penalty, balance_penalty, same_day_rank, distance_sec, is_later)
 
             if best_key is None or rank_key < best_key:
                 best_key = rank_key
@@ -1750,7 +2040,8 @@ def validate_and_repair_proposal(
         if (t.raw_text.strip() if isinstance(t, TaskInput) else str(t).strip())
     ]
     course_day_windows = _build_course_day_windows(existing_events, tz)
-    weekend_tracker = _WeekendBudgetTracker(work_intensity)
+    pre_course_deadlines = _build_pre_course_deadlines(existing_events, constraint_blocks, tz)
+    weekend_tracker = _WeekendBudgetTracker(work_intensity, free_slots=free_slots, tz=tz)
 
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in existing_events:
@@ -1838,6 +2129,7 @@ def validate_and_repair_proposal(
                 busy_intervals,
                 task_text_override=task_text,
                 weekend_tracker=weekend_tracker,
+                pre_course_deadlines=pre_course_deadlines,
             )
             avoid_days_now = set(used_days_for_task) if (is_split_series or matched_task and matched_task.max_session_minutes) else set()
             day_conflict = bool(avoid_days_now and desired_chunk_start.date() in avoid_days_now)
@@ -1881,6 +2173,7 @@ def validate_and_repair_proposal(
                 busy_intervals=busy_intervals,
                 avoid_dates=avoid_days_now,
                 weekend_tracker=weekend_tracker,
+                pre_course_deadlines=pre_course_deadlines,
                 use_smart_preferences=bool(not allowed),
             )
             if relocated is not None:
@@ -2172,7 +2465,8 @@ def _fallback_deterministic_schedule(
         return [], unscheduled, [], "Aucun créneau libre n'a été trouvé sur la période demandée."
 
     course_day_windows = _build_course_day_windows(existing_events, tz)
-    weekend_tracker = _WeekendBudgetTracker(work_intensity)
+    pre_course_deadlines = _build_pre_course_deadlines(existing_events, constraint_blocks, tz)
+    weekend_tracker = _WeekendBudgetTracker(work_intensity, free_slots=free_slots, tz=tz)
 
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in existing_events:
@@ -2274,6 +2568,7 @@ def _fallback_deterministic_schedule(
                 busy_intervals=busy_intervals,
                 avoid_dates=set(used_days) if total_chunks > 1 else set(),
                 weekend_tracker=weekend_tracker,
+                pre_course_deadlines=pre_course_deadlines,
                 min_start=desc_min_start,
                 use_smart_preferences=True,
             )
@@ -2362,6 +2657,10 @@ _WEEKDAY_NAME_TO_INDEX = {
     "dimanche": 6,
 }
 _EXPLICIT_TIME_RE = re.compile(r"\b(\d{1,2})\s*[h:]\s*(\d{2})?\b", re.IGNORECASE)
+_EXPLICIT_TIME_RANGE_RE = re.compile(
+    r"\b(\d{1,2})\s*[h:]\s*(\d{2})?\s*(?:-|–|—|a|à|jusqu'?a|jusqu'?à)\s*(\d{1,2})\s*[h:]\s*(\d{2})?\b",
+    re.IGNORECASE,
+)
 
 
 def _infer_impromptu_event_window(
@@ -2376,6 +2675,7 @@ def _infer_impromptu_event_window(
     """Détermine `(start, end, is_party_flag)` pour une soirée ou un imprévu prioritaire."""
     party_flag = is_party_or_social_task(title) if is_party is None else bool(is_party)
     norm = _normalize_text(title)
+    explicit_range = _EXPLICIT_TIME_RANGE_RE.search(norm)
 
     if start is not None:
         ev_start = start.astimezone(tz) if start.tzinfo else start.replace(tzinfo=tz)
@@ -2395,7 +2695,7 @@ def _infer_impromptu_event_window(
                     break
 
         start_hour, start_min = (20, 0) if party_flag else (18, 0)
-        m_time = _EXPLICIT_TIME_RE.search(norm)
+        m_time = explicit_range or _EXPLICIT_TIME_RE.search(norm)
         if m_time:
             h_val = int(m_time.group(1))
             m_val = int(m_time.group(2) or 0)
@@ -2410,6 +2710,15 @@ def _infer_impromptu_event_window(
         ev_end = end.astimezone(tz) if end.tzinfo else end.replace(tzinfo=tz)
         if ev_end <= ev_start:
             ev_end = ev_start + timedelta(hours=3)
+    elif explicit_range is not None:
+        end_h = int(explicit_range.group(3))
+        end_m = int(explicit_range.group(4) or 0)
+        if 0 <= end_h <= 23 and 0 <= end_m <= 59:
+            ev_end = datetime.combine(ev_start.date(), time(end_h, end_m), tzinfo=tz)
+            if ev_end <= ev_start:
+                ev_end = ev_end + timedelta(days=1)
+        else:
+            ev_end = ev_start + timedelta(hours=2)
     elif party_flag:
         # Vendredi ou samedi soir -> jusqu'à 02:00 ; semaine -> jusqu'à 01:00
         end_hour = 2 if ev_start.weekday() in (4, 5) else 1
@@ -2474,7 +2783,7 @@ def add_impromptu_event_and_reschedule(
     window_start = min(round_up_15_minutes(current_now, tz), ev_start)
     window_end = max(window_start + timedelta(days=days), ev_end + timedelta(days=7))
 
-    updated_events = list(existing_events) + [new_event]
+    updated_events = filter_dismissed_ics_events(existing_events, config.dismissed_ics_events, tz=tz) + [new_event]
     dynamic_events = build_dynamic_rule_events(
         events=updated_events,
         window_start=window_start,
@@ -2541,6 +2850,7 @@ def add_impromptu_event_and_reschedule(
         weekend_tracker.record(p_s, p_e)
 
     course_day_windows = _build_course_day_windows(all_fixed_events, tz)
+    pre_course_deadlines = _build_pre_course_deadlines(all_fixed_events, constraint_blocks, tz)
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in all_fixed_events:
         if ev.is_holiday or ev.is_all_day:
@@ -2568,6 +2878,7 @@ def add_impromptu_event_and_reschedule(
             course_day_windows=course_day_windows,
             busy_intervals=busy_intervals,
             weekend_tracker=weekend_tracker,
+            pre_course_deadlines=pre_course_deadlines,
             min_start=round_up_15_minutes(current_now, tz),
         )
         if relocated is not None:
@@ -2646,13 +2957,14 @@ def postpone_proposed_event(
         end=m_end,
         source=EventSource.CONSTRAINT,
     )
+    active_existing = filter_dismissed_ics_events(existing_events, config.dismissed_ics_events, tz=tz)
     dynamic_events = build_dynamic_rule_events(
-        events=existing_events,
+        events=active_existing,
         window_start=window_start,
         window_end=window_end,
         config=config,
     )
-    effective_events = list(existing_events) + dynamic_events
+    effective_events = list(active_existing) + dynamic_events
     constraint_blocks = build_constraint_blocks(
         events=effective_events,
         window_start=window_start,
@@ -2692,6 +3004,7 @@ def postpone_proposed_event(
         weekend_tracker.record(p_s, p_e)
 
     course_day_windows = _build_course_day_windows(all_fixed, tz)
+    pre_course_deadlines = _build_pre_course_deadlines(all_fixed, constraint_blocks, tz)
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in all_fixed:
         if ev.is_holiday or ev.is_all_day:
@@ -2714,6 +3027,7 @@ def postpone_proposed_event(
         course_day_windows=course_day_windows,
         busy_intervals=busy_intervals,
         weekend_tracker=weekend_tracker,
+        pre_course_deadlines=pre_course_deadlines,
         min_start=search_after,
     )
     if relocated is None:
@@ -2755,6 +3069,7 @@ def _find_earliest_slot_before(
     course_day_windows: dict[date, tuple[datetime, datetime]],
     busy_intervals: Sequence[tuple[datetime, datetime]],
     weekend_tracker: _WeekendBudgetTracker,
+    pre_course_deadlines: Sequence[datetime] = (),
 ) -> tuple[str, datetime, datetime] | None:
     """Cherche le créneau libre compatible le plus tôt possible strictement avant `before_start`."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -2802,6 +3117,7 @@ def _find_earliest_slot_before(
             busy_intervals,
             task_text_override=task_text_override,
             weekend_tracker=weekend_tracker,
+            pre_course_deadlines=pre_course_deadlines,
         )
         if allowed:
             return sid, cand_start, cand_end
@@ -2852,13 +3168,14 @@ def advance_proposed_event(
     window_start = search_start
     window_end = max(search_start + timedelta(days=days), c_end + timedelta(days=7))
 
+    active_existing = filter_dismissed_ics_events(existing_events, config.dismissed_ics_events, tz=tz)
     dynamic_events = build_dynamic_rule_events(
-        events=existing_events,
+        events=active_existing,
         window_start=window_start,
         window_end=window_end,
         config=config,
     )
-    effective_events = list(existing_events) + dynamic_events
+    effective_events = list(active_existing) + dynamic_events
     constraint_blocks = build_constraint_blocks(
         events=effective_events,
         window_start=window_start,
@@ -2894,6 +3211,7 @@ def advance_proposed_event(
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
 
     course_day_windows = _build_course_day_windows(all_fixed, tz)
+    pre_course_deadlines = _build_pre_course_deadlines(all_fixed, constraint_blocks, tz)
     raw_busy: list[tuple[datetime, datetime]] = []
     for ev in all_fixed:
         if ev.is_holiday or ev.is_all_day:
@@ -2934,6 +3252,7 @@ def advance_proposed_event(
             course_day_windows=course_day_windows,
             busy_intervals=busy_intervals,
             weekend_tracker=tracker,
+            pre_course_deadlines=pre_course_deadlines,
         )
         if found is not None:
             sid, new_s, new_e = found
@@ -3001,6 +3320,7 @@ def advance_proposed_event(
             course_day_windows=course_day_windows,
             busy_intervals=busy_intervals,
             weekend_tracker=relaxed_tracker,
+            pre_course_deadlines=pre_course_deadlines,
         )
         if found_swap is None:
             continue
@@ -3092,13 +3412,14 @@ def schedule_task_immediately(
     window_start = round_up_15_minutes(current_now, tz)
     window_end = window_start + timedelta(days=config.scheduling.horizon_days)
 
+    active_events = filter_dismissed_ics_events(events, config.dismissed_ics_events, tz=tz)
     dynamic_events = build_dynamic_rule_events(
-        events=events,
+        events=active_events,
         window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
         window_end=window_end,
         config=config,
     )
-    effective_events = list(events) + dynamic_events
+    effective_events = list(active_events) + dynamic_events
     constraint_blocks = build_constraint_blocks(
         events=effective_events,
         window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
@@ -3227,13 +3548,14 @@ def generate_schedule_proposal(
             )
         )
 
+    active_events = filter_dismissed_ics_events(events, config.dismissed_ics_events, tz=tz)
     dynamic_events = build_dynamic_rule_events(
-        events=events,
+        events=active_events,
         window_start=window_start,
         window_end=window_end,
         config=config,
     )
-    effective_events = list(events) + dynamic_events + priority_party_events
+    effective_events = list(active_events) + dynamic_events + priority_party_events
 
     constraint_blocks = build_constraint_blocks(
         events=effective_events,
@@ -3339,7 +3661,7 @@ def generate_schedule_proposal(
     return SchedulingResult(
         window_start=window_start,
         window_end=window_end,
-        events=list(events),
+        events=list(active_events),
         dynamic_events=dynamic_events,
         routine_events=routine_events,
         constraint_blocks=constraint_blocks,
@@ -3457,6 +3779,7 @@ class SmartScheduler:
                 warnings.append(f"Synchronisation Google Calendar incomplète : {exc}")
 
         merged = merge_events(ics_events, google_events, tz=tz)
+        merged = filter_dismissed_ics_events(merged, self._config.dismissed_ics_events, tz=tz)
         return merged, warnings
 
     def plan_tasks(

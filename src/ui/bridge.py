@@ -31,7 +31,9 @@ from src.core.scheduler import (
     build_dynamic_rule_events,
     build_routine_events,
     compute_free_slots,
+    compute_ics_dismissal_key,
     extract_party_context_notes,
+    filter_dismissed_ics_events,
     format_french_day_label,
     format_french_week_label,
     generate_schedule_proposal,
@@ -304,14 +306,15 @@ class SmartPlannerBridge:
         calc_start = min(week_start, day_start) if offset_weeks == 0 else week_start
         calc_end = max(week_end, horizon_end) if offset_weeks == 0 else week_end
 
+        active_events = filter_dismissed_ics_events(self._events, self._config.dismissed_ics_events, tz=tz)
         dynamic_events = build_dynamic_rule_events(
-            events=self._events,
+            events=active_events,
             window_start=calc_start,
             window_end=calc_end,
             config=self._config,
         )
         self._dynamic_events = dynamic_events
-        effective_events = list(self._events) + dynamic_events
+        effective_events = list(active_events) + dynamic_events
 
         constraints = build_constraint_blocks(
             events=effective_events,
@@ -348,7 +351,7 @@ class SmartPlannerBridge:
         )
 
         # Rassembler événements + règles dynamiques + routines auto-planifiées + contraintes + aperçus IA
-        all_display: list[CalendarEvent] = list(self._events) + dynamic_events + routine_events
+        all_display: list[CalendarEvent] = list(active_events) + dynamic_events + routine_events
         for prop in self._proposals:
             all_display.append(prop.to_calendar_event())
         all_display.extend(constraints)
@@ -407,6 +410,14 @@ class SmartPlannerBridge:
                     and not ev.is_course
                     and ev.source != EventSource.CONSTRAINT
                 )
+                can_dismiss = (
+                    not ev.is_all_day
+                    and (
+                        ev.is_course
+                        or ev.source in (EventSource.ICS_TIMETABLE, EventSource.GOOGLE_TIMETABLE)
+                    )
+                )
+                dismiss_key = compute_ics_dismissal_key(ev, tz=tz) if can_dismiss else ""
                 serialized_items.append(
                     {
                         "id": ev.id,
@@ -423,6 +434,8 @@ class SmartPlannerBridge:
                         "subtitle": subtitle,
                         "is_extra_constraint": is_extra,
                         "can_postpone": can_postpone,
+                        "can_dismiss": can_dismiss,
+                        "dismiss_key": dismiss_key,
                         "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
                     }
                 )
@@ -441,7 +454,7 @@ class SmartPlannerBridge:
             )
 
         week_events = [
-            e for e in self._events if week_start <= e.start.astimezone(tz) < week_end
+            e for e in active_events if week_start <= e.start.astimezone(tz) < week_end
         ]
         course_count = sum(1 for e in week_events if e.is_course)
         personal_count = sum(1 for e in week_events if e.is_personal_google)
@@ -450,12 +463,12 @@ class SmartPlannerBridge:
         # Vue d'ensemble : événements chronologiques sur les 14 prochains jours (cours ENT, Transvilles, Louanne, Google)
         horizon_14d_end = current_now + timedelta(days=14)
         dyn_14d = build_dynamic_rule_events(
-            events=self._events,
+            events=active_events,
             window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
             window_end=horizon_14d_end,
             config=self._config,
         )
-        eff_14d = list(self._events) + dyn_14d
+        eff_14d = list(active_events) + dyn_14d
         cons_14d = build_constraint_blocks(
             events=eff_14d,
             window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
@@ -487,6 +500,13 @@ class SmartPlannerBridge:
             cat, pref, _is_ex = _classify_event(ev)
             ev_s = ev.start.astimezone(tz)
             ev_e = ev.end.astimezone(tz)
+            can_dismiss = (
+                not ev.is_all_day
+                and (
+                    ev.is_course
+                    or ev.source in (EventSource.ICS_TIMETABLE, EventSource.GOOGLE_TIMETABLE)
+                )
+            )
             upcoming_14d.append(
                 {
                     "id": ev.id,
@@ -500,6 +520,8 @@ class SmartPlannerBridge:
                     "end_iso": ev_e.isoformat(),
                     "location": ev.location or ev.campus or "",
                     "subtitle": ev.description or ev.location or ev.campus or "",
+                    "can_dismiss": can_dismiss,
+                    "dismiss_key": compute_ics_dismissal_key(ev, tz=tz) if can_dismiss else "",
                 }
             )
 
@@ -526,6 +548,7 @@ class SmartPlannerBridge:
             "personal_count": personal_count,
             "free_slot_count": len(free_slots),
             "ics_cache_active": self._ics_service.cache_path.is_file(),
+            "dismissed_ics_count": len(self._config.dismissed_ics_events),
             "voice_inbox_exists": bool(self._voice_inbox_calendar_id),
             "voice_inbox_calendar_id": self._voice_inbox_calendar_id,
             "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
@@ -597,7 +620,11 @@ class SmartPlannerBridge:
             except Exception as exc:
                 logger.warning("Lecture cache .ics impossible au démarrage rapide : %s", exc)
 
-        self._events = cached_events
+        self._events = filter_dismissed_ics_events(
+            cached_events,
+            self._config.dismissed_ics_events,
+            tz=tz,
+        )
         payload = self._build_agenda_payload(now=current_now, warnings=warnings, week_offset=offset_weeks)
         payload["sync_pending"] = True
         return payload
@@ -824,6 +851,7 @@ class SmartPlannerBridge:
                     "cognitive_load": str(item.get("cognitive_load") or "medium"),
                     "avoid_after_courses": bool(item.get("avoid_after_courses", False)),
                     "free_days_only": bool(item.get("free_days_only", False)),
+                    "requires_home": bool(item.get("requires_home", False)),
                     "buffer_before_next_event_min": max(0, int(buf_raw)) if buf_raw not in (None, "") else 0,
                     "preferred_weekday": pref_wd,
                 }
@@ -1782,6 +1810,54 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de import_local_ics")
             return _err(f"Impossible d'importer ce fichier .ics : {exc}")
+
+    def dismiss_ics_event(self, event_key: str) -> dict[str, Any]:
+        """Masque/annule définitivement un cours ENT (`.ics`) de l'emploi du temps et libère le créneau."""
+        try:
+            key = str(event_key or "").strip()
+            if not key:
+                return _err("Clé de cours invalide.")
+
+            with self._lock:
+                existing = list(self._config.dismissed_ics_events)
+                if key not in existing:
+                    existing.append(key)
+                updated_cfg = self._config.model_copy(update={"dismissed_ics_events": existing})
+                self._config = self._config_manager.save(updated_cfg)
+                tz = self._config.get_zoneinfo()
+                self._events = filter_dismissed_ics_events(self._events, self._config.dismissed_ics_events, tz=tz)
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "dismissed_key": key,
+                        "dismissed_count": len(self._config.dismissed_ics_events),
+                        "config": self._config.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de dismiss_ics_event")
+            return _err(f"Impossible de masquer ce cours : {exc}")
+
+    def restore_dismissed_ics_events(self) -> dict[str, Any]:
+        """Restaure tous les cours ENT (`.ics`) précédemment masqués et recharge l'emploi du temps."""
+        try:
+            with self._lock:
+                prev_count = len(self._config.dismissed_ics_events)
+                updated_cfg = self._config.model_copy(update={"dismissed_ics_events": []})
+                self._config = self._config_manager.save(updated_cfg)
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "restored_count": prev_count,
+                        "dismissed_count": 0,
+                        "config": self._config.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de restore_dismissed_ics_events")
+            return _err(f"Impossible de restaurer les cours masqués : {exc}")
 
     def open_uphf_portal(self) -> dict[str, Any]:
         """Ouvre le portail ESUP-VTClient de l'UPHF dans le navigateur par défaut."""

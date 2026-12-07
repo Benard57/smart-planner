@@ -267,6 +267,11 @@
               <input type="checkbox" id="task-free-days-only" />
               <span>Jours sans cours</span>
             </label>
+
+            <label class="task-check-opt" title="Interdit dans un trou entre deux cours sur le campus">
+              <input type="checkbox" id="task-requires-home" />
+              <span>À domicile</span>
+            </label>
           </div>
 
           <div class="intensity-bar" id="work-intensity-bar">
@@ -348,11 +353,21 @@
               <button class="btn btn-secondary btn-icon" id="btn-week-next" type="button" title="Semaine suivante" aria-label="Semaine suivante">›</button>
             </div>
           </div>
-          <label class="toggle-control">
-            <input type="checkbox" id="toggle-extra-constraints" />
-            <span class="toggle-track"><span class="toggle-thumb"></span></span>
-            <span class="toggle-label">Afficher sommeil &amp; repas</span>
-          </label>
+          <div class="planning-header-actions">
+            <button
+              class="btn btn-dynamic-soft btn-sm"
+              id="btn-planning-permanent-rules"
+              type="button"
+              title="Configurer un cours ou une tâche permanente (ex. Cours Complétude avec Louanne chaque lundi après le dernier cours)"
+            >
+              Cours &amp; Tâches permanents (ex. Louanne le lundi)
+            </button>
+            <label class="toggle-control">
+              <input type="checkbox" id="toggle-extra-constraints" />
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              <span class="toggle-label">Afficher sommeil &amp; repas</span>
+            </label>
+          </div>
         </header>
 
         <div class="legend-bar">
@@ -666,6 +681,27 @@
         </header>
 
         <div class="settings-scroll">
+          <!-- Accès rapide : Cours & Tâches permanents (ex. Cours Complétude avec Louanne) -->
+          <div class="card settings-card quick-permanent-card" id="card-settings-quick-permanent">
+            <div class="card-head-row">
+              <div>
+                <h2>Cours &amp; Tâches permanents (ex. Louanne le lundi)</h2>
+                <p class="card-desc">
+                  Planifie automatiquement un créneau récurrent ancré sur ton emploi du temps — ex.
+                  <strong>« Cours Complétude avec Louanne — Chaque lundi après le dernier cours (+30 min) »</strong>.
+                </p>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-primary btn-sm" id="btn-settings-quick-louanne" type="button">
+                  + Ajouter « Cours Complétude avec Louanne » (Lun +30m)
+                </button>
+                <button class="btn btn-secondary btn-sm" id="btn-settings-jump-dynamic" type="button">
+                  Configurer toutes les règles ↓
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Carte 0 : Direction artistique & Thème (en haut de Réglages) -->
           <div class="card settings-card" id="card-appearance">
             <div class="card-head-row">
@@ -835,6 +871,9 @@
             <div class="btn-group">
               <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
               <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
+              <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button">
+                Restaurer les cours masqués (0)
+              </button>
             </div>
             <p class="hint-text" id="settings-ics-cache-status"></p>
           </div>
@@ -945,7 +984,7 @@
               <div class="form-grid-3">
                 <div class="field">
                   <label for="input-dyn-title">Titre de l'activité</label>
-                  <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours particulier" />
+                  <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours Complétude avec Louanne" />
                 </div>
                 <div class="field">
                   <label for="input-dyn-duration">Durée (min)</label>
@@ -983,7 +1022,7 @@
                   <button class="weekday-chip" type="button" data-day="6">Dim</button>
                 </div>
                 <div class="btn-group">
-                  <button class="btn btn-dynamic-soft btn-sm" id="btn-preset-louanne" type="button">+ Cours avec Louanne (Lun +30m)</button>
+                  <button class="btn btn-dynamic-soft btn-sm" id="btn-preset-louanne" type="button">+ Cours Complétude avec Louanne (Lun +30m)</button>
                   <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
                 </div>
               </div>
