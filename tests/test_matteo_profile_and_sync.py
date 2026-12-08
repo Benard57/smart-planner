@@ -31,11 +31,17 @@ from src.models import (
     TaskInput,
     TransportConfig,
 )
-from src.paths import APP_NAME, get_app_data_dir, resolve_local_profile_id
+from src.paths import (
+    APP_NAME,
+    get_app_data_dir,
+    get_credentials_path,
+    get_credentials_search_paths,
+    resolve_local_profile_id,
+)
 from src.profiles import build_profile_config, get_available_profiles, get_profile_ui_metadata
 from src.services.booking_automation import detect_proactive_appointment_proposals
 from src.services.gemini_service import GeminiSchedulerService
-from src.services.google_calendar import GoogleCalendarService
+from src.services.google_calendar import GoogleCalendarService, MissingCredentialsError
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
 from src.ui.bridge import SmartPlannerBridge
@@ -683,3 +689,53 @@ def test_bugfix3_mobile_capture_uses_google_service_is_authenticated(tmp_path: P
     dis_resp = bridge.dismiss_mobile_capture("mob-2")
     assert dis_resp["ok"] is True
     fake_google.delete_event.assert_any_call("inbox-cal", "gcal-mob-2")
+
+
+# ---------------------------------------------------------------------------
+# 7. Fallback credentials.json pour profils isolés & correctifs CSS Semaine/Tiroir
+# ---------------------------------------------------------------------------
+
+
+def test_credentials_fallback_for_isolated_profile_and_clear_missing_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_root = tmp_path / "repo"
+    fake_root.mkdir()
+    monkeypatch.setattr("src.paths.get_bundle_dir", lambda: fake_root)
+
+    shared_root = tmp_path / "SmartPlanner"
+    matteo_dir = shared_root / "profiles" / "matteo"
+    matteo_dir.mkdir(parents=True)
+
+    # 1. Absent partout -> MissingCredentialsError liste explicitement les chemins vérifiés
+    search_paths = get_credentials_search_paths(matteo_dir)
+    assert search_paths[0] == matteo_dir / "credentials.json"
+    assert search_paths[1] == shared_root / "credentials.json"
+    assert fake_root / "credentials.json" in search_paths
+    assert get_credentials_path(matteo_dir) is None
+
+    gcal = GoogleCalendarService(data_dir=matteo_dir)
+    with pytest.raises(MissingCredentialsError) as exc_info:
+        gcal.authenticate(open_browser=False)
+    err_msg = str(exc_info.value)
+    assert str(matteo_dir / "credentials.json") in err_msg
+    assert str(shared_root / "credentials.json") in err_msg
+
+    # 2. Présent dans le dossier racine partagé -> trouvé automatiquement par le profil Mattéo
+    shared_creds = shared_root / "credentials.json"
+    shared_creds.write_text('{"installed": {}}', encoding="utf-8")
+    assert get_credentials_path(matteo_dir) == shared_creds
+
+    # 3. Présent dans le dossier profil -> prioritaire sur le dossier racine partagé
+    matteo_creds = matteo_dir / "credentials.json"
+    matteo_creds.write_text('{"installed": {}}', encoding="utf-8")
+    assert get_credentials_path(matteo_dir) == matteo_creds
+
+
+def test_ui_css_commute_two_lines_and_soir_drawer_grid() -> None:
+    css_text = Path("src/ui/web/styles.css").read_text(encoding="utf-8")
+    assert ".event-pill.cat-commute .event-title" in css_text
+    assert "line-clamp: 2;" in css_text
+    assert ".planning-side-drawer .routine-days-checks" in css_text
+    assert "grid-template-columns: repeat(7, minmax(0, 1fr));" in css_text

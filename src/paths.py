@@ -197,18 +197,39 @@ def get_log_file_path(data_dir: Path | None = None) -> Path:
     return get_logs_dir(data_dir) / "smartplanner.log"
 
 
-def get_credentials_path(data_dir: Path | None = None) -> Path | None:
-    """Localise `credentials.json` (OAuth 2.0 Desktop App).
+def get_credentials_search_paths(data_dir: Path | None = None) -> list[Path]:
+    """Retourne les chemins vérifiés pour `credentials.json` par ordre de priorité.
 
     Ordre de recherche :
-    1. `%LOCALAPPDATA%\\SmartPlanner\\credentials.json` (surcharge locale possible)
-    2. Ressource embarquée (`sys._MEIPASS/credentials.json` ou racine du projet)
+    1. Dossier de données actif (ex. `%LOCALAPPDATA%\\SmartPlanner\\profiles\\matteo\\credentials.json`)
+    2. Dossier racine partagé `%LOCALAPPDATA%\\SmartPlanner\\credentials.json` (fallback pour profils isolés)
+    3. Ressource embarquée / racine du projet (`sys._MEIPASS/credentials.json` ou `<repo>/credentials.json`)
     """
-    candidates = [
-        get_app_data_dir(data_dir) / "credentials.json",
-        get_resource_path("credentials.json"),
-    ]
-    for candidate in candidates:
+    active_dir = get_app_data_dir(data_dir)
+    raw_candidates: list[Path] = [active_dir / "credentials.json"]
+
+    # Fallback dossier racine partagé lorsque le profil est isolé sous `profiles/<id>`
+    if active_dir.parent.name == "profiles":
+        raw_candidates.append(active_dir.parent.parent / "credentials.json")
+
+    if data_dir is None:
+        raw_candidates.append(get_app_data_dir(None, profile="default") / "credentials.json")
+
+    raw_candidates.append(get_resource_path("credentials.json"))
+
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for candidate in raw_candidates:
+        key = str(candidate).lower()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(candidate)
+    return deduped
+
+
+def get_credentials_path(data_dir: Path | None = None) -> Path | None:
+    """Localise `credentials.json` (OAuth 2.0 Desktop App) avec repli partagé pour profils isolés."""
+    for candidate in get_credentials_search_paths(data_dir):
         if candidate.is_file():
             return candidate
     return None

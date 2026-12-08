@@ -2336,6 +2336,11 @@
       driveTabBtn.classList.toggle("hidden", !showDriveTab);
       driveTabBtn.hidden = !showDriveTab;
     }
+    if ($("groceries-page-subtitle")) {
+      $("groceries-page-subtitle").textContent = showDriveTab
+        ? "Tes courses de la semaine, ton panier Drive et tes rendez-vous."
+        : "Tes courses de la semaine et tes rendez-vous.";
+    }
     if (!showDriveTab && state.groceriesSubtab === "drive") {
       setGroceriesSubtab("list");
     }

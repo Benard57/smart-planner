@@ -1629,17 +1629,18 @@ select.input {
   background: transparent;
   border-left: 2px solid var(--border-strong);
   border-radius: 4px;
-  padding: 0 8px;
-  height: 28px;
+  padding: 4px 8px;
+  height: auto;
   min-height: 28px;
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  overflow: hidden;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  overflow: visible;
 }
 
 .event-pill.cat-commute .event-pill-top {
   flex-shrink: 0;
+  width: 100%;
 }
 
 .event-pill.cat-commute .event-time {
@@ -1652,9 +1653,14 @@ select.input {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
-  white-space: nowrap;
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.3;
+  word-break: break-word;
 }
 
 .event-pill.cat-commute .event-sub {
@@ -3142,20 +3148,20 @@ select.input {
   white-space: pre-line;
 }
 
-/* Trajets tram / marche condensés : 28px de haut, ligne grise discrète */
+/* Trajets tram / marche lisibles sur 2 lignes max sans troncature agressive */
 .commute-compact-line {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  height: 28px;
+  height: auto;
   min-height: 28px;
-  padding: 0 10px;
+  padding: 5px 10px;
   border-left: 2px solid var(--border-strong);
   border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.35;
 }
 
 .commute-compact-time {
@@ -3166,10 +3172,16 @@ select.input {
 }
 
 .commute-compact-label {
-  white-space: nowrap;
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
   color: var(--text-muted);
+  min-width: 0;
+  flex: 1;
 }
 
 .proactive-appts-card {
@@ -4027,6 +4039,7 @@ select.input {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -4034,6 +4047,35 @@ select.input {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.planning-side-drawer .routine-row {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.planning-side-drawer .routine-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.planning-side-drawer .routine-days-checks {
+  order: 3;
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+}
+
+.planning-side-drawer .routine-day-btn {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  font-size: 11px;
 }
 
 .drawer-section-head {

@@ -36,7 +36,7 @@ from src.models import (
     GoogleCalendarInfo,
     ValidatedProposedEvent,
 )
-from src.paths import get_credentials_path, get_token_path
+from src.paths import get_credentials_path, get_credentials_search_paths, get_token_path
 from src.services.ics_service import parse_uphf_event_metadata
 
 logger = logging.getLogger("smartplanner.google_calendar")
@@ -185,9 +185,10 @@ class GoogleCalendarService:
 
         creds_path = get_credentials_path(self._data_dir)
         if creds_path is None:
+            checked = ", ".join(str(p) for p in get_credentials_search_paths(self._data_dir))
             raise MissingCredentialsError(
                 "Fichier credentials.json introuvable. Placez vos identifiants Google OAuth "
-                "(Application de bureau) à la racine du projet ou dans %LOCALAPPDATA%\\SmartPlanner."
+                f"(Application de bureau) dans l'un de ces emplacements vérifiés : {checked}"
             )
 
         logger.info("Lancement de l'authentification OAuth 2.0 depuis %s", creds_path)
