@@ -678,7 +678,7 @@ class SmartPlannerBridge:
             upcoming_14d.sort(key=lambda item: (item["start_iso"], item["end_iso"], item["title"]))
 
         upcoming_free_slots: list[dict[str, Any]] = []
-        for fs in free_slots[:12]:
+        for fs in free_slots[:36]:
             fs_s = fs.start.astimezone(tz)
             fs_e = fs.end.astimezone(tz)
             cancelled_titles = []
@@ -1692,6 +1692,7 @@ class SmartPlannerBridge:
         slot_start_iso: str,
         slot_end_iso: str = "",
         duration_minutes: int | None = None,
+        allow_overflow: bool = False,
     ) -> dict[str, Any]:
         """Place directement une tâche dans un créneau libre (complet ou partiel avec durée restante conservée)."""
         try:
@@ -1750,36 +1751,40 @@ class SmartPlannerBridge:
                     return _err("Tâche introuvable.")
 
                 # Validation via la source de vérité unique `compute_free_gaps_for_day`
-                day_gaps = compute_free_gaps_for_day(
-                    start_dt.date(),
-                    events=self._events,
-                    config=self._config,
-                    proposals=self._proposals,
-                    now=None,
-                    transvilles_service=self._transvilles_service,
-                    round_start=False,
-                )
-                containing_gap = next(
-                    (g for g in day_gaps if g.start.astimezone(tz) <= start_dt < g.end.astimezone(tz)),
-                    None,
-                )
-                if containing_gap is None:
-                    return _err("Ce créneau n'est plus libre.")
-
-                effective_slot_end = containing_gap.end.astimezone(tz)
-                if slot_end_dt is not None and slot_end_dt > start_dt:
-                    effective_slot_end = min(effective_slot_end, slot_end_dt)
-
-                max_avail = int((effective_slot_end - start_dt).total_seconds() // 60)
-                if max_avail < 10:
-                    return _err("Ce créneau est trop court pour placer une tâche.")
-
                 requested_dur = (
                     max(10, min(480, int(duration_minutes)))
                     if duration_minutes not in (None, "", 0)
                     else task_total_dur
                 )
-                placed_dur = min(requested_dur, max_avail)
+                if allow_overflow:
+                    # Placement libre demandé explicitement par l'utilisateur : pas de découpage forcé
+                    placed_dur = requested_dur
+                else:
+                    day_gaps = compute_free_gaps_for_day(
+                        start_dt.date(),
+                        events=self._events,
+                        config=self._config,
+                        proposals=self._proposals,
+                        now=None,
+                        transvilles_service=self._transvilles_service,
+                        round_start=False,
+                    )
+                    containing_gap = next(
+                        (g for g in day_gaps if g.start.astimezone(tz) <= start_dt < g.end.astimezone(tz)),
+                        None,
+                    )
+                    if containing_gap is None:
+                        return _err("Ce créneau n'est plus libre.")
+
+                    effective_slot_end = containing_gap.end.astimezone(tz)
+                    if slot_end_dt is not None and slot_end_dt > start_dt:
+                        effective_slot_end = min(effective_slot_end, slot_end_dt)
+
+                    max_avail = int((effective_slot_end - start_dt).total_seconds() // 60)
+                    if max_avail < 10:
+                        return _err("Ce créneau est trop court pour placer une tâche.")
+
+                    placed_dur = min(requested_dur, max_avail)
                 end_dt = start_dt + timedelta(minutes=placed_dur)
                 remaining_after = max(0, task_total_dur - placed_dur)
 
@@ -2224,6 +2229,7 @@ class SmartPlannerBridge:
         item_kind: str = "proposal",
         payload: dict[str, Any] | None = None,
         target_slot_start_iso: str = "",
+        target_duration_minutes: int | None = None,
     ) -> dict[str, Any]:
         """Déplace (sans jamais dupliquer) un placement vers le prochain créneau compatible ou un trou choisi.
 
@@ -2338,15 +2344,16 @@ class SmartPlannerBridge:
                 # Exclure le placement lui-même des événements existants pour calculer sa nouvelle position
                 events_without_self = [e for e in self._events if e.id != clean_id]
 
+                eff_dur = duration_minutes
                 if chosen_start_raw:
-                    # Mode « Choisir… » : placement direct dans le trou choisi
+                    # Mode « Choisir… » : placement direct dans le créneau libre choisi (ajusté si le trou est plus court)
                     new_s = datetime.fromisoformat(chosen_start_raw.replace("Z", "+00:00"))
                     new_s = new_s.replace(tzinfo=tz) if new_s.tzinfo is None else new_s.astimezone(tz)
-                    new_e = new_s + timedelta(minutes=duration_minutes)
-                    if deadline_dt is not None and new_e > deadline_dt:
-                        return _err(
-                            f"Ce créneau dépasse l'échéance ({deadline_dt.strftime('%d/%m %H:%M')}) pour « {title} »."
-                        )
+                    explicit_dur = (
+                        max(10, min(480, int(target_duration_minutes)))
+                        if target_duration_minutes not in (None, "", 0)
+                        else None
+                    )
                     day_gaps = compute_free_gaps_for_day(
                         new_s.date(),
                         events=events_without_self,
@@ -2356,13 +2363,30 @@ class SmartPlannerBridge:
                         transvilles_service=self._transvilles_service,
                         round_start=False,
                     )
-                    fitting_gap = next(
-                        (g for g in day_gaps if g.start.astimezone(tz) <= new_s and new_e <= g.end.astimezone(tz)),
+                    containing_gap = next(
+                        (g for g in day_gaps if g.start.astimezone(tz) <= new_s < g.end.astimezone(tz)),
                         None,
                     )
-                    if fitting_gap is None:
-                        return _err("Le créneau choisi n'est pas libre ou est trop court pour cette tâche.")
-                    new_slot_id = fitting_gap.slot_id
+                    if containing_gap is not None:
+                        avail_min = int((containing_gap.end.astimezone(tz) - new_s).total_seconds() // 60)
+                        if explicit_dur is not None:
+                            eff_dur = explicit_dur
+                        elif duration_minutes <= avail_min:
+                            eff_dur = duration_minutes
+                        else:
+                            eff_dur = max(10, avail_min)
+                        new_slot_id = containing_gap.slot_id
+                    elif explicit_dur is not None:
+                        eff_dur = explicit_dur
+                        new_slot_id = "MANUAL_MOVE"
+                    else:
+                        return _err("Le créneau choisi n'est pas libre.")
+
+                    new_e = new_s + timedelta(minutes=eff_dur)
+                    if deadline_dt is not None and new_e > deadline_dt:
+                        return _err(
+                            f"Ce créneau dépasse l'échéance ({deadline_dt.strftime('%d/%m %H:%M')}) pour « {title} »."
+                        )
                 else:
                     # Mode « Prochain créneau compatible »
                     rescheduled, message = postpone_proposed_event(
@@ -2427,6 +2451,7 @@ class SmartPlannerBridge:
                             "start_iso": new_s.isoformat(),
                             "end_iso": new_e.isoformat(),
                             "description": origin_desc,
+                            "placed_minutes": eff_dur,
                         }
                     )
                     updated_locals = [

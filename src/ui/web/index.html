@@ -650,21 +650,29 @@
           <div class="card composer-card">
             <div class="grocery-add-row">
               <div class="grocery-field">
-                <label class="field-label" for="grocery-item-input">Article</label>
+                <label class="field-label" for="grocery-item-input">Article ou action</label>
                 <input
                   type="text"
                   id="grocery-item-input"
                   class="input"
-                  placeholder="Article (ex : Poulet, Beurre, Steaks hachés)"
+                  placeholder="Article ou action (ex : Poulet, Récupérer colis, Acheter piles…)"
                   autocomplete="off"
                 />
               </div>
               <div class="grocery-field">
-                <label class="field-label" for="grocery-store-select">Magasin</label>
+                <label class="field-label" for="grocery-store-select">Magasin / Lieu</label>
                 <select id="grocery-store-select" class="input"></select>
+                <input
+                  type="text"
+                  id="grocery-store-custom"
+                  class="input hidden"
+                  style="margin-top: 6px;"
+                  placeholder="Nom libre du magasin ou lieu (ex : Action, Pharmacie, Poste…)"
+                  autocomplete="off"
+                />
               </div>
               <div class="grocery-field">
-                <label class="field-label" for="grocery-qty-input">Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)</label>
+                <label class="field-label" for="grocery-qty-input">Quantité / Détail (optionnel)</label>
                 <input
                   type="text"
                   id="grocery-qty-input"
@@ -864,7 +872,7 @@
               </div>
               <div class="field" style="width: 120px;">
                 <label for="appt-duration-input">Durée (min)</label>
-                <input type="number" id="appt-duration-input" class="input" min="15" max="240" step="5" value="45" />
+                <input type="number" id="appt-duration-input" class="input" min="5" max="480" step="5" value="45" />
               </div>
               <button class="btn btn-primary" id="btn-add-appointment-req" type="button" style="align-self: end;" disabled title="Indique un intitulé de rendez-vous">+ Enregistrer la demande</button>
             </div>
@@ -878,8 +886,8 @@
                     <input type="text" id="appt-provider-input" class="input" placeholder="Ex : Institut Valenciennes" />
                   </div>
                   <div class="field">
-                    <label for="appt-url-input">URL de réservation</label>
-                    <input type="url" id="appt-url-input" class="input" placeholder="https://www.planity.com/..." />
+                    <label for="appt-url-input">URL ou note de réservation</label>
+                    <input type="text" id="appt-url-input" class="input" placeholder="https://www.planity.com/... ou numéro / note libre" />
                   </div>
                 </div>
 

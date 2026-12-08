@@ -1216,7 +1216,7 @@ class AppointmentRequest(BaseModel):
     provider_name: str = ""
     service_label: str = ""
     booking_url: str = ""
-    duration_minutes: Annotated[int, Field(ge=15, le=240)] = 45
+    duration_minutes: Annotated[int, Field(ge=5, le=480)] = 45
     target_window_days: Annotated[int, Field(ge=1, le=60)] = 14
     user_identity: UserIdentity | None = None
     no_courses_same_day: bool = True

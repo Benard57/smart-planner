@@ -306,3 +306,123 @@ def test_postpone_wording_missed_only_when_slot_is_in_past() -> None:
     )
     assert ev_past is not None
     assert "créneau manqué" in ev_past.description.lower()
+
+
+def test_postpone_to_shorter_following_free_slot_frees_old_slot_without_missed_wording(tmp_path: Path) -> None:
+    """Cas Chloé : déplacer '16:00–18:00 · faire cv' vers '18:00–19:30' (1h30) ou '20:30–21:30' (1h) fonctionne sur place."""
+    bridge = _make_bridge(tmp_path)
+    future_day = (datetime.now(TZ) + timedelta(days=2)).date()
+    orig_start = datetime(future_day.year, future_day.month, future_day.day, 16, 0, tzinfo=TZ)
+    orig_end = datetime(future_day.year, future_day.month, future_day.day, 18, 0, tzinfo=TZ)
+
+    # Dîner ou événement bloquant 19:30–20:30 pour reproduire exactement les trous 18:00–19:30 (1h30) et 20:30–21:30 (1h)
+    dinner_blocker = CalendarEvent(
+        id="dinner-blk",
+        title="Dîner",
+        start=datetime(future_day.year, future_day.month, future_day.day, 19, 30, tzinfo=TZ),
+        end=datetime(future_day.year, future_day.month, future_day.day, 20, 30, tzinfo=TZ),
+        source="google_personal",
+    )
+    ev = LocalConfirmedEvent(
+        id="local-cv-1",
+        title="faire cv",
+        start_iso=orig_start.isoformat(),
+        end_iso=orig_end.isoformat(),
+        task_id="task-cv-1",
+        original_task_text="faire cv",
+        original_duration_minutes=120,
+        placed_minutes=120,
+    )
+    bridge._has_synced_once = True
+    bridge._events = [dinner_blocker]
+    bridge._config.local_confirmed_events = [ev]
+    bridge._config_manager.save(bridge._config)
+
+    # 1. Déplacement vers 18:00–19:30 (1h30) : s'ajuste proprement à 90 min, 0 doublon, pas de faux "créneau manqué"
+    slot_1800 = datetime(future_day.year, future_day.month, future_day.day, 18, 0, tzinfo=TZ)
+    res1 = bridge.postpone_task("local-cv-1", "local_confirmed", None, slot_1800.isoformat())
+    assert res1["ok"] is True
+    assert len(bridge._config.local_confirmed_events) == 1
+    moved1 = bridge._config.local_confirmed_events[0]
+    assert moved1.id == "local-cv-1"
+    assert datetime.fromisoformat(moved1.start_iso) == slot_1800
+    assert datetime.fromisoformat(moved1.end_iso) == datetime(future_day.year, future_day.month, future_day.day, 19, 30, tzinfo=TZ)
+    assert "créneau manqué" not in moved1.description.lower()
+    assert "reporté depuis" in moved1.description.lower()
+
+    # L'ancien créneau 16:00–18:00 est bien redevenu libre dans l'agenda recalculé
+    agenda_gaps = res1["data"]["agenda"]["upcoming_free_slots"]
+    assert any(
+        datetime.fromisoformat(g["start_iso"]) <= orig_start and datetime.fromisoformat(g["end_iso"]) >= orig_end
+        for g in agenda_gaps
+    )
+
+    # 2. Déplacement vers 20:30–21:30 (1h)
+    slot_2030 = datetime(future_day.year, future_day.month, future_day.day, 20, 30, tzinfo=TZ)
+    res2 = bridge.postpone_task("local-cv-1", "local_confirmed", None, slot_2030.isoformat())
+    assert res2["ok"] is True
+    assert len(bridge._config.local_confirmed_events) == 1
+    moved2 = bridge._config.local_confirmed_events[0]
+    assert datetime.fromisoformat(moved2.start_iso) == slot_2030
+    assert datetime.fromisoformat(moved2.end_iso) == datetime(future_day.year, future_day.month, future_day.day, 21, 30, tzinfo=TZ)
+
+
+def test_free_placement_allows_user_duration_without_forced_split(tmp_path: Path) -> None:
+    """Avec allow_overflow=True, la durée choisie librement par Chloé est placée sans découpage imposé."""
+    bridge = _make_bridge(tmp_path)
+    task = TaskInput(
+        id="task-free-1",
+        raw_text="faire cv",
+        duration_minutes=120,
+        status="pending",
+    )
+    bridge._config.todo_tasks = [task]
+    bridge._config_manager.save(bridge._config)
+
+    res = bridge.assign_task_to_free_slot(
+        task.model_dump(mode="json"),
+        _dt(2026, 12, 10, 18, 0).isoformat(),
+        _dt(2026, 12, 10, 19, 30).isoformat(),
+        120,
+        True,
+    )
+    assert res["ok"] is True
+    assert res["data"]["placed_minutes"] == 120
+    assert res["data"]["remaining_minutes"] == 0
+    assert len(bridge._config.todo_tasks) == 0
+    assert len(bridge._config.local_confirmed_events) == 1
+    placed = bridge._config.local_confirmed_events[0]
+    assert datetime.fromisoformat(placed.start_iso) == _dt(2026, 12, 10, 18, 0)
+    assert datetime.fromisoformat(placed.end_iso) == _dt(2026, 12, 10, 20, 0)
+
+
+def test_groceries_and_appointments_accept_free_store_actions_and_unrestricted_text(tmp_path: Path) -> None:
+    """Courses & RDV acceptent un magasin libre, une action libre, et des notes/durées sans restriction artificielle."""
+    bridge = _make_bridge(tmp_path)
+
+    g_res = bridge.save_grocery_items(
+        [
+            {"name": "Récupérer colis Vinted + piles AAA", "store": "Action", "quantity": "rayon caisse"},
+            {"name": "Déposer ordonnance", "store": "Pharmacie du centre", "quantity": ""},
+        ]
+    )
+    assert g_res["ok"] is True
+    saved_items = g_res["data"]["grocery_items"]
+    assert len(saved_items) == 2
+    assert saved_items[0]["store"] == "Action"
+    assert saved_items[0]["name"] == "Récupérer colis Vinted + piles AAA"
+    assert saved_items[1]["store"] == "Pharmacie du centre"
+
+    appt_res = bridge.save_appointment_requests(
+        [
+            {
+                "title": "Retrait lunettes",
+                "provider_name": "Opticien centre",
+                "booking_url": "appeler le 03 27 00 00 00",
+                "duration_minutes": 10,
+            }
+        ]
+    )
+    assert appt_res["ok"] is True
+    assert appt_res["data"]["appointment_requests"][0]["duration_minutes"] == 10
+    assert appt_res["data"]["appointment_requests"][0]["booking_url"] == "appeler le 03 27 00 00 00"

@@ -1546,9 +1546,54 @@
     }
   }
 
-  async function handlePostponeItem(itemId, itemKind, payload = null, targetSlotStartIso = "") {
+  function collectAvailableFreeSlots(afterIso = null) {
+    const byStart = new Map();
+    const pushSlot = (fs) => {
+      if (!fs || !fs.start_iso || !fs.end_iso) return;
+      const key = String(fs.start_iso);
+      if (!byStart.has(key)) {
+        const startHHMM = String(fs.start_iso).slice(11, 16);
+        const endHHMM = String(fs.end_iso).slice(11, 16);
+        const durMin = Number(fs.duration_minutes || 0);
+        const dayLbl = fs.day_label || (() => {
+          const d = new Date(fs.start_iso);
+          if (Number.isNaN(d.getTime())) return String(fs.start_iso).slice(0, 10);
+          return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "short" });
+        })();
+        byStart.set(key, {
+          start_iso: fs.start_iso,
+          end_iso: fs.end_iso,
+          day_label: dayLbl,
+          time_label: fs.time_label || `${startHHMM}–${endHHMM}`,
+          duration_minutes: durMin,
+          duration_label: fs.duration_label || (durMin >= 60 ? `${Math.floor(durMin / 60)}h${durMin % 60 ? String(durMin % 60).padStart(2, "0") : ""}` : `${durMin} min`),
+        });
+      }
+    };
+
+    if (state.agenda && Array.isArray(state.agenda.week_free_slots)) {
+      state.agenda.week_free_slots.forEach(pushSlot);
+    }
+    if (state.agenda && Array.isArray(state.agenda.upcoming_free_slots)) {
+      state.agenda.upcoming_free_slots.forEach(pushSlot);
+    }
+
+    let list = Array.from(byStart.values()).sort((a, b) => new Date(a.start_iso) - new Date(b.start_iso));
+    if (afterIso) {
+      const refMs = new Date(afterIso).getTime();
+      if (!Number.isNaN(refMs)) {
+        const following = list.filter((s) => new Date(s.start_iso).getTime() >= refMs);
+        if (following.length > 0) {
+          list = following;
+        }
+      }
+    }
+    return list;
+  }
+
+  async function handlePostponeItem(itemId, itemKind, payload = null, targetSlotStartIso = "", targetDurationMinutes = null) {
     try {
-      const data = await callApi("postpone_task", itemId, itemKind, payload, targetSlotStartIso || "");
+      const data = await callApi("postpone_task", itemId, itemKind, payload, targetSlotStartIso || "", targetDurationMinutes);
       if (Array.isArray(data.proposed_events)) {
         state.proposals = data.proposed_events;
       }
@@ -1598,24 +1643,28 @@
     const bodyEl = $("quick-modal-body");
     if (!bd || !titleEl || !bodyEl) return;
 
-    const slots = (state.agenda && Array.isArray(state.agenda.upcoming_free_slots))
-      ? state.agenda.upcoming_free_slots
-      : [];
+    const blockDur = (meta.start_iso && meta.end_iso)
+      ? Math.max(10, Math.round((new Date(meta.end_iso) - new Date(meta.start_iso)) / 60000))
+      : 60;
+    const slots = collectAvailableFreeSlots(meta.end_iso || meta.start_iso || null);
     const slotBtnsHtml = slots.length > 0
       ? slots
-          .slice(0, 10)
-          .map(
-            (fs) => `
+          .slice(0, 20)
+          .map((fs) => {
+            const durText = fs.duration_minutes < blockDur
+              ? `${fs.duration_label} · ajusté à ${fs.duration_label}`
+              : fs.duration_label;
+            return `
               <button
                 class="free-slot-pick-btn"
                 type="button"
                 data-postpone-target-start="${escapeHtml(fs.start_iso)}"
               >
                 <span>${escapeHtml(fs.day_label || "")} · ${escapeHtml(fs.time_label || "")}</span>
-                <span class="hint-text">${escapeHtml(fs.duration_label || `${fs.duration_minutes} min`)}</span>
+                <span class="hint-text">${escapeHtml(durText)}</span>
               </button>
-            `
-          )
+            `;
+          })
           .join("")
       : `<div class="hint-text">Aucun autre créneau libre disponible.</div>`;
 
@@ -1625,7 +1674,7 @@
         <button class="btn btn-primary" type="button" id="qm-postpone-next">Prochain créneau compatible</button>
       </div>
       <div class="field">
-        <label>Ou choisir un créneau libre</label>
+        <label>Ou choisir un créneau libre suivant</label>
         <div class="free-slot-popover-list" id="qm-postpone-slots-list">${slotBtnsHtml}</div>
       </div>
     `;
@@ -1659,14 +1708,56 @@
     const dateVal = meta.start_iso ? String(meta.start_iso).slice(0, 10) : todayIso;
     const startVal = meta.start_iso ? String(meta.start_iso).slice(11, 16) : "14:00";
     const endVal = meta.end_iso ? String(meta.end_iso).slice(11, 16) : "15:00";
+    const toMins = (hhmm) => {
+      const [h, m] = String(hhmm || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
+      return h * 60 + m;
+    };
+    const fromMins = (total) => {
+      const clamped = Math.max(0, Math.min(23 * 60 + 55, total));
+      return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
+    };
+    const initialDur = Math.max(10, toMins(endVal) - toMins(startVal));
+    const freeSlots = collectAvailableFreeSlots(null).slice(0, 12);
+    const freeSlotsHtml = freeSlots.length > 0
+      ? `
+        <div class="field" style="margin-top: 10px;">
+          <label>Ou déplacer sur un créneau libre</label>
+          <div class="free-slot-popover-list" id="qm-ev-free-slots">
+            ${freeSlots
+              .map(
+                (fs) => `
+                  <button
+                    class="free-slot-pick-btn"
+                    type="button"
+                    data-pick-edit-date="${escapeHtml(String(fs.start_iso).slice(0, 10))}"
+                    data-pick-edit-start="${escapeHtml(String(fs.start_iso).slice(11, 16))}"
+                    data-pick-edit-end="${escapeHtml(String(fs.end_iso).slice(11, 16))}"
+                    data-pick-edit-dur="${escapeHtml(fs.duration_minutes)}"
+                  >
+                    <span>${escapeHtml(fs.day_label)} · ${escapeHtml(fs.time_label)}</span>
+                    <span class="hint-text">${escapeHtml(fs.duration_label)}</span>
+                  </button>
+                `
+              )
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
 
     titleEl.textContent = `Modifier l'horaire — ${meta.title || "Événement"}`;
     bodyEl.innerHTML = `
-      <div class="quick-modal-row-3">
+      <div class="quick-modal-row-2">
         <div class="field">
           <label for="qm-ev-date">Date</label>
           <input type="date" id="qm-ev-date" class="input" value="${escapeHtml(dateVal)}" />
         </div>
+        <div class="field">
+          <label for="qm-ev-dur">Durée (min)</label>
+          <input type="number" id="qm-ev-dur" class="input" min="10" max="480" step="5" value="${escapeHtml(initialDur)}" />
+        </div>
+      </div>
+      <div class="quick-modal-row-2" style="margin-top: 8px;">
         <div class="field">
           <label for="qm-ev-start">Début</label>
           <input type="time" id="qm-ev-start" class="input" value="${escapeHtml(startVal)}" />
@@ -1676,6 +1767,7 @@
           <input type="time" id="qm-ev-end" class="input" value="${escapeHtml(endVal)}" />
         </div>
       </div>
+      ${freeSlotsHtml}
       <div class="quick-modal-actions">
         <button class="btn btn-ghost" type="button" id="qm-ev-cancel">Annuler</button>
         <button class="btn btn-primary" type="button" id="qm-ev-save">Enregistrer</button>
@@ -1683,14 +1775,48 @@
     `;
     bd.classList.remove("hidden");
 
+    const dateInp = bodyEl.querySelector("#qm-ev-date");
+    const startInp = bodyEl.querySelector("#qm-ev-start");
+    const endInp = bodyEl.querySelector("#qm-ev-end");
+    const durInp = bodyEl.querySelector("#qm-ev-dur");
+
+    startInp.addEventListener("change", () => {
+      const dur = parseInt(durInp.value, 10) || initialDur;
+      if (dur >= 10) endInp.value = fromMins(toMins(startInp.value) + dur);
+    });
+    durInp.addEventListener("change", () => {
+      const dur = Math.max(10, Math.min(480, parseInt(durInp.value, 10) || initialDur));
+      durInp.value = String(dur);
+      endInp.value = fromMins(toMins(startInp.value) + dur);
+    });
+    endInp.addEventListener("change", () => {
+      const diff = toMins(endInp.value) - toMins(startInp.value);
+      if (diff >= 10) durInp.value = String(diff);
+    });
+
+    const freeSlotsList = bodyEl.querySelector("#qm-ev-free-slots");
+    if (freeSlotsList) {
+      freeSlotsList.addEventListener("click", (ev) => {
+        const pick = ev.target.closest("button[data-pick-edit-start]");
+        if (!pick) return;
+        const slotDur = parseInt(pick.dataset.pickEditDur, 10) || initialDur;
+        const currentDur = parseInt(durInp.value, 10) || initialDur;
+        const chosenDur = Math.min(currentDur, slotDur);
+        dateInp.value = pick.dataset.pickEditDate;
+        startInp.value = pick.dataset.pickEditStart;
+        durInp.value = String(chosenDur);
+        endInp.value = fromMins(toMins(pick.dataset.pickEditStart) + chosenDur);
+      });
+    }
+
     const cancelBtn = bodyEl.querySelector("#qm-ev-cancel");
     if (cancelBtn) cancelBtn.addEventListener("click", closeQuickModal);
     const saveBtn = bodyEl.querySelector("#qm-ev-save");
     if (saveBtn) {
       saveBtn.addEventListener("click", async () => {
-        const d = bodyEl.querySelector("#qm-ev-date").value;
-        const s = bodyEl.querySelector("#qm-ev-start").value;
-        const e = bodyEl.querySelector("#qm-ev-end").value;
+        const d = dateInp.value;
+        const s = startInp.value;
+        const e = endInp.value;
         if (!d || !s || !e) {
           showToast("Renseigne la date, le début et la fin.", "warn");
           return;
@@ -2739,15 +2865,59 @@
     { name: "Lidl", area: "Valenciennes / Saint-Waast (Rue Ernest Macarez)" },
   ];
 
-  function populateStoreSelect() {
+  function populateStoreSelect(selectedStore = null) {
     const sel = $("grocery-store-select");
+    const customInp = $("grocery-store-custom");
     if (!sel) return;
-    const stores = state.favoriteStores && state.favoriteStores.length > 0
+    const prevVal = selectedStore !== null ? selectedStore : sel.value;
+    const baseStores = state.favoriteStores && state.favoriteStores.length > 0
       ? state.favoriteStores
       : STORE_PRESETS;
-    sel.innerHTML = stores
-      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}${s.area ? ` — ${escapeHtml(s.area)}` : ""}</option>`)
-      .join("");
+    const seen = new Set();
+    const options = [];
+    baseStores.forEach((s) => {
+      const name = String(s.name || "").trim();
+      if (!name || seen.has(name.toLowerCase())) return;
+      seen.add(name.toLowerCase());
+      options.push(`<option value="${escapeHtml(name)}">${escapeHtml(name)}${s.area ? ` — ${escapeHtml(s.area)}` : ""}</option>`);
+    });
+    (state.groceryItems || []).forEach((item) => {
+      const name = String(item.store || "").trim();
+      if (!name || seen.has(name.toLowerCase())) return;
+      seen.add(name.toLowerCase());
+      options.push(`<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`);
+    });
+    options.push(`<option value="__custom__">+ Autre magasin / lieu (libre)…</option>`);
+    sel.innerHTML = options.join("");
+    if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+    if (customInp) {
+      customInp.classList.toggle("hidden", sel.value !== "__custom__");
+    }
+  }
+
+  function focusAddInStore(storeName) {
+    const cleanStore = String(storeName || "").trim();
+    const sel = $("grocery-store-select");
+    const customInp = $("grocery-store-custom");
+    const itemInp = $("grocery-item-input");
+    if (sel && cleanStore) {
+      if (!Array.from(sel.options).some((o) => o.value === cleanStore)) {
+        const opt = document.createElement("option");
+        opt.value = cleanStore;
+        opt.textContent = cleanStore;
+        const customOpt = sel.querySelector('option[value="__custom__"]');
+        if (customOpt) sel.insertBefore(opt, customOpt);
+        else sel.appendChild(opt);
+      }
+      sel.value = cleanStore;
+      if (customInp) customInp.classList.add("hidden");
+    }
+    if (itemInp) {
+      itemInp.focus();
+      itemInp.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }
 
   const GROCERY_AISLE_ORDER = ["Frais", "Épicerie", "Hygiène", "Autre"];
@@ -2864,7 +3034,7 @@
 
   function addGroceryItem(name, store, quantity = "") {
     const cleanName = String(name || "").trim();
-    const cleanStore = String(store || "").trim() || "Otera";
+    const cleanStore = String(store || "").trim() || "Libre";
     const cleanQty = String(quantity || "").trim();
     if (!cleanName) return;
 
@@ -2876,6 +3046,7 @@
       aisle: classifyGroceryAisle(cleanName, cleanStore),
       checked: false,
     });
+    populateStoreSelect(cleanStore);
     recordGroceryHistory(cleanName, cleanStore, cleanQty);
     renderGroceryQuickAdds();
     renderGroceryList();
@@ -2972,11 +3143,17 @@
           `;
         })
         .join("");
+      const addInStoreBtn = state.groceryGroupMode === "store"
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-add-in-store="${escapeHtml(groupName)}" title="Ajouter un article ou une action dans ce magasin">+ Ajouter</button>`
+        : "";
       groupBlocks.push(`
         <div class="grocery-group">
           <div class="grocery-group-heading">
             <span>${escapeHtml(groupName)}</span>
-            <span>${items.length}</span>
+            <div class="btn-group">
+              ${addInStoreBtn}
+              <span>${items.length}</span>
+            </div>
           </div>
           ${rowsHtml}
         </div>
@@ -3032,7 +3209,10 @@
           <div class="grocery-stop-card">
             <div class="grocery-stop-header">
               <span class="grocery-stop-name">${escapeHtml(stop.order_index)}. ${escapeHtml(stop.store)}</span>
-              <span class="pill pill-courses">${escapeHtml(stop.estimated_travel_minutes)}m trajet · ${escapeHtml(stop.estimated_shop_minutes)}m</span>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" type="button" data-add-in-store="${escapeHtml(stop.store)}" title="Ajouter un article ou une action dans ce magasin">+ Ajouter</button>
+                <span class="pill pill-courses">${escapeHtml(stop.estimated_travel_minutes)}m trajet · ${escapeHtml(stop.estimated_shop_minutes)}m</span>
+              </div>
             </div>
             ${stop.address_hint ? `<div class="hint-text">${escapeHtml(stop.address_hint)}</div>` : ""}
             ${aislesHtml}
@@ -4375,34 +4555,55 @@
     const bodyEl = $("quick-modal-body");
     if (!bd || !titleEl || !bodyEl) return;
 
-    const datePart = String(startIso || "").slice(0, 10);
-    const gapStartHHMM = String(startIso || "").slice(11, 16) || "14:00";
-    const gapEndHHMM = String(endIso || "").slice(11, 16) || "15:00";
-    const tzSuffix = String(startIso || "").slice(19) || "";
+    let activeStartIso = startIso;
+    let activeEndIso = endIso;
+    let activeGapDur = Math.max(10, Number(gapDurationMin || 30));
     const taskDur = getTaskRemainingDuration(taskObj);
-    const defaultDur = Math.min(taskDur, Math.max(10, Number(gapDurationMin || 30)));
+    const defaultDur = Math.min(taskDur, activeGapDur);
 
     const toMins = (hhmm) => {
       const [h, m] = String(hhmm || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
       return h * 60 + m;
     };
-    const gapStartM = toMins(gapStartHHMM);
-    const gapEndM = toMins(gapEndHHMM);
+    const allSlots = collectAvailableFreeSlots(null).slice(0, 16);
+    const slotOptionsHtml = allSlots
+      .map((fs) => {
+        const isSel = fs.start_iso === activeStartIso ? "selected" : "";
+        return `<option value="${escapeHtml(fs.start_iso)}" data-end="${escapeHtml(fs.end_iso)}" data-dur="${escapeHtml(fs.duration_minutes)}" ${isSel}>${escapeHtml(fs.day_label)} · ${escapeHtml(fs.time_label)} (${escapeHtml(fs.duration_label)})</option>`;
+      })
+      .join("");
+
+    const gapStartHHMM = String(activeStartIso || "").slice(11, 16) || "14:00";
+    const gapEndHHMM = String(activeEndIso || "").slice(11, 16) || "15:00";
 
     titleEl.textContent = `Placer « ${taskObj.raw_text} »`;
     bodyEl.innerHTML = `
-      <div class="hint-text" style="margin-bottom:8px;">
-        Créneau disponible : ${escapeHtml(gapStartHHMM)} – ${escapeHtml(gapEndHHMM)} (${escapeHtml(gapDurationMin)} min)
-      </div>
+      ${allSlots.length > 1 ? `
+        <div class="field" style="margin-bottom:8px;">
+          <label for="qm-place-slot-select">Créneau libre</label>
+          <select id="qm-place-slot-select" class="input">${slotOptionsHtml}</select>
+        </div>
+      ` : `
+        <div class="hint-text" style="margin-bottom:8px;">
+          Créneau disponible : ${escapeHtml(gapStartHHMM)} – ${escapeHtml(gapEndHHMM)} (${escapeHtml(activeGapDur)} min)
+        </div>
+      `}
       <div class="quick-modal-row-2">
         <div class="field">
           <label for="qm-place-start">Début</label>
-          <input type="time" id="qm-place-start" class="input" value="${escapeHtml(gapStartHHMM)}" min="${escapeHtml(gapStartHHMM)}" max="${escapeHtml(gapEndHHMM)}" />
+          <input type="time" id="qm-place-start" class="input" value="${escapeHtml(gapStartHHMM)}" />
         </div>
         <div class="field">
           <label for="qm-place-dur">Durée (min)</label>
-          <input type="number" id="qm-place-dur" class="input" min="10" max="${escapeHtml(gapDurationMin)}" step="5" value="${escapeHtml(defaultDur)}" />
+          <input type="number" id="qm-place-dur" class="input" min="10" max="480" step="5" value="${escapeHtml(defaultDur)}" />
         </div>
+      </div>
+      <div class="btn-group" style="margin-top:8px; flex-wrap:wrap;" id="qm-place-dur-presets">
+        <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="30">30 min</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="45">45 min</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="60">1h</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="90">1h30</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="120">2h</button>
       </div>
       <div class="hint-text" id="qm-place-remaining-note" style="margin-top:8px;"></div>
       <div class="quick-modal-actions">
@@ -4412,31 +4613,28 @@
     `;
     bd.classList.remove("hidden");
 
+    const slotSel = bodyEl.querySelector("#qm-place-slot-select");
     const startInp = bodyEl.querySelector("#qm-place-start");
     const durInp = bodyEl.querySelector("#qm-place-dur");
+    const presetsEl = bodyEl.querySelector("#qm-place-dur-presets");
     const remNote = bodyEl.querySelector("#qm-place-remaining-note");
     const confirmBtn = bodyEl.querySelector("#qm-place-confirm");
     const cancelBtn = bodyEl.querySelector("#qm-place-cancel");
 
-    const syncBounds = () => {
-      let chosenStartM = toMins(startInp.value);
-      if (chosenStartM < gapStartM) {
-        chosenStartM = gapStartM;
-        startInp.value = gapStartHHMM;
-      }
-      const maxDur = Math.max(10, gapEndM - chosenStartM);
-      durInp.max = String(maxDur);
-      let chosenDur = parseInt(durInp.value, 10) || defaultDur;
-      if (chosenDur > maxDur) {
-        chosenDur = maxDur;
-        durInp.value = String(chosenDur);
-      }
-      if (chosenDur < 10) {
-        chosenDur = 10;
-        durInp.value = "10";
-      }
+    const refreshSummary = () => {
+      const gapStartM = toMins(String(activeStartIso || "").slice(11, 16) || "00:00");
+      const gapEndM = toMins(String(activeEndIso || "").slice(11, 16) || "23:59");
+      const chosenStartM = toMins(startInp.value);
+      const maxInGap = Math.max(0, gapEndM - chosenStartM);
+      const rawDur = parseInt(durInp.value, 10);
+      const chosenDur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : defaultDur;
+      const exceedsGap = chosenStartM < gapStartM || chosenDur > maxInGap;
       const rem = Math.max(0, taskDur - chosenDur);
-      if (rem > 0) {
+
+      if (exceedsGap) {
+        remNote.textContent = `Placement libre (${chosenDur} min à partir de ${startInp.value}) — sans découpage forcé.`;
+        confirmBtn.textContent = `Placer ${chosenDur} min`;
+      } else if (rem > 0) {
         remNote.textContent = `Il restera ${rem} min à planifier sur cette tâche (elle restera dans la liste).`;
         confirmBtn.textContent = `Placer ${chosenDur} min maintenant`;
       } else {
@@ -4444,23 +4642,49 @@
         confirmBtn.textContent = "Placer";
       }
     };
-    syncBounds();
-    startInp.addEventListener("change", syncBounds);
-    durInp.addEventListener("input", syncBounds);
+
+    if (slotSel) {
+      slotSel.addEventListener("change", () => {
+        const opt = slotSel.options[slotSel.selectedIndex];
+        if (!opt) return;
+        activeStartIso = opt.value;
+        activeEndIso = opt.dataset.end || activeEndIso;
+        activeGapDur = Math.max(10, parseInt(opt.dataset.dur, 10) || activeGapDur);
+        startInp.value = String(activeStartIso).slice(11, 16);
+        durInp.value = String(Math.min(taskDur, activeGapDur));
+        refreshSummary();
+      });
+    }
+    if (presetsEl) {
+      presetsEl.addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-dur-preset]");
+        if (!btn) return;
+        durInp.value = btn.dataset.durPreset;
+        refreshSummary();
+      });
+    }
+    refreshSummary();
+    startInp.addEventListener("change", refreshSummary);
+    durInp.addEventListener("input", refreshSummary);
     cancelBtn.addEventListener("click", closeQuickModal);
     confirmBtn.addEventListener("click", () => {
-      syncBounds();
+      const datePart = String(activeStartIso || "").slice(0, 10);
+      const tzSuffix = String(activeStartIso || "").slice(19) || "";
       const chosenStartIso = `${datePart}T${startInp.value}:00${tzSuffix}`;
-      const chosenDur = parseInt(durInp.value, 10) || defaultDur;
+      const chosenDur = Math.max(10, Math.min(480, parseInt(durInp.value, 10) || defaultDur));
+      const gapStartM = toMins(String(activeStartIso || "").slice(11, 16) || "00:00");
+      const gapEndM = toMins(String(activeEndIso || "").slice(11, 16) || "23:59");
+      const chosenStartM = toMins(startInp.value);
+      const allowOverflow = chosenStartM < gapStartM || chosenDur > Math.max(0, gapEndM - chosenStartM);
       closeQuickModal();
-      handleAssignTaskToFreeSlot(taskObj.id, chosenStartIso, endIso, chosenDur);
+      handleAssignTaskToFreeSlot(taskObj.id, chosenStartIso, activeEndIso, chosenDur, allowOverflow);
     });
   }
 
-  async function handleAssignTaskToFreeSlot(taskId, startIso, endIso, durationMinutes = null) {
+  async function handleAssignTaskToFreeSlot(taskId, startIso, endIso, durationMinutes = null, allowOverflow = false) {
     const taskObj = (state.tasks || []).find((t) => t.id === taskId) || taskId;
     try {
-      const data = await callApi("assign_task_to_free_slot", taskObj, startIso, endIso || "", durationMinutes);
+      const data = await callApi("assign_task_to_free_slot", taskObj, startIso, endIso || "", durationMinutes, allowOverflow);
       if (Array.isArray(data.todo_tasks)) {
         state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
       } else {
@@ -6170,13 +6394,39 @@
     const submitGroceryInput = () => {
       const inp = $("grocery-item-input");
       const qty = $("grocery-qty-input");
-      const store = $("grocery-store-select").value;
+      const storeSel = $("grocery-store-select");
+      const customStoreInp = $("grocery-store-custom");
+      let store = storeSel ? storeSel.value : "";
+      if (store === "__custom__") {
+        store = customStoreInp ? customStoreInp.value.trim() : "";
+        if (!store) store = "Libre";
+      }
       addGroceryItem(inp.value, store, qty.value);
       inp.value = "";
       qty.value = "";
+      if (customStoreInp && storeSel && storeSel.value !== "__custom__") {
+        customStoreInp.value = "";
+      }
       inp.focus();
     };
     $("btn-add-grocery").addEventListener("click", submitGroceryInput);
+    if ($("grocery-store-select")) {
+      $("grocery-store-select").addEventListener("change", () => {
+        const customInp = $("grocery-store-custom");
+        if (!customInp) return;
+        const isCustom = $("grocery-store-select").value === "__custom__";
+        customInp.classList.toggle("hidden", !isCustom);
+        if (isCustom) customInp.focus();
+      });
+    }
+    if ($("grocery-store-custom")) {
+      $("grocery-store-custom").addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitGroceryInput();
+        }
+      });
+    }
     $("grocery-item-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
@@ -6218,11 +6468,21 @@
         if ($("grocery-item-input")) $("grocery-item-input").focus();
         return;
       }
+      const addStoreBtn = ev.target.closest("button[data-add-in-store]");
+      if (addStoreBtn) {
+        focusAddInStore(addStoreBtn.dataset.addInStore);
+        return;
+      }
       const del = ev.target.closest("button[data-grocery-del]");
       if (del) removeGroceryItem(del.dataset.groceryDel);
     });
     $("btn-optimize-groceries").addEventListener("click", handleOptimizeGroceries);
     $("groceries-plan-container").addEventListener("click", (ev) => {
+      const addStoreBtn = ev.target.closest("button[data-add-in-store]");
+      if (addStoreBtn) {
+        focusAddInStore(addStoreBtn.dataset.addInStore);
+        return;
+      }
       const btn = ev.target.closest(".btn-confirm-grocery-slot");
       if (btn) handleConfirmGrocerySlot(parseInt(btn.dataset.slotIdx, 10));
     });
