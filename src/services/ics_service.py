@@ -517,6 +517,7 @@ class ICSService:
             events.append(
                 CalendarEvent(
                     id=event_id,
+                    ics_uid=uid or None,
                     title=meta.title,
                     start=start_dt,
                     end=end_dt,

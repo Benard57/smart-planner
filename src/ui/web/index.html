@@ -448,7 +448,7 @@
           </div>
           <div class="planning-header-actions">
             <label class="toggle-control">
-              <input type="checkbox" id="toggle-show-dismissed-courses" />
+              <input type="checkbox" id="toggle-show-dismissed-courses" checked />
               <span class="toggle-track"><span class="toggle-thumb"></span></span>
               <span class="toggle-label">Afficher les cours annulés</span>
             </label>
@@ -1069,7 +1069,7 @@
           <div class="subtab-pane settings-subtab-pane" id="settings-pane-agenda" role="tabpanel" hidden>
             <div class="card settings-card">
               <h2>Emploi du temps UPHF (.ics)</h2>
-              <p class="card-desc">Colle le lien .ics de l'ENT, importe un fichier local ou restaure les cours que tu as masqués.</p>
+              <p class="card-desc">Colle le lien .ics de l'ENT, importe un fichier local ou gère les cours que tu as annulés.</p>
 
               <div class="field-block">
                 <label class="field-label" for="input-ics-url">URL du flux iCalendar (.ics)</label>
@@ -1079,9 +1079,18 @@
               <div class="btn-group">
                 <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
                 <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
-                <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button">
-                  Restaurer les cours annulés (0)
+                <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button" aria-expanded="false">
+                  Cours annulés (0)
                 </button>
+              </div>
+              <div class="dismissed-courses-panel hidden" id="settings-dismissed-courses-panel">
+                <div class="dismissed-courses-head">
+                  <strong>Cours annulés</strong>
+                  <button class="btn btn-secondary btn-sm" id="btn-restore-all-dismissed-ics" type="button">
+                    Tout rétablir
+                  </button>
+                </div>
+                <div class="dismissed-courses-list" id="settings-dismissed-courses-list"></div>
               </div>
               <p class="hint-text" id="settings-ics-cache-status"></p>
             </div>

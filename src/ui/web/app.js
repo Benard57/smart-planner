@@ -1032,6 +1032,19 @@
     }
   }
 
+  function computeFreeGaps(dayOrDateIso) {
+    if (!dayOrDateIso) return [];
+    let dayObj = null;
+    if (typeof dayOrDateIso === "string") {
+      const days = (state.agenda && Array.isArray(state.agenda.days)) ? state.agenda.days : [];
+      dayObj = days.find((d) => d.date_iso === dayOrDateIso) || null;
+    } else if (typeof dayOrDateIso === "object") {
+      dayObj = dayOrDateIso;
+    }
+    if (!dayObj || !Array.isArray(dayObj.free_slots)) return [];
+    return dayObj.free_slots;
+  }
+
   function renderWeekGrid() {
     const grid = $("week-grid");
     const agenda = state.agenda;
@@ -1065,7 +1078,7 @@
 
         const items = day.items || [];
         const dismissedItems = showDismissed ? (day.dismissed_items || []) : [];
-        const dayFreeSlots = (day.free_slots || []).filter((fs) => fs.duration_minutes >= 20);
+        const dayFreeSlots = computeFreeGaps(day);
         const visibleItems = items.filter((item) => showExtra || !item.is_extra_constraint);
         const nowLineHtml = `<div class="now-time-line" title="Heure actuelle">Maintenant · ${escapeHtml(nowTimeLabel)}</div>`;
 
@@ -1089,9 +1102,9 @@
               data-free-slot-start="${escapeHtml(fs.start_iso)}"
               data-free-slot-end="${escapeHtml(fs.end_iso)}"
               data-free-slot-dur="${escapeHtml(fs.duration_minutes)}"
-              data-free-slot-label="${escapeHtml(`${day.short_label} · ${fs.time_label}`)}"
-              title="Cliquer pour placer une tâche (${escapeHtml(fs.time_label)})"
-            >${escapeHtml(fs.duration_label || `${fs.duration_minutes} min libres`)}</button>`,
+              data-free-slot-label="${escapeHtml(fs.label || `${day.short_label} · ${fs.time_label}`)}"
+              title="Cliquer pour placer une tâche (${escapeHtml(fs.label || fs.time_label)})"
+            >${escapeHtml(fs.label || fs.duration_label || `${fs.duration_minutes} min libres`)}</button>`,
           })),
         ].sort((a, b) => a.startMs - b.startMs);
 
@@ -1155,8 +1168,20 @@
            data-action="dismiss-course"
            data-dismiss-key="${escapeHtml(item.dismiss_key)}"
            data-title="${escapeHtml(item.title || item.display_title)}"
+           title="Annuler cette séance uniquement"
          >Annuler ce cours</button>`
       );
+      if (item.series_key) {
+        menuItems.push(
+          `<button
+             class="event-more-item danger"
+             type="button"
+             data-action="dismiss-course-series"
+             data-series-key="${escapeHtml(item.series_key)}"
+             data-title="${escapeHtml(item.title || item.display_title)}"
+           >Annuler toutes les séances de ce cours</button>`
+        );
+      }
     }
     if (item.can_postpone) {
       menuItems.push(
@@ -1197,13 +1222,16 @@
       <div class="event-pill cat-${escapeHtml(item.category || "course")} is-dismissed-course">
         <div class="event-pill-top">
           <div class="event-time">${escapeHtml(item.time_label)}</div>
-          <button
-            class="btn btn-ghost btn-sm"
-            type="button"
-            data-action="restore-course"
-            data-dismiss-key="${escapeHtml(item.dismiss_key)}"
-            data-title="${escapeHtml(item.title || item.display_title)}"
-          >Rétablir</button>
+          <div class="event-pill-actions">
+            <span class="cancelled-badge">Annulé</span>
+            <button
+              class="btn btn-secondary btn-sm btn-restore-course"
+              type="button"
+              data-action="restore-course"
+              data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+              data-title="${escapeHtml(item.title || item.display_title)}"
+            >Rétablir</button>
+          </div>
         </div>
         <div class="event-title">${escapeHtml(item.display_title || item.title)}</div>
       </div>
@@ -2635,9 +2663,44 @@
             ? state.config.dismissed_ics_events.length
             : 0);
     const restoreBtn = $("btn-restore-dismissed-ics");
+    const panelEl = $("settings-dismissed-courses-panel");
+    const listEl = $("settings-dismissed-courses-list");
+    const dismissedList = (state.agenda && Array.isArray(state.agenda.dismissed_ics_list))
+      ? state.agenda.dismissed_ics_list
+      : [];
+
     if (restoreBtn) {
       restoreBtn.classList.toggle("hidden", dismissedCount <= 0);
-      restoreBtn.textContent = `Restaurer les cours annulés (${dismissedCount})`;
+      restoreBtn.textContent = `Cours annulés (${dismissedCount})`;
+    }
+    if (panelEl && dismissedCount <= 0) {
+      panelEl.classList.add("hidden");
+      if (restoreBtn) restoreBtn.setAttribute("aria-expanded", "false");
+    }
+    if (listEl) {
+      if (dismissedList.length === 0) {
+        listEl.innerHTML = `<div class="hint-text">Aucun cours annulé.</div>`;
+      } else {
+        listEl.innerHTML = dismissedList
+          .map(
+            (item) => `
+              <div class="dismissed-course-row">
+                <div class="dismissed-course-info">
+                  <div class="dismissed-course-title">${escapeHtml(item.title || "Cours ENT")}</div>
+                  <div class="dismissed-course-date">${escapeHtml(item.date_label || "")}</div>
+                </div>
+                <button
+                  class="btn btn-secondary btn-sm"
+                  type="button"
+                  data-action="restore-course"
+                  data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+                  data-title="${escapeHtml(item.title || "Cours ENT")}"
+                >Rétablir</button>
+              </div>
+            `
+          )
+          .join("");
+      }
     }
     const baseMsg = active
       ? "Copie locale active : timetable.ics (disponible hors-ligne)."
@@ -2648,16 +2711,69 @@
         : baseMsg;
   }
 
-  async function handleRestoreSingleIcsCourse(dismissKey, title) {
+  function openRestoreCourseConflictModal(dismissKey, courseTitle, conflicts) {
+    const bd = $("quick-modal-backdrop");
+    const titleEl = $("quick-modal-title");
+    const bodyEl = $("quick-modal-body");
+    if (!bd || !titleEl || !bodyEl) return;
+
+    const taskNames = (conflicts || []).map((c) => c.title).filter(Boolean).join(", ");
+    titleEl.textContent = `Rétablir « ${courseTitle || "ce cours"} »`;
+    bodyEl.innerHTML = `
+      <p class="card-desc" style="margin-top:0;">
+        Une tâche est placée sur ce créneau (<strong>${escapeHtml(taskNames)}</strong>).
+        La remettre dans la liste ou garder les deux ?
+      </p>
+      <div class="quick-modal-actions">
+        <button class="btn btn-secondary" type="button" id="qm-restore-keep-both">Garder les deux</button>
+        <button class="btn btn-primary" type="button" id="qm-restore-return-list">Remettre dans la liste</button>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+
+    const btnReturn = bodyEl.querySelector("#qm-restore-return-list");
+    const btnKeep = bodyEl.querySelector("#qm-restore-keep-both");
+    if (btnReturn) {
+      btnReturn.addEventListener("click", () => {
+        closeQuickModal();
+        handleRestoreSingleIcsCourse(dismissKey, courseTitle, "return_to_list");
+      });
+    }
+    if (btnKeep) {
+      btnKeep.addEventListener("click", () => {
+        closeQuickModal();
+        handleRestoreSingleIcsCourse(dismissKey, courseTitle, "keep_both");
+      });
+    }
+  }
+
+  async function handleRestoreSingleIcsCourse(dismissKey, title, conflictResolution = "") {
     if (!dismissKey) return;
     try {
-      const data = await callApi("restore_single_dismissed_ics_event", dismissKey);
+      const data = await callApi("restore_single_dismissed_ics_event", dismissKey, conflictResolution);
+      if (data.needs_confirmation && Array.isArray(data.conflicts) && data.conflicts.length > 0) {
+        openRestoreCourseConflictModal(dismissKey, data.course_title || title, data.conflicts);
+        return;
+      }
       if (data.config) state.config = data.config;
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      }
+      if (Array.isArray(data.proposed_events)) {
+        state.proposals = data.proposed_events;
+      }
       if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTasksList();
+      renderProposalsList();
+      renderOverviewPanel();
+      const returnedMsg =
+        Array.isArray(data.returned_tasks) && data.returned_tasks.length > 0
+          ? ` — « ${data.returned_tasks.join(", ")} » remise dans la liste.`
+          : " — trajets et règles recalculés.";
       showToast(
-        `Cours « ${title || "ENT"} » rétabli — règles récurrentes recalculées !`,
+        `Cours « ${title || "ENT"} » rétabli${returnedMsg}`,
         "success",
-        3800
+        4200
       );
     } catch (err) {
       showToast(err.message, "error", 5000);
@@ -2671,7 +2787,7 @@
       if (data.config) state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
       showToast(
-        `Cours « ${title || "ENT"} » annulé — créneau libéré et règles dynamiques recalculées.`,
+        "Cours annulé ·",
         "info",
         8000,
         {
@@ -3215,7 +3331,7 @@
     renderApprovalsCard();
 
     // 3. Colonne droite : Agenda du jour (2 lignes propres + détails ICS en accordéon + trajets 28px)
-    const nonCommuteCount = upcoming.filter((ev) => !isCommuteEvent(ev)).length;
+    const nonCommuteCount = upcoming.filter((ev) => !isCommuteEvent(ev) && !ev.is_dismissed).length;
     if (upcomingBadge) {
       upcomingBadge.textContent = `${nonCommuteCount} événement${nonCommuteCount > 1 ? "s" : ""}`;
     }
@@ -3248,6 +3364,31 @@
               <span class="commute-compact-icon" aria-hidden="true">🚊</span>
               <span class="commute-compact-time">${escapeHtml(ev.time_label || "")}</span>
               <span class="commute-compact-label">· ${escapeHtml(compactTitle)}</span>
+            </div>
+          `);
+          continue;
+        }
+
+        if (ev.is_dismissed) {
+          const ghostMeta = [ev.time_label || "", ev.location || ""].filter(Boolean).join(" · ");
+          chunks.push(`
+            <div class="overview-event-row cat-${escapeHtml(ev.category || "course")} is-dismissed-course">
+              <div class="overview-event-line1">
+                <div class="event-title">${escapeHtml(ev.display_title || ev.title)}</div>
+                <div class="overview-event-actions">
+                  <span class="cancelled-badge">Annulé</span>
+                  <button
+                    class="btn btn-secondary btn-sm btn-restore-course"
+                    type="button"
+                    data-action="restore-course"
+                    data-dismiss-key="${escapeHtml(ev.dismiss_key)}"
+                    data-title="${escapeHtml(ev.title || ev.display_title)}"
+                  >Rétablir</button>
+                </div>
+              </div>
+              <div class="overview-event-meta">
+                <span class="overview-event-room">${escapeHtml(ghostMeta)}</span>
+              </div>
             </div>
           `);
           continue;
@@ -4963,6 +5104,14 @@
         handleDismissIcsCourse(dismissBtn.dataset.dismissKey, dismissBtn.dataset.title || "");
         return;
       }
+      const dismissSeriesBtn = ev.target.closest('button[data-action="dismiss-course-series"]');
+      if (dismissSeriesBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        handleDismissIcsCourse(dismissSeriesBtn.dataset.seriesKey, dismissSeriesBtn.dataset.title || "");
+        return;
+      }
       const btn = ev.target.closest('button[data-action="postpone-event"]');
       if (!btn) return;
       ev.preventDefault();
@@ -5043,7 +5192,24 @@
     $("btn-import-ics").addEventListener("click", handleImportLocalIcs);
     $("btn-open-uphf").addEventListener("click", () => callApi("open_uphf_portal").catch((e) => showToast(e.message, "error")));
     if ($("btn-restore-dismissed-ics")) {
-      $("btn-restore-dismissed-ics").addEventListener("click", handleRestoreDismissedIcs);
+      $("btn-restore-dismissed-ics").addEventListener("click", () => {
+        const panel = $("settings-dismissed-courses-panel");
+        if (!panel) return;
+        const willShow = panel.classList.contains("hidden");
+        panel.classList.toggle("hidden", !willShow);
+        $("btn-restore-dismissed-ics").setAttribute("aria-expanded", willShow ? "true" : "false");
+      });
+    }
+    if ($("btn-restore-all-dismissed-ics")) {
+      $("btn-restore-all-dismissed-ics").addEventListener("click", handleRestoreDismissedIcs);
+    }
+    if ($("settings-dismissed-courses-list")) {
+      $("settings-dismissed-courses-list").addEventListener("click", (ev) => {
+        const btn = ev.target.closest('button[data-action="restore-course"]');
+        if (!btn) return;
+        ev.preventDefault();
+        handleRestoreSingleIcsCourse(btn.dataset.dismissKey, btn.dataset.title || "");
+      });
     }
     if ($("btn-settings-quick-louanne")) {
       $("btn-settings-quick-louanne").addEventListener("click", handleAddPresetLouanne);

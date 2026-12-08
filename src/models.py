@@ -219,6 +219,7 @@ class CalendarEvent(BaseModel):
     """Événement normalisé issu de Google Calendar, d'un flux `.ics` ou d'une contrainte."""
 
     id: str = Field(default_factory=lambda: uuid4().hex)
+    ics_uid: str | None = None
     title: str = Field(..., min_length=1)
     start: datetime
     end: datetime

@@ -30,14 +30,17 @@ from src.core.scheduler import (
     build_constraint_blocks,
     build_dynamic_rule_events,
     build_routine_events,
-    compute_free_slots,
+    compute_free_gaps,
+    compute_free_gaps_for_day,
     compute_ics_dismissal_key,
+    compute_ics_series_key,
     extract_party_context_notes,
     filter_dismissed_ics_events,
     format_french_day_label,
     format_french_week_label,
     generate_schedule_proposal,
     get_calendar_week_bounds,
+    match_ics_dismissal_key,
     postpone_proposed_event,
     schedule_task_immediately,
 )
@@ -311,8 +314,9 @@ class SmartPlannerBridge:
         horizon_end = day_start + timedelta(days=horizon_days)
 
         week_start, week_end = get_calendar_week_bounds(current_now, week_offset=offset_weeks, tz=tz)
-        calc_start = min(week_start, day_start) if offset_weeks == 0 else week_start
-        calc_end = max(week_end, horizon_end) if offset_weeks == 0 else week_end
+        horizon_window_end = current_now + timedelta(days=horizon_days)
+        calc_start = min(week_start, day_start)
+        calc_end = max(week_end, horizon_end, horizon_window_end)
 
         active_events = filter_dismissed_ics_events(self._events, self._config.dismissed_ics_events, tz=tz)
         dynamic_events = build_dynamic_rule_events(
@@ -340,36 +344,32 @@ class SmartPlannerBridge:
             window_end=calc_end,
             config=self._config,
         )
-        events_with_routines = effective_events + routine_events
 
-        free_slots = compute_free_slots(
-            events=events_with_routines,
+        # Source de vérité unique pour tous les créneaux libres (Semaine, Aujourd'hui, sélecteur, compteurs)
+        gap_window_start = max(week_start, current_now) if offset_weeks == 0 else current_now
+        gap_window_end = max(week_end, horizon_window_end)
+        all_free_gaps = compute_free_gaps(
+            events=active_events,
+            config=self._config,
+            window_start=gap_window_start,
+            window_end=gap_window_end,
+            proposals=self._proposals,
+            dynamic_events=dynamic_events,
             constraint_blocks=constraints,
-            window_start=current_now,
-            window_end=current_now + timedelta(days=horizon_days),
-            tz=tz,
-            min_slot_minutes=self._config.scheduling.min_free_slot_minutes,
+            routine_events=routine_events,
+            transvilles_service=self._transvilles_service,
             round_start=True,
         )
-        # Créneaux libres exploitables (>= 20 min) pour Aujourd'hui et Semaine
-        clickable_free_slots = compute_free_slots(
-            events=events_with_routines,
-            constraint_blocks=constraints,
-            window_start=current_now,
-            window_end=current_now + timedelta(days=horizon_days),
-            tz=tz,
-            min_slot_minutes=20,
-            round_start=True,
-        )
-        week_free_slots = compute_free_slots(
-            events=events_with_routines,
-            constraint_blocks=constraints,
-            window_start=max(week_start, current_now) if offset_weeks == 0 else week_start,
-            window_end=week_end,
-            tz=tz,
-            min_slot_minutes=20,
-            round_start=True,
-        )
+        free_slots = [
+            fs
+            for fs in all_free_gaps
+            if fs.end.astimezone(tz) > current_now and fs.start.astimezone(tz) < horizon_window_end
+        ]
+        week_free_slots = [
+            fs
+            for fs in all_free_gaps
+            if fs.end.astimezone(tz) > week_start and fs.start.astimezone(tz) < week_end
+        ]
         party_notes = extract_party_context_notes(
             events=effective_events,
             window_start=calc_start,
@@ -445,6 +445,7 @@ class SmartPlannerBridge:
                     )
                 )
                 dismiss_key = compute_ics_dismissal_key(ev, tz=tz) if can_dismiss else ""
+                series_key = compute_ics_series_key(ev) if can_dismiss else ""
                 serialized_items.append(
                     {
                         "id": ev.id,
@@ -463,53 +464,76 @@ class SmartPlannerBridge:
                         "can_postpone": can_postpone,
                         "can_dismiss": can_dismiss,
                         "dismiss_key": dismiss_key,
+                        "series_key": series_key,
                         "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
                         "status": "proposed" if ev.source == EventSource.AI_PROPOSAL else "confirmed",
                     }
                 )
 
-            day_free_slots = [
-                {
-                    "slot_id": fs.slot_id,
-                    "date_iso": day.isoformat(),
-                    "day_label": format_french_day_label(fs.start.astimezone(tz)),
-                    "start_iso": fs.start.astimezone(tz).isoformat(),
-                    "end_iso": fs.end.astimezone(tz).isoformat(),
-                    "time_label": f"{fs.start.astimezone(tz).strftime('%H:%M')} - {fs.end.astimezone(tz).strftime('%H:%M')}",
-                    "duration_minutes": fs.duration_minutes,
-                    "duration_label": f"{_format_duration_fr(fs.duration_minutes)} libres",
-                }
-                for fs in week_free_slots
-                if fs.start.astimezone(tz).date() == day and fs.duration_minutes >= 20
-            ]
-
             day_dismissed_items: list[dict[str, Any]] = []
-            dismissed_set = set(self._config.dismissed_ics_events)
+            day_dismissed_windows: list[tuple[datetime, datetime, str]] = []
+            dismissed_set = {k.strip() for k in self._config.dismissed_ics_events if k and k.strip()}
             if dismissed_set:
                 seen_dismiss_keys: set[str] = set()
                 for raw_ev in self._raw_events:
                     if raw_ev.is_holiday or raw_ev.start.astimezone(tz).date() != day:
                         continue
+                    rs = raw_ev.start.astimezone(tz)
+                    re_dt = raw_ev.end.astimezone(tz)
                     d_key = compute_ics_dismissal_key(raw_ev, tz=tz)
-                    if d_key in dismissed_set and d_key not in seen_dismiss_keys:
+                    matched_key = match_ics_dismissal_key(raw_ev, dismissed_set, tz=tz)
+                    if matched_key and d_key not in seen_dismiss_keys:
                         seen_dismiss_keys.add(d_key)
                         cat_d, pref_d, _ = _classify_event(raw_ev)
-                        rs = raw_ev.start.astimezone(tz)
-                        re_dt = raw_ev.end.astimezone(tz)
+                        day_dismissed_windows.append((rs, re_dt, raw_ev.title))
                         day_dismissed_items.append(
                             {
                                 "id": raw_ev.id,
                                 "title": raw_ev.title,
                                 "display_title": _compact_title(raw_ev.title, pref_d),
                                 "category": cat_d,
+                                "badge": "Annulé",
                                 "time_label": "Journée" if raw_ev.is_all_day else f"{rs.strftime('%H:%M')} - {re_dt.strftime('%H:%M')}",
                                 "start_iso": rs.isoformat(),
                                 "end_iso": re_dt.isoformat(),
                                 "location": raw_ev.location or raw_ev.campus or "",
                                 "is_dismissed": True,
-                                "dismiss_key": d_key,
+                                "status": "cancelled",
+                                "dismiss_key": matched_key,
                             }
                         )
+
+            day_free_slots: list[dict[str, Any]] = []
+            for fs in week_free_slots:
+                fs_s = fs.start.astimezone(tz)
+                if fs_s.date() != day:
+                    continue
+                fs_e = fs.end.astimezone(tz)
+                cancelled_titles: list[str] = []
+                for d_s, d_e, d_title in day_dismissed_windows:
+                    if d_s < fs_e and d_e > fs_s and d_title not in cancelled_titles:
+                        cancelled_titles.append(d_title)
+                range_en_dash = f"{fs_s.strftime('%H:%M')} – {fs_e.strftime('%H:%M')}"
+                dur_text = f"{_format_duration_fr(fs.duration_minutes)} libres"
+                if cancelled_titles:
+                    cancelled_note = ", ".join(f"{t} annulé" for t in cancelled_titles)
+                    slot_label = f"{range_en_dash} · {dur_text} ({cancelled_note})"
+                else:
+                    slot_label = f"{range_en_dash} · {dur_text}"
+                day_free_slots.append(
+                    {
+                        "slot_id": fs.slot_id,
+                        "date_iso": day.isoformat(),
+                        "day_label": format_french_day_label(fs_s),
+                        "start_iso": fs_s.isoformat(),
+                        "end_iso": fs_e.isoformat(),
+                        "time_label": f"{fs_s.strftime('%H:%M')} - {fs_e.strftime('%H:%M')}",
+                        "duration_minutes": fs.duration_minutes,
+                        "duration_label": dur_text,
+                        "cancelled_courses": cancelled_titles,
+                        "label": slot_label,
+                    }
+                )
 
             days_payload.append(
                 {
@@ -595,24 +619,79 @@ class SmartPlannerBridge:
                     "subtitle": ev.description or ev.location or ev.campus or "",
                     "can_dismiss": can_dismiss,
                     "dismiss_key": compute_ics_dismissal_key(ev, tz=tz) if can_dismiss else "",
+                    "series_key": compute_ics_series_key(ev) if can_dismiss else "",
+                    "is_dismissed": False,
                     "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
                     "status": "proposed" if ev.source == EventSource.AI_PROPOSAL else "confirmed",
                 }
             )
 
-        upcoming_free_slots = [
-            {
-                "slot_id": fs.slot_id,
-                "day_label": format_french_day_label(fs.start.astimezone(tz)),
-                "start_iso": fs.start.astimezone(tz).isoformat(),
-                "end_iso": fs.end.astimezone(tz).isoformat(),
-                "time_label": f"{fs.start.astimezone(tz).strftime('%H:%M')}–{fs.end.astimezone(tz).strftime('%H:%M')}",
-                "duration_minutes": fs.duration_minutes,
-                "duration_label": _format_duration_fr(fs.duration_minutes),
-            }
-            for fs in clickable_free_slots
-            if fs.end.astimezone(tz) > current_now and fs.duration_minutes >= 20
-        ][:12]
+        # Inclure les cours annulés en fantôme dans Aujourd'hui (à leur place chronologique)
+        all_dismissed_windows: list[tuple[datetime, datetime, str]] = []
+        dismissed_all_set = {k.strip() for k in self._config.dismissed_ics_events if k and k.strip()}
+        if dismissed_all_set:
+            seen_upcoming_dismissed: set[str] = set()
+            for raw_ev in self._raw_events:
+                if raw_ev.is_holiday or raw_ev.end <= current_now or raw_ev.start >= horizon_14d_end:
+                    continue
+                ev_s = raw_ev.start.astimezone(tz)
+                ev_e = raw_ev.end.astimezone(tz)
+                d_key = compute_ics_dismissal_key(raw_ev, tz=tz)
+                matched_key = match_ics_dismissal_key(raw_ev, dismissed_all_set, tz=tz)
+                if matched_key and d_key not in seen_upcoming_dismissed:
+                    seen_upcoming_dismissed.add(d_key)
+                    all_dismissed_windows.append((ev_s, ev_e, raw_ev.title))
+                    cat_d, pref_d, _ = _classify_event(raw_ev)
+                    upcoming_14d.append(
+                        {
+                            "id": raw_ev.id,
+                            "title": raw_ev.title,
+                            "display_title": _compact_title(raw_ev.title, pref_d),
+                            "category": cat_d,
+                            "badge": "Annulé",
+                            "day_label": format_french_day_label(ev_s),
+                            "time_label": "Journée" if raw_ev.is_all_day else f"{ev_s.strftime('%H:%M')} - {ev_e.strftime('%H:%M')}",
+                            "start_iso": ev_s.isoformat(),
+                            "end_iso": ev_e.isoformat(),
+                            "location": raw_ev.location or raw_ev.campus or "",
+                            "subtitle": raw_ev.location or raw_ev.campus or "",
+                            "can_dismiss": False,
+                            "dismiss_key": matched_key,
+                            "is_dismissed": True,
+                            "item_kind": "event",
+                            "status": "cancelled",
+                        }
+                    )
+            upcoming_14d.sort(key=lambda item: (item["start_iso"], item["end_iso"], item["title"]))
+
+        upcoming_free_slots: list[dict[str, Any]] = []
+        for fs in free_slots[:12]:
+            fs_s = fs.start.astimezone(tz)
+            fs_e = fs.end.astimezone(tz)
+            cancelled_titles = []
+            for d_s, d_e, d_title in all_dismissed_windows:
+                if d_s < fs_e and d_e > fs_s and d_title not in cancelled_titles:
+                    cancelled_titles.append(d_title)
+            range_en_dash = f"{fs_s.strftime('%H:%M')} – {fs_e.strftime('%H:%M')}"
+            dur_text = f"{_format_duration_fr(fs.duration_minutes)} libres"
+            slot_label = (
+                f"{range_en_dash} · {dur_text} ({', '.join(f'{t} annulé' for t in cancelled_titles)})"
+                if cancelled_titles
+                else f"{range_en_dash} · {dur_text}"
+            )
+            upcoming_free_slots.append(
+                {
+                    "slot_id": fs.slot_id,
+                    "day_label": format_french_day_label(fs_s),
+                    "start_iso": fs_s.isoformat(),
+                    "end_iso": fs_e.isoformat(),
+                    "time_label": f"{fs_s.strftime('%H:%M')}–{fs_e.strftime('%H:%M')}",
+                    "duration_minutes": fs.duration_minutes,
+                    "duration_label": _format_duration_fr(fs.duration_minutes),
+                    "cancelled_courses": cancelled_titles,
+                    "label": slot_label,
+                }
+            )
 
         proactive_appts = detect_proactive_appointment_proposals(
             self._config.appointment_requests,
@@ -623,6 +702,56 @@ class SmartPlannerBridge:
             now=current_now,
         )
         drive_reminder = prepare_recurring_cart_reminder(self._config)
+
+        # Liste détaillée des cours annulés pour Réglages > « Cours annulés (N) »
+        dismissed_ics_list: list[dict[str, Any]] = []
+        seen_cfg_keys: set[str] = set()
+        for raw_key in self._config.dismissed_ics_events:
+            clean_key = str(raw_key or "").strip()
+            if not clean_key or clean_key in seen_cfg_keys:
+                continue
+            seen_cfg_keys.add(clean_key)
+            matched_ev = self._find_raw_course_by_dismiss_key(clean_key, tz)
+            if clean_key.startswith("series:"):
+                label_title = matched_ev.title if matched_ev is not None else clean_key[7:].strip().capitalize()
+                dismissed_ics_list.append(
+                    {
+                        "dismiss_key": clean_key,
+                        "title": label_title or "Cours",
+                        "date_label": "Toutes les séances",
+                        "is_series": True,
+                    }
+                )
+            elif matched_ev is not None:
+                m_s = matched_ev.start.astimezone(tz)
+                m_e = matched_ev.end.astimezone(tz)
+                dismissed_ics_list.append(
+                    {
+                        "dismiss_key": clean_key,
+                        "title": matched_ev.title,
+                        "date_label": f"{format_french_day_label(m_s)} · {m_s.strftime('%H:%M')}–{m_e.strftime('%H:%M')}",
+                        "is_series": False,
+                    }
+                )
+            else:
+                parts = clean_key.split("|", 1)
+                date_part = parts[1][:10] if len(parts) > 1 else ""
+                date_lbl = date_part
+                try:
+                    if date_part:
+                        d_obj = datetime.fromisoformat(date_part)
+                        date_lbl = format_french_day_label(d_obj.replace(tzinfo=tz))
+                except ValueError:
+                    pass
+                fallback_title = parts[0].removeprefix("uid:") or "Cours ENT"
+                dismissed_ics_list.append(
+                    {
+                        "dismiss_key": clean_key,
+                        "title": fallback_title,
+                        "date_label": date_lbl or "Date inconnue",
+                        "is_series": False,
+                    }
+                )
 
         return {
             "now_iso": current_now.isoformat(),
@@ -638,6 +767,7 @@ class SmartPlannerBridge:
             "free_slot_count": len(free_slots),
             "ics_cache_active": self._ics_service.cache_path.is_file(),
             "dismissed_ics_count": len(self._config.dismissed_ics_events),
+            "dismissed_ics_list": dismissed_ics_list,
             "voice_inbox_exists": bool(self._voice_inbox_calendar_id),
             "voice_inbox_calendar_id": self._voice_inbox_calendar_id,
             "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
@@ -1365,6 +1495,55 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de confirm_proposals")
             return _err(f"Erreur lors de la validation du créneau : {exc}")
 
+    def get_free_gaps(self, date_iso: str = "") -> dict[str, Any]:
+        """Retourne les créneaux libres (>= 20 min) via la source de vérité unique `compute_free_gaps`."""
+        try:
+            with self._lock:
+                tz = self._config.get_zoneinfo()
+                now_local = datetime.now(tz)
+                clean_date = str(date_iso or "").strip()
+                if clean_date:
+                    target_day = datetime.fromisoformat(clean_date[:10]).date()
+                    gaps = compute_free_gaps_for_day(
+                        target_day,
+                        events=self._events,
+                        config=self._config,
+                        proposals=self._proposals,
+                        now=now_local,
+                        transvilles_service=self._transvilles_service,
+                        round_start=True,
+                    )
+                else:
+                    gaps = compute_free_gaps(
+                        events=self._events,
+                        config=self._config,
+                        window_start=now_local,
+                        window_end=now_local + timedelta(days=self._config.scheduling.horizon_days),
+                        proposals=self._proposals,
+                        transvilles_service=self._transvilles_service,
+                        round_start=True,
+                    )
+                return _ok(
+                    {
+                        "free_gaps": [
+                            {
+                                "slot_id": g.slot_id,
+                                "date_iso": g.start.astimezone(tz).date().isoformat(),
+                                "day_label": format_french_day_label(g.start.astimezone(tz)),
+                                "start_iso": g.start.astimezone(tz).isoformat(),
+                                "end_iso": g.end.astimezone(tz).isoformat(),
+                                "time_label": f"{g.start.astimezone(tz).strftime('%H:%M')} - {g.end.astimezone(tz).strftime('%H:%M')}",
+                                "duration_minutes": g.duration_minutes,
+                                "duration_label": f"{_format_duration_fr(g.duration_minutes)} libres",
+                            }
+                            for g in gaps
+                        ]
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de get_free_gaps")
+            return _err(f"Impossible de calculer les créneaux libres : {exc}")
+
     def assign_task_to_free_slot(
         self,
         task_payload: Any,
@@ -1416,10 +1595,30 @@ class SmartPlannerBridge:
                 if not title:
                     return _err("Tâche introuvable.")
 
+                # Validation via la source de vérité unique `compute_free_gaps_for_day`
+                day_gaps = compute_free_gaps_for_day(
+                    start_dt.date(),
+                    events=self._events,
+                    config=self._config,
+                    proposals=self._proposals,
+                    now=None,
+                    transvilles_service=self._transvilles_service,
+                    round_start=False,
+                )
+                containing_gap = next(
+                    (g for g in day_gaps if g.start.astimezone(tz) <= start_dt < g.end.astimezone(tz)),
+                    None,
+                )
+                if containing_gap is None:
+                    return _err("Ce créneau n'est plus libre.")
+
+                effective_slot_end = containing_gap.end.astimezone(tz)
                 if slot_end_dt is not None and slot_end_dt > start_dt:
-                    max_avail = int((slot_end_dt - start_dt).total_seconds() // 60)
-                    if max_avail >= 10:
-                        dur_min = min(dur_min, max_avail)
+                    effective_slot_end = min(effective_slot_end, slot_end_dt)
+
+                max_avail = int((effective_slot_end - start_dt).total_seconds() // 60)
+                if max_avail >= 10:
+                    dur_min = min(dur_min, max_avail)
 
                 end_dt = start_dt + timedelta(minutes=dur_min)
 
@@ -1930,27 +2129,13 @@ class SmartPlannerBridge:
                 day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
                 horizon_end = day_start + timedelta(days=self._config.scheduling.horizon_days)
 
-                dynamic_events = build_dynamic_rule_events(
+                free_slots = compute_free_gaps(
                     events=self._events,
-                    window_start=day_start,
-                    window_end=horizon_end,
                     config=self._config,
-                )
-                effective_events = list(self._events) + dynamic_events
-                constraints = build_constraint_blocks(
-                    events=effective_events,
-                    window_start=day_start,
-                    window_end=horizon_end,
-                    config=self._config,
-                    transvilles_service=self._transvilles_service,
-                )
-                free_slots = compute_free_slots(
-                    events=effective_events,
-                    constraint_blocks=constraints,
                     window_start=now_local,
                     window_end=now_local + timedelta(days=self._config.scheduling.horizon_days),
-                    tz=tz,
-                    min_slot_minutes=self._config.scheduling.min_free_slot_minutes,
+                    proposals=self._proposals,
+                    transvilles_service=self._transvilles_service,
                     round_start=True,
                 )
 
@@ -2352,28 +2537,161 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de dismiss_ics_event")
             return _err(f"Impossible d'annuler ce cours : {exc}")
 
-    def restore_single_dismissed_ics_event(self, event_key: str) -> dict[str, Any]:
-        """Rétablit en 1 clic un cours ENT annulé et recalcule immédiatement les règles récurrentes dynamiques."""
+    def _find_raw_course_by_dismiss_key(self, key: str, tz: Any) -> CalendarEvent | None:
+        """Retrouve l'événement brut correspondant à une clé d'annulation (occurrence ou série) dans `_raw_events`."""
+        clean = str(key or "").strip()
+        if not clean:
+            return None
+        key_set = {clean}
+        for raw_ev in self._raw_events:
+            if raw_ev.is_holiday:
+                continue
+            if match_ics_dismissal_key(raw_ev, key_set, tz=tz):
+                return raw_ev
+        return None
+
+    def restore_single_dismissed_ics_event(
+        self,
+        event_key: str,
+        conflict_resolution: str = "",
+    ) -> dict[str, Any]:
+        """Rétablit un cours ENT annulé, vérifie les tâches placées sur le créneau libéré et recalcule tout.
+
+        `conflict_resolution` :
+        - `""` (défaut) : s'il existe une tâche placée (confirmée ou proposée) qui chevauche le créneau,
+          renvoie `needs_confirmation=True` + `conflicts` sans rien supprimer en silence.
+        - `"return_to_list"` : remet la/les tâche(s) en conflit dans `todo_tasks`, retire leur placement
+          et rétablit le cours.
+        - `"keep_both"` : garde la/les tâche(s) placée(s) et rétablit le cours en parallèle.
+        """
         try:
             key = str(event_key or "").strip()
+            resolution = str(conflict_resolution or "").strip().lower()
             if not key:
                 return _err("Clé de cours invalide.")
 
             with self._lock:
-                remaining_keys = [k for k in self._config.dismissed_ics_events if k != key]
-                updated_cfg = self._config.model_copy(update={"dismissed_ics_events": remaining_keys})
-                self._config = self._config_manager.save(updated_cfg)
                 tz = self._config.get_zoneinfo()
+                if not self._raw_events:
+                    self._sync_events_internal()
+
+                target_course = self._find_raw_course_by_dismiss_key(key, tz)
+                conflicting_locals: list[tuple[LocalConfirmedEvent, CalendarEvent]] = []
+                conflicting_props: list[ValidatedProposedEvent] = []
+
+                if target_course is not None:
+                    c_start = target_course.start.astimezone(tz)
+                    c_end = target_course.end.astimezone(tz)
+                    for loc in self._config.local_confirmed_events:
+                        try:
+                            loc_ev = loc.to_calendar_event(tz)
+                        except Exception:
+                            continue
+                        if loc_ev.start.astimezone(tz) < c_end and loc_ev.end.astimezone(tz) > c_start:
+                            conflicting_locals.append((loc, loc_ev))
+                    for prop in self._proposals:
+                        p_s = prop.start.astimezone(tz)
+                        p_e = prop.end.astimezone(tz)
+                        if p_s < c_end and p_e > c_start:
+                            conflicting_props.append(prop)
+
+                conflicts_payload: list[dict[str, Any]] = [
+                    {
+                        "id": loc.id,
+                        "kind": "local_confirmed",
+                        "title": loc.title,
+                        "start_iso": loc_ev.start.astimezone(tz).isoformat(),
+                        "end_iso": loc_ev.end.astimezone(tz).isoformat(),
+                        "duration_minutes": loc_ev.duration_minutes,
+                    }
+                    for loc, loc_ev in conflicting_locals
+                ] + [
+                    {
+                        "id": prop.id,
+                        "kind": "proposal",
+                        "title": prop.title,
+                        "start_iso": prop.start.astimezone(tz).isoformat(),
+                        "end_iso": prop.end.astimezone(tz).isoformat(),
+                        "duration_minutes": prop.duration_minutes,
+                    }
+                    for prop in conflicting_props
+                ]
+
+                if conflicts_payload and resolution not in ("return_to_list", "keep_both"):
+                    return _ok(
+                        {
+                            "needs_confirmation": True,
+                            "restored_key": key,
+                            "course_title": target_course.title if target_course is not None else "",
+                            "conflicts": conflicts_payload,
+                        }
+                    )
+
+                updated_local_events = list(self._config.local_confirmed_events)
+                updated_todos = list(self._config.todo_tasks)
+                returned_titles: list[str] = []
+
+                if resolution == "return_to_list" and conflicts_payload:
+                    conflict_local_ids = {loc.id for loc, _ in conflicting_locals}
+                    conflict_local_cal_ids = {loc_ev.id for _, loc_ev in conflicting_locals}
+                    conflict_prop_ids = {prop.id for prop in conflicting_props}
+
+                    updated_local_events = [
+                        loc for loc in updated_local_events if loc.id not in conflict_local_ids
+                    ]
+                    self._raw_events = [
+                        ev for ev in self._raw_events if ev.id not in conflict_local_cal_ids
+                    ]
+                    self._proposals = [
+                        p for p in self._proposals if p.id not in conflict_prop_ids
+                    ]
+
+                    existing_todo_norms = {t.raw_text.strip().lower() for t in updated_todos if not t.completed}
+                    for item in conflicts_payload:
+                        t_title = str(item["title"]).strip()
+                        if t_title and t_title.lower() not in existing_todo_norms:
+                            updated_todos.append(
+                                TaskItem(
+                                    raw_text=t_title,
+                                    duration_minutes=max(10, int(item.get("duration_minutes") or 30)),
+                                    completed=False,
+                                )
+                            )
+                            existing_todo_norms.add(t_title.lower())
+                            returned_titles.append(t_title)
+
+                keys_to_remove = {key}
+                if target_course is not None:
+                    ev_s = target_course.start.astimezone(tz)
+                    keys_to_remove.add(compute_ics_dismissal_key(target_course, tz=tz))
+                    keys_to_remove.add(f"{(target_course.title or '').strip()}|{ev_s.isoformat()}")
+                    keys_to_remove.add(f"{(target_course.id or '').strip()}|{target_course.start.isoformat()}")
+
+                remaining_keys = [k for k in self._config.dismissed_ics_events if k not in keys_to_remove]
+                updated_cfg = self._config.model_copy(
+                    update={
+                        "dismissed_ics_events": remaining_keys,
+                        "local_confirmed_events": updated_local_events,
+                        "todo_tasks": updated_todos,
+                    }
+                )
+                self._config = self._config_manager.save(updated_cfg)
+
                 if self._raw_events:
                     base_restored = filter_dismissed_ics_events(self._raw_events, remaining_keys, tz=tz)
                     self._events = self._merge_local_confirmed_events(base_restored, tz)
                     agenda = self._build_agenda_payload()
                 else:
                     agenda = self._sync_events_internal()
+
                 return _ok(
                     {
+                        "needs_confirmation": False,
                         "restored_key": key,
                         "dismissed_count": len(self._config.dismissed_ics_events),
+                        "returned_tasks": returned_titles,
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "proposed_events": [_serialize_proposal(p) for p in self._proposals],
                         "config": self._config.model_dump(mode="json"),
                         "agenda": agenda,
                     }
@@ -2383,7 +2701,7 @@ class SmartPlannerBridge:
             return _err(f"Impossible de rétablir ce cours : {exc}")
 
     def restore_dismissed_ics_events(self) -> dict[str, Any]:
-        """Restaure tous les cours ENT (`.ics`) précédemment masqués et recharge l'emploi du temps."""
+        """Rétablit tous les cours ENT (`.ics`) annulés et recharge l'emploi du temps."""
         try:
             with self._lock:
                 prev_count = len(self._config.dismissed_ics_events)
@@ -2400,7 +2718,7 @@ class SmartPlannerBridge:
                 )
         except Exception as exc:
             logger.exception("Erreur lors de restore_dismissed_ics_events")
-            return _err(f"Impossible de restaurer les cours masqués : {exc}")
+            return _err(f"Impossible de rétablir les cours annulés : {exc}")
 
     def open_uphf_portal(self) -> dict[str, Any]:
         """Ouvre le portail ESUP-VTClient de l'UPHF dans le navigateur par défaut."""
@@ -2963,6 +3281,7 @@ class SmartPlannerBridge:
                     task=task,
                     events=self._events,
                     config=self._config,
+                    existing_proposals=self._proposals,
                     transvilles_service=self._transvilles_service,
                 )
                 if proposed is None:

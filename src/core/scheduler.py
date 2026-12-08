@@ -1166,6 +1166,177 @@ def compute_free_slots(
     return slots
 
 
+MIN_FREE_GAP_MINUTES = 20
+
+
+def compute_free_gaps(
+    *,
+    events: Sequence[CalendarEvent],
+    config: AppConfig,
+    window_start: datetime,
+    window_end: datetime,
+    proposals: Sequence[ValidatedProposedEvent] = (),
+    extra_blockers: Sequence[CalendarEvent] = (),
+    dynamic_events: Sequence[CalendarEvent] | None = None,
+    constraint_blocks: Sequence[CalendarEvent] | None = None,
+    routine_events: Sequence[CalendarEvent] | None = None,
+    transvilles_service: TransvillesT1Service | None = None,
+    min_gap_minutes: int = MIN_FREE_GAP_MINUTES,
+    round_start: bool = True,
+    apply_evening_cap: bool = True,
+    apply_pre_course_margin: bool = True,
+) -> list[FreeSlot]:
+    """Source de vérité unique pour le calcul des créneaux libres sur `[window_start, window_end]`.
+
+    Utilisée partout : affichage des trous dans Semaine, Aujourd'hui, sélecteur de tâches,
+    placement direct, génération IA/locale, reports et avancées.
+
+    Retire systématiquement :
+    - les cours actifs (un cours ENT annulé via `config.dismissed_ics_events` libère son créneau),
+    - les règles récurrentes dynamiques, routines et événements confirmés (Google + locaux),
+    - tous les placements proposés (`proposals`),
+    - le sommeil, les repas adaptatifs, les tampons lendemain de soirée,
+    - les trajets aller/retour et la marge obligatoire de 20 min avant cours/trajet,
+    - le plafond du soir pour les tâches (21:30 par défaut),
+    - tous les trous strictement inférieurs à 20 min (`MIN_FREE_GAP_MINUTES`).
+    """
+    tz = config.get_zoneinfo()
+    w_start = window_start.astimezone(tz) if window_start.tzinfo else window_start.replace(tzinfo=tz)
+    w_end = window_end.astimezone(tz) if window_end.tzinfo else window_end.replace(tzinfo=tz)
+    eff_start = round_up_15_minutes(w_start, tz) if round_start else w_start
+    if w_end <= eff_start:
+        return []
+
+    day_calc_start = w_start.replace(hour=0, minute=0, second=0, microsecond=0)
+    active_events = filter_dismissed_ics_events(events, config.dismissed_ics_events, tz=tz)
+
+    dyn_events = (
+        list(dynamic_events)
+        if dynamic_events is not None
+        else build_dynamic_rule_events(
+            events=active_events,
+            window_start=day_calc_start,
+            window_end=w_end,
+            config=config,
+        )
+    )
+    effective_events = list(active_events) + dyn_events
+
+    cons_blocks = (
+        list(constraint_blocks)
+        if constraint_blocks is not None
+        else build_constraint_blocks(
+            events=effective_events,
+            window_start=day_calc_start,
+            window_end=w_end,
+            config=config,
+            transvilles_service=transvilles_service,
+        )
+    )
+    rout_events = (
+        list(routine_events)
+        if routine_events is not None
+        else build_routine_events(
+            events=effective_events,
+            constraint_blocks=cons_blocks,
+            window_start=day_calc_start,
+            window_end=w_end,
+            config=config,
+        )
+    )
+
+    all_blocking_events: list[CalendarEvent] = list(effective_events) + list(rout_events)
+    for prop in proposals:
+        all_blocking_events.append(prop.to_calendar_event())
+
+    all_constraints: list[CalendarEvent] = list(cons_blocks) + list(extra_blockers)
+
+    if apply_pre_course_margin:
+        margin_delta = timedelta(minutes=DEFAULT_PRE_COURSE_MARGIN_MINUTES)
+        for deadline in _build_pre_course_deadlines(effective_events, cons_blocks, tz):
+            m_start = deadline - margin_delta
+            if deadline > eff_start and m_start < w_end:
+                all_constraints.append(
+                    CalendarEvent(
+                        id=f"pre-course-margin-{deadline.strftime('%Y%m%d%H%M')}",
+                        title="Marge avant cours",
+                        start=m_start,
+                        end=deadline,
+                        source=EventSource.CONSTRAINT,
+                    )
+                )
+
+    if apply_evening_cap:
+        cur_day = eff_start.date()
+        end_day = w_end.date()
+        while cur_day <= end_day:
+            cap_start = datetime.combine(cur_day, DEFAULT_LATEST_TASK_END, tzinfo=tz)
+            cap_end = datetime.combine(cur_day + timedelta(days=1), time(0, 0), tzinfo=tz)
+            if cap_end > eff_start and cap_start < w_end:
+                all_constraints.append(
+                    CalendarEvent(
+                        id=f"evening-cap-{cur_day.isoformat()}",
+                        title="Plafond du soir",
+                        start=cap_start,
+                        end=cap_end,
+                        source=EventSource.CONSTRAINT,
+                    )
+                )
+            cur_day += timedelta(days=1)
+
+    eff_min_gap = max(MIN_FREE_GAP_MINUTES, int(min_gap_minutes))
+    return compute_free_slots(
+        events=all_blocking_events,
+        constraint_blocks=all_constraints,
+        window_start=eff_start,
+        window_end=w_end,
+        tz=tz,
+        min_slot_minutes=eff_min_gap,
+        round_start=False,
+    )
+
+
+def compute_free_gaps_for_day(
+    day: date,
+    *,
+    events: Sequence[CalendarEvent],
+    config: AppConfig,
+    proposals: Sequence[ValidatedProposedEvent] = (),
+    extra_blockers: Sequence[CalendarEvent] = (),
+    now: datetime | None = None,
+    transvilles_service: TransvillesT1Service | None = None,
+    min_gap_minutes: int = MIN_FREE_GAP_MINUTES,
+    round_start: bool = True,
+    apply_evening_cap: bool = True,
+    apply_pre_course_margin: bool = True,
+) -> list[FreeSlot]:
+    """Calcule les créneaux libres d'une journée donnée via la source de vérité unique `compute_free_gaps`."""
+    tz = config.get_zoneinfo()
+    day_start = datetime.combine(day, time(0, 0), tzinfo=tz)
+    day_end = day_start + timedelta(days=1)
+    effective_start = day_start
+    if now is not None:
+        now_local = now.astimezone(tz) if now.tzinfo else now.replace(tzinfo=tz)
+        if now_local.date() == day and now_local > day_start:
+            effective_start = now_local
+        elif now_local.date() > day:
+            return []
+
+    return compute_free_gaps(
+        events=events,
+        config=config,
+        window_start=effective_start,
+        window_end=day_end,
+        proposals=proposals,
+        extra_blockers=extra_blockers,
+        transvilles_service=transvilles_service,
+        min_gap_minutes=min_gap_minutes,
+        round_start=round_start,
+        apply_evening_cap=apply_evening_cap,
+        apply_pre_course_margin=apply_pre_course_margin,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 4. Guardrails déterministes anti-chevauchement & recalage automatique
 # ---------------------------------------------------------------------------
@@ -1424,11 +1595,59 @@ def is_noisy_task(raw_text: str) -> bool:
     return bool(_NOISY_TASK_RE.search(norm))
 
 
+_ICS_EVENT_ID_TS_RE = re.compile(r"^ics-(.+)-(\d{9,})$")
+
+
+def _extract_stable_ics_uid(ev: CalendarEvent) -> str:
+    """Extrait l'UID ICS stable (indépendant du titre et de l'heure exacte)."""
+    if getattr(ev, "ics_uid", None):
+        return str(ev.ics_uid).strip()
+    raw_id = (ev.id or "").strip()
+    m = _ICS_EVENT_ID_TS_RE.match(raw_id)
+    if m:
+        return m.group(1).strip()
+    return raw_id
+
+
 def compute_ics_dismissal_key(ev: CalendarEvent, tz: ZoneInfo | None = None) -> str:
-    """Construit une clé stable (`uid|start_iso`) pour masquer/annuler un cours ENT `.ics`."""
+    """Construit un identifiant stable d'occurrence (`uid:<UID>|<YYYY-MM-DD>`), sans titre ni heure."""
     start_dt = ev.start.astimezone(tz) if tz is not None else ev.start
-    ident = (ev.id or "").strip() or (ev.title or "").strip()
-    return f"{ident}|{start_dt.isoformat()}"
+    uid = _extract_stable_ics_uid(ev)
+    return f"uid:{uid}|{start_dt.date().isoformat()}"
+
+
+def compute_ics_series_key(ev: CalendarEvent) -> str:
+    """Construit la clé de série (`series:<titre_normalisé>`) pour annuler toutes les séances d'un cours."""
+    norm = _normalize_text(ev.title or "")
+    return f"series:{norm}" if norm else ""
+
+
+def match_ics_dismissal_key(
+    ev: CalendarEvent,
+    dismissed_set: set[str],
+    tz: ZoneInfo | None = None,
+) -> str:
+    """Retourne la clé d'annulation correspondante dans `dismissed_set` (occurrence stable, série ou format historique)."""
+    if not dismissed_set:
+        return ""
+    stable_key = compute_ics_dismissal_key(ev, tz=tz)
+    if stable_key in dismissed_set:
+        return stable_key
+    series_key = compute_ics_series_key(ev)
+    if series_key and series_key in dismissed_set:
+        return series_key
+    # Rétro-compatibilité avec d'anciennes clés déjà présentes dans config.json
+    start_dt = ev.start.astimezone(tz) if tz is not None else ev.start
+    legacy_uid_key = f"{(ev.id or '').strip()}|{start_dt.isoformat()}"
+    if legacy_uid_key in dismissed_set:
+        return legacy_uid_key
+    legacy_title_key = f"{(ev.title or '').strip()}|{start_dt.isoformat()}"
+    if legacy_title_key in dismissed_set:
+        return legacy_title_key
+    legacy_raw_key = f"{(ev.id or '').strip()}|{ev.start.isoformat()}"
+    if legacy_raw_key in dismissed_set:
+        return legacy_raw_key
+    return ""
 
 
 def filter_dismissed_ics_events(
@@ -1436,7 +1655,7 @@ def filter_dismissed_ics_events(
     dismissed_keys: Sequence[str],
     tz: ZoneInfo | None = None,
 ) -> list[CalendarEvent]:
-    """Filtre les cours ENT (`.ics` / Google EDT) annulés ou masqués manuellement par l'utilisatrice."""
+    """Filtre les cours ENT (`.ics` / Google EDT) annulés (séance unique ou série complète)."""
     if not dismissed_keys:
         return list(events)
     dismissed_set = {k.strip() for k in dismissed_keys if k and k.strip()}
@@ -1446,11 +1665,7 @@ def filter_dismissed_ics_events(
     kept: list[CalendarEvent] = []
     for ev in events:
         if ev.is_course or ev.source in (EventSource.ICS_TIMETABLE, EventSource.GOOGLE_TIMETABLE):
-            start_dt = ev.start.astimezone(tz) if tz is not None else ev.start
-            uid_key = f"{(ev.id or '').strip()}|{start_dt.isoformat()}"
-            title_key = f"{(ev.title or '').strip()}|{start_dt.isoformat()}"
-            raw_uid_key = f"{(ev.id or '').strip()}|{ev.start.isoformat()}"
-            if uid_key in dismissed_set or title_key in dismissed_set or raw_uid_key in dismissed_set:
+            if match_ics_dismissal_key(ev, dismissed_set, tz=tz):
                 continue
         kept.append(ev)
     return kept
@@ -2855,13 +3070,16 @@ def add_impromptu_event_and_reschedule(
     if not conflicting:
         return new_event, list(existing_proposals), [], []
 
-    free_slots = compute_free_slots(
-        events=all_fixed_events,
-        constraint_blocks=constraint_blocks,
+    free_slots = compute_free_gaps(
+        events=updated_events,
+        config=config,
         window_start=round_up_15_minutes(current_now, tz),
         window_end=window_end,
-        tz=tz,
-        min_slot_minutes=config.scheduling.min_free_slot_minutes,
+        proposals=kept,
+        dynamic_events=dynamic_events,
+        constraint_blocks=constraint_blocks,
+        routine_events=routine_events,
+        transvilles_service=transvilles_service,
         round_start=False,
     )
     remaining: list[tuple[str, datetime, datetime]] = [
@@ -2869,13 +3087,11 @@ def add_impromptu_event_and_reschedule(
         for slot in free_slots
     ]
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
-    weekend_tracker = _WeekendBudgetTracker(config.work_intensity)
+    weekend_tracker = _WeekendBudgetTracker(config.work_intensity, free_slots=free_slots, tz=tz)
 
-    # Réserver les propositions non conflictuelles déjà en place
     for prop in kept:
         p_s = prop.start.astimezone(tz)
         p_e = prop.end.astimezone(tz)
-        remaining = _carve_from_remaining(remaining, p_s, p_e)
         weekend_tracker.record(p_s, p_e)
 
     course_day_windows = _build_course_day_windows(all_fixed_events, tz)
@@ -3010,13 +3226,17 @@ def postpone_proposed_event(
     )
     all_fixed = effective_events + routine_events
 
-    free_slots = compute_free_slots(
-        events=all_fixed,
-        constraint_blocks=list(constraint_blocks) + [missed_blocker],
+    free_slots = compute_free_gaps(
+        events=active_existing,
+        config=config,
         window_start=search_after,
         window_end=window_end,
-        tz=tz,
-        min_slot_minutes=min(config.scheduling.min_free_slot_minutes, max(10, duration_minutes)),
+        proposals=other_proposals,
+        extra_blockers=[missed_blocker],
+        dynamic_events=dynamic_events,
+        constraint_blocks=constraint_blocks,
+        routine_events=routine_events,
+        transvilles_service=transvilles_service,
         round_start=False,
     )
     remaining: list[tuple[str, datetime, datetime]] = [
@@ -3024,12 +3244,11 @@ def postpone_proposed_event(
         for slot in free_slots
     ]
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
-    weekend_tracker = _WeekendBudgetTracker(config.work_intensity)
+    weekend_tracker = _WeekendBudgetTracker(config.work_intensity, free_slots=free_slots, tz=tz)
 
     for prop in other_proposals:
         p_s = prop.start.astimezone(tz)
         p_e = prop.end.astimezone(tz)
-        remaining = _carve_from_remaining(remaining, p_s, p_e)
         weekend_tracker.record(p_s, p_e)
 
     course_day_windows = _build_course_day_windows(all_fixed, tz)
@@ -3224,13 +3443,16 @@ def advance_proposed_event(
     safe_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, int(duration_minutes)))
     dur_delta = timedelta(minutes=safe_dur)
 
-    free_slots = compute_free_slots(
-        events=all_fixed,
-        constraint_blocks=constraint_blocks,
+    free_slots = compute_free_gaps(
+        events=active_existing,
+        config=config,
         window_start=search_start,
         window_end=window_end,
-        tz=tz,
-        min_slot_minutes=min(config.scheduling.min_free_slot_minutes, max(10, safe_dur)),
+        proposals=(),
+        dynamic_events=dynamic_events,
+        constraint_blocks=constraint_blocks,
+        routine_events=routine_events,
+        transvilles_service=transvilles_service,
         round_start=False,
     )
     base_remaining: list[tuple[str, datetime, datetime]] = [
@@ -3250,14 +3472,23 @@ def advance_proposed_event(
         raw_busy.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
     busy_intervals = sorted(raw_busy, key=lambda pair: (pair[0], pair[1]))
 
-    # Réserver les autres propositions
-    remaining_with_others = list(base_remaining)
-    for prop in other_proposals:
-        remaining_with_others = _carve_from_remaining(
-            remaining_with_others,
-            prop.start.astimezone(tz),
-            prop.end.astimezone(tz),
-        )
+    # Créneaux libres en retirant également les autres propositions (même source de vérité)
+    free_slots_with_others = compute_free_gaps(
+        events=active_existing,
+        config=config,
+        window_start=search_start,
+        window_end=window_end,
+        proposals=other_proposals,
+        dynamic_events=dynamic_events,
+        constraint_blocks=constraint_blocks,
+        routine_events=routine_events,
+        transvilles_service=transvilles_service,
+        round_start=False,
+    )
+    remaining_with_others: list[tuple[str, datetime, datetime]] = [
+        (slot.slot_id, slot.start.astimezone(tz), slot.end.astimezone(tz))
+        for slot in free_slots_with_others
+    ]
 
     # 1 & 2. Recherche directe : d'abord avec le rythme configuré, puis avec assouplissement ponctuel week-end
     intensities_to_try = [config.work_intensity]
@@ -3428,6 +3659,7 @@ def schedule_task_immediately(
     task: TaskInput,
     events: Sequence[CalendarEvent],
     config: AppConfig,
+    existing_proposals: Sequence[ValidatedProposedEvent] = (),
     transvilles_service: TransvillesT1Service | None = None,
     now: datetime | None = None,
 ) -> tuple[ValidatedProposedEvent | None, str]:
@@ -3441,35 +3673,13 @@ def schedule_task_immediately(
     window_start = round_up_15_minutes(current_now, tz)
     window_end = window_start + timedelta(days=config.scheduling.horizon_days)
 
-    active_events = filter_dismissed_ics_events(events, config.dismissed_ics_events, tz=tz)
-    dynamic_events = build_dynamic_rule_events(
-        events=active_events,
-        window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
-        window_end=window_end,
+    free_slots = compute_free_gaps(
+        events=events,
         config=config,
-    )
-    effective_events = list(active_events) + dynamic_events
-    constraint_blocks = build_constraint_blocks(
-        events=effective_events,
-        window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
-        window_end=window_end,
-        config=config,
-        transvilles_service=transvilles_service,
-    )
-    routine_events = build_routine_events(
-        events=effective_events,
-        constraint_blocks=constraint_blocks,
-        window_start=current_now.replace(hour=0, minute=0, second=0, microsecond=0),
-        window_end=window_end,
-        config=config,
-    )
-    free_slots = compute_free_slots(
-        events=effective_events + routine_events,
-        constraint_blocks=constraint_blocks,
         window_start=window_start,
         window_end=window_end,
-        tz=tz,
-        min_slot_minutes=config.scheduling.min_free_slot_minutes,
+        proposals=existing_proposals,
+        transvilles_service=transvilles_service,
         round_start=False,
     )
     if not free_slots:
@@ -3647,13 +3857,16 @@ def generate_schedule_proposal(
         window_end=window_end,
         config=config,
     )
-    free_slots = compute_free_slots(
-        events=events_with_routines,
-        constraint_blocks=constraint_blocks,
+    free_slots = compute_free_gaps(
+        events=list(active_events) + priority_party_events + fixed_blocking_events,
+        config=config,
         window_start=window_start,
         window_end=window_end,
-        tz=tz,
-        min_slot_minutes=config.scheduling.min_free_slot_minutes,
+        proposals=(),
+        dynamic_events=dynamic_events,
+        constraint_blocks=constraint_blocks,
+        routine_events=routine_events,
+        transvilles_service=transvilles_service,
         round_start=False,  # déjà arrondi
     )
 

@@ -4468,14 +4468,92 @@ select.input {
   background: var(--bg-hover);
 }
 
-.event-pill.is-dismissed-course {
-  opacity: 0.62;
-  border-style: dashed !important;
+.event-pill.is-dismissed-course,
+.overview-event-row.is-dismissed-course {
+  opacity: 0.68;
+  border: 1px dashed var(--border-strong) !important;
   background: var(--surface-subtle) !important;
 }
 
-.event-pill.is-dismissed-course .event-title {
+.event-pill.is-dismissed-course .event-title,
+.overview-event-row.is-dismissed-course .event-title {
   text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.cancelled-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.btn-restore-course {
+  opacity: 1 !important;
+  flex-shrink: 0;
+}
+
+.dismissed-courses-panel {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dismissed-courses-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dismissed-courses-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dismissed-course-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.dismissed-course-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.dismissed-course-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dismissed-course-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.dismissed-course-date {
+  font-size: 12px;
   color: var(--text-muted);
 }
 
