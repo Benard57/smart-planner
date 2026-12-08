@@ -838,7 +838,7 @@
         ? "Ajout à Google Agenda…"
         : "Valider et ajouter à mon Google Agenda";
       if (!state.isConfirming) {
-        hint.textContent = "Aucun événement n'est ajouté à Google Calendar avant ta validation.";
+        hint.textContent = "Rien n'est envoyé sur Google Agenda tant que tu ne valides pas.";
       }
       return;
     }
@@ -956,7 +956,7 @@
         "info",
         5200,
         {
-          label: "Réglages →",
+          label: "Ouvrir les réglages",
           onClick: () => navigate("settings", "agenda"),
         }
       );
@@ -1883,7 +1883,7 @@
       banner.classList.add("hidden");
       return;
     }
-    txt.textContent = match.headline || `Créneau optimal trouvé pour ${match.request_title}`;
+    txt.textContent = match.headline || `Créneau trouvé pour ${match.request_title}`;
     banner.classList.remove("hidden");
   }
 
@@ -1926,7 +1926,7 @@
               ${r.min_gap_before_next_event_minutes > 0 ? `<span class="task-meta-badge">Marge ${r.min_gap_before_next_event_minutes}m</span>` : ""}
             </div>
             <div class="btn-group">
-              <button class="btn btn-secondary btn-sm" type="button" data-appt-search="${escapeHtml(r.id)}">Rechercher le créneau optimal</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-appt-search="${escapeHtml(r.id)}">Trouver un créneau</button>
               <button class="icon-btn danger" type="button" data-appt-del="${escapeHtml(r.id)}" title="Supprimer">✕</button>
             </div>
           </div>
@@ -2120,7 +2120,7 @@
     listEl.innerHTML = state.mealPreviewItems
       .map((item) => {
         const mergeTag = item.will_merge
-          ? `<span class="meal-merge-tag" title="Total après fusion : ${escapeHtml(item.merged_quantity)}">Fusion → ${escapeHtml(item.merged_quantity)}</span>`
+          ? `<span class="meal-merge-tag" title="Total après fusion : ${escapeHtml(item.merged_quantity)}">Cumul : ${escapeHtml(item.merged_quantity)}</span>`
           : "";
         return `
           <label class="meal-preview-item">
@@ -3127,11 +3127,11 @@
     }
 
     // 2. Colonne gauche : Max 3 priorités mises en avant + reste en accordéon par priorité
-    if (todosTitle) todosTitle.textContent = `Priorités & Tâches (${pending.length})`;
+    if (todosTitle) todosTitle.textContent = `À faire (${pending.length})`;
     if (pending.length === 0) {
       todosContainer.innerHTML = `
         <div class="empty-state">
-          <p>Aucune tâche en attente aujourd'hui.</p>
+          <p>Rien à faire pour l'instant.</p>
           <button class="btn btn-secondary btn-sm" type="button" data-empty-focus="today-quick-task-input">+ Ajouter une tâche</button>
         </div>
       `;
@@ -3191,7 +3191,7 @@
             <div class="idea-row" data-idea-id="${escapeHtml(note.id)}">
               <span class="idea-text">${escapeHtml(note.text)}</span>
               <div class="idea-actions">
-                <button class="btn btn-ghost btn-sm" type="button" data-idea-action="promote" data-idea-id="${escapeHtml(note.id)}" title="Transformer en tâche">→ Tâche</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-idea-action="promote" data-idea-id="${escapeHtml(note.id)}" title="Transformer en tâche">En tâche</button>
                 <button class="icon-btn danger" type="button" data-idea-action="delete" data-idea-id="${escapeHtml(note.id)}" title="Supprimer">✕</button>
               </div>
             </div>
@@ -3203,7 +3203,7 @@
         `
           <details class="today-ideas-details" open>
             <summary class="today-backlog-summary">
-              <span>Planche d'idées (${ideas.length})</span>
+              <span>Idées en vrac (${ideas.length})</span>
             </summary>
             <div class="today-backlog-body">${ideasRows}</div>
           </details>
@@ -3308,7 +3308,7 @@
     const tabCount = $("ideas-tab-count");
     const ideas = state.ideaNotes || [];
     if (tabCount) tabCount.textContent = String(ideas.length);
-    if (titleEl) titleEl.textContent = `Planche d'idées (${ideas.length})`;
+    if (titleEl) titleEl.textContent = `Idées en vrac (${ideas.length})`;
     if (!listEl) return;
     if (ideas.length === 0) {
       listEl.innerHTML = `
@@ -3462,7 +3462,7 @@
     }
     card.classList.remove("hidden");
     if (totalCount === 0) {
-      listEl.innerHTML = `<div class="approvals-empty-line">Rien à valider pour l'instant</div>`;
+      listEl.innerHTML = `<div class="approvals-empty-line">Rien en attente de validation.</div>`;
       return;
     }
     listEl.innerHTML = rows.join("");
@@ -4403,10 +4403,10 @@
     if (!container) return;
     const items = state.proactiveAppointments || [];
     if (badge) {
-      badge.textContent = items.length > 0 ? `${items.length} proposition(s)` : "Aucune alerte";
+      badge.textContent = items.length > 0 ? `${items.length} créneau(x)` : "Aucune proposition";
     }
     if (items.length === 0) {
-      container.innerHTML = `<div class="hint-text">Enregistre une demande (ex : « + Modèle RDV Esthéticienne ») pour détecter automatiquement le meilleur créneau sans cours.</div>`;
+      container.innerHTML = `<div class="hint-text">Ajoute une demande ci-dessous (ou clique sur « + Modèle esthéticienne ») pour repérer un créneau libre sans cours.</div>`;
       return;
     }
     container.innerHTML = items
@@ -4465,7 +4465,7 @@
       await refreshAgenda(true);
       renderAppointmentRequests();
       renderProactiveAppointments();
-      showToast("Modèle « RDV Esthéticienne » ajouté — proposition proactive calculée !", "success");
+      showToast("Modèle « RDV Esthéticienne » ajouté, créneau calculé.", "success");
     } catch (err) {
       showToast(err.message, "error", 5000);
     }

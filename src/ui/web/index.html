@@ -45,7 +45,6 @@
         </div>
       </div>
 
-      <div class="nav-label">NAVIGATION</div>
       <nav class="nav-list" aria-label="Navigation principale">
         <button class="nav-item active" data-view="overview" id="nav-overview" type="button">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -164,15 +163,15 @@
         </div>
       </div>
 
-      <!-- Bannière d'action prioritaire : Créneau optimal de RDV trouvé -->
+      <!-- Bannière d'action prioritaire : Créneau de RDV trouvé -->
       <div class="appt-priority-banner hidden" id="appointment-alert-banner">
         <div class="appt-banner-body">
-          <span class="pill pill-ai">RDV optimal</span>
+          <span class="pill pill-ai">Créneau trouvé</span>
           <span id="appointment-banner-text"></span>
         </div>
         <div class="appt-banner-actions">
           <button class="btn btn-primary btn-sm" id="btn-banner-book-appointment" type="button">
-            Confirmer et réserver automatiquement
+            Confirmer et réserver
           </button>
           <button class="icon-btn" id="btn-banner-dismiss-appointment" type="button" title="Fermer">✕</button>
         </div>
@@ -184,10 +183,10 @@
         <header class="page-header">
           <div>
             <h1>Tâches</h1>
-            <p class="page-subtitle">Capture tes objectifs, planifie avec l'IA ou dépose tes idées en vrac sans friction.</p>
+            <p class="page-subtitle">Note ce que tu dois faire, place-le dans ta semaine ou garde des idées pour plus tard.</p>
           </div>
           <div class="header-right-cluster">
-            <span class="pill pill-neutral" id="tasks-free-slots-badge">Analyse en cours…</span>
+            <span class="header-meta-text" id="tasks-free-slots-badge">Analyse en cours…</span>
           </div>
         </header>
 
@@ -339,14 +338,14 @@
               <div class="intensity-bar" id="work-intensity-bar">
                 <span class="task-opt-label">Rythme (14 j)</span>
                 <div class="intensity-pills" id="work-intensity-pills" role="group" aria-label="Rythme hebdomadaire">
-                  <button class="intensity-pill" type="button" data-intensity="relax" title="Dimanche libre · Samedi matin 1h30 max · Débordement semaine 2">
-                    Relax · Week-end préservé
+                  <button class="intensity-pill" type="button" data-intensity="relax" title="Dimanche libre, samedi matin 1h30 max, report sur la semaine suivante">
+                    Week-end tranquille
                   </button>
-                  <button class="intensity-pill active" type="button" data-intensity="balanced" title="3h max le week-end · Un après-midi libre · Débordement semaine 2">
+                  <button class="intensity-pill active" type="button" data-intensity="balanced" title="3h max le week-end, un après-midi libre, report sur la semaine suivante">
                     Équilibré
                   </button>
                   <button class="intensity-pill" type="button" data-intensity="productive" title="Davantage de créneaux de révision autorisés le week-end">
-                    Semaine productive
+                    Semaine chargée
                   </button>
                 </div>
               </div>
@@ -360,17 +359,17 @@
             </div>
 
             <div class="composer-footer">
-              <span class="footer-hint">Clique sur « + Plus d'options » pour régler durée, charge, contraintes ou rythme.</span>
+              <span class="footer-hint">Durée, contraintes et rythme dans « + Plus d'options ».</span>
               <div class="composer-generate-actions">
-                <button class="btn btn-secondary" id="btn-generate-local" type="button" title="Place tes tâches instantanément sans attendre l'API IA">
-                  Planning instantané (sans IA)
+                <button class="btn btn-secondary" id="btn-generate-local" type="button" title="Place tes tâches tout de suite sans passer par l'API">
+                  Placer sans IA
                 </button>
                 <button class="btn btn-primary" id="btn-generate-ai" type="button">
                   <span class="btn-spinner hidden" id="generate-spinner"></span>
-                  <span id="generate-btn-label">Générer mon planning avec l'IA</span>
+                  <span id="generate-btn-label">Proposer un planning</span>
                 </button>
-                <button class="btn btn-danger-soft hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente IA et basculer immédiatement sur le moteur local">
-                  Arrêter · Mode rapide
+                <button class="btn btn-danger-soft hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente et utiliser le placement local">
+                  Passer en mode rapide
                 </button>
               </div>
             </div>
@@ -386,10 +385,10 @@
               <div class="panel-scroll" id="tasks-list-container"></div>
             </div>
 
-            <!-- Colonne droite : Propositions IA & Prochains événements -->
+            <!-- Colonne droite : Créneaux proposés & Prochains événements -->
             <div class="card split-panel">
               <div class="panel-header">
-                <h2 id="tasks-right-panel-title">Propositions IA &amp; Prochains événements</h2>
+                <h2 id="tasks-right-panel-title">Créneaux proposés et suite</h2>
                 <button class="btn-link" id="btn-toggle-all-proposals" type="button">Tout cocher</button>
               </div>
               <div class="ai-summary-banner hidden" id="ai-summary-banner"></div>
@@ -402,15 +401,15 @@
           </div>
 
           <footer class="tasks-footer">
-            <span class="footer-hint" id="tasks-footer-hint">Aucun événement n'est ajouté à Google Calendar avant ta validation.</span>
+            <span class="footer-hint" id="tasks-footer-hint">Rien n'est envoyé sur Google Agenda tant que tu ne valides pas.</span>
             <button class="btn btn-cta-muted" id="btn-confirm-proposals" type="button" disabled>
               <span class="btn-spinner hidden" id="confirm-spinner"></span>
-              <span id="confirm-btn-label">Valider et ajouter à mon Google Agenda</span>
+              <span id="confirm-btn-label">Ajouter à Google Agenda</span>
             </button>
           </footer>
         </div>
 
-        <!-- Sous-onglet 2 : Planche d'idées en vrac -->
+        <!-- Sous-onglet 2 : Idées en vrac -->
         <div class="subtab-pane" id="tasks-pane-ideas" hidden>
           <div class="card composer-card">
             <div class="composer-row" style="margin-bottom: 0;">
@@ -418,17 +417,17 @@
                 type="text"
                 id="idea-quick-input"
                 class="input input-lg"
-                placeholder="Dépose une idée en vrac (sans date ni durée)..."
+                placeholder="Noter une idée sans date ni durée..."
                 autocomplete="off"
               />
-              <button class="btn btn-primary btn-lg" id="btn-add-idea-inline" type="button">Ajouter l'idée</button>
+              <button class="btn btn-primary btn-lg" id="btn-add-idea-inline" type="button">Ajouter</button>
             </div>
           </div>
 
           <div class="card split-panel" style="flex: 1;">
             <div class="panel-header">
-              <h2 id="ideas-board-title">Planche d'idées (0)</h2>
-              <span class="hint-text">Notes libres à convertir en tâche quand tu es prêt</span>
+              <h2 id="ideas-board-title">Idées en vrac (0)</h2>
+              <span class="hint-text">Transforme une note en tâche quand tu en as besoin</span>
             </div>
             <div class="panel-scroll" id="ideas-board-list"></div>
           </div>
@@ -569,9 +568,9 @@
         <header class="page-header">
           <div>
             <h1>Aujourd'hui</h1>
-            <p class="page-subtitle">Qu'est-ce que je fais maintenant ? Focus immédiat, validations et agenda du jour.</p>
+            <p class="page-subtitle">Ta journée en cours, tes priorités et ce qui reste à confirmer.</p>
           </div>
-          <span class="pill pill-neutral" id="overview-summary-badge">Synchronisé</span>
+          <span class="header-meta-text" id="overview-summary-badge">Synchronisé</span>
         </header>
 
         <!-- Focus immédiat : Prochain créneau / Prochain événement -->
@@ -580,7 +579,7 @@
         <!-- Prochain créneau libre exploitable en 1 clic -->
         <div class="card next-free-slot-card hidden" id="overview-next-free-slot-card"></div>
 
-        <!-- Carte unifiée « À valider » (toujours visible au-dessus des priorités) -->
+        <!-- Section « À valider » (toujours visible au-dessus des priorités) -->
         <div class="card approvals-card" id="overview-approvals-card">
           <div class="approvals-header">
             <h2 id="overview-approvals-title">À valider (0)</h2>
@@ -589,27 +588,27 @@
             </button>
           </div>
           <div class="approvals-list" id="overview-approvals-list">
-            <div class="approvals-empty-line">Rien à valider pour l'instant</div>
+            <div class="approvals-empty-line">Rien en attente de validation.</div>
           </div>
         </div>
 
         <div class="split-grid today-split-grid">
           <div class="card split-panel">
             <div class="panel-header">
-              <h2 id="overview-todos-title">Priorités &amp; Tâches (0)</h2>
-              <button class="btn-link" id="btn-overview-add-redirect" type="button">Voir tout →</button>
+              <h2 id="overview-todos-title">À faire (0)</h2>
+              <button class="btn-link" id="btn-overview-add-redirect" type="button">Toutes les tâches</button>
             </div>
             <div class="today-quick-add-row">
-              <input type="text" id="today-quick-task-input" class="input" placeholder="Saisie rapide d'une tâche..." autocomplete="off" />
-              <button class="btn btn-secondary btn-sm" id="btn-today-quick-add" type="button">+ Ajouter</button>
+              <input type="text" id="today-quick-task-input" class="input" placeholder="Ajouter une tâche..." autocomplete="off" />
+              <button class="btn btn-secondary btn-sm" id="btn-today-quick-add" type="button">Ajouter</button>
             </div>
             <div class="panel-scroll" id="overview-todos-list"></div>
           </div>
 
           <div class="card split-panel">
             <div class="panel-header">
-              <h2>Agenda du jour &amp; à venir</h2>
-              <span class="pill pill-neutral" id="overview-upcoming-count">0 événement</span>
+              <h2>À venir</h2>
+              <span class="header-meta-text" id="overview-upcoming-count">0 événement</span>
             </div>
             <div class="panel-scroll" id="overview-upcoming-list"></div>
           </div>
@@ -620,8 +619,8 @@
       <section class="view" id="view-groceries">
         <header class="page-header">
           <div>
-            <h1>Courses &amp; Rendez-vous</h1>
-            <p class="page-subtitle">Liste de courses, panier Drive récurrent et rendez-vous externes regroupés en un seul espace.</p>
+            <h1>Courses et rendez-vous</h1>
+            <p class="page-subtitle">Tes courses de la semaine, ton panier Drive et tes rendez-vous.</p>
           </div>
           <div class="header-right-cluster">
             <select id="sel-grocery-departure" class="input" style="width: auto; min-width: 200px;">
@@ -671,16 +670,16 @@
 
             <div class="composer-footer">
               <div class="examples-bar">
-                <span class="examples-label">Rapide :</span>
-                <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500 g">+ Poulet → Otera</button>
-                <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="4 pièces">+ Steaks hachés → Picard</button>
-                <button class="chip grocery-chip" type="button" data-item="Lait demi-écrémé" data-store="E.Leclerc Express" data-qty="6 briques">+ Lait → E.Leclerc Express</button>
-                <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250 g">+ Beurre → Auchan</button>
-                <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1 kg">+ Pommes → Otera</button>
+                <span class="examples-label">Ajouts rapides :</span>
+                <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500 g">+ Poulet (Otera)</button>
+                <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="4 pièces">+ Steaks hachés (Picard)</button>
+                <button class="chip grocery-chip" type="button" data-item="Lait demi-écrémé" data-store="E.Leclerc Express" data-qty="6 briques">+ Lait (E.Leclerc Express)</button>
+                <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250 g">+ Beurre (Auchan)</button>
+                <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1 kg">+ Pommes (Otera)</button>
               </div>
               <button class="btn btn-primary" id="btn-optimize-groceries" type="button">
                 <span class="btn-spinner hidden" id="grocery-spinner"></span>
-                <span id="grocery-btn-label">Optimiser mes courses avec l'IA</span>
+                <span id="grocery-btn-label">Organiser ma tournée</span>
               </button>
             </div>
           </div>
@@ -699,7 +698,7 @@
 
             <div class="card split-panel">
               <div class="panel-header">
-                <h2>Tournée optimale &amp; Rayons</h2>
+                <h2>Ordre des magasins et rayons</h2>
                 <span class="pill pill-courses hidden" id="grocery-duration-badge"></span>
               </div>
               <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
@@ -710,17 +709,17 @@
           <!-- Générateur de menu de la semaine repliable -->
           <details class="card collapsible-card" id="meal-plan-details">
             <summary class="collapsible-card-summary">
-              <span>Menu de la semaine → Liste de courses (générateur IA)</span>
+              <span>Menu de la semaine et liste d'ingrédients</span>
             </summary>
             <div class="meal-plan-card" id="card-meal-plan">
               <div class="card-head-row">
                 <div>
-                  <h2>Menu de la semaine → Liste de courses</h2>
-                  <p class="card-desc">Saisis tes plats (déjeuners / dîners &amp; portions) ou demande des idées à l'IA pour extraire les ingrédients par magasin.</p>
+                  <h2>Menu de la semaine</h2>
+                  <p class="card-desc">Indique tes plats de la semaine et le nombre de portions pour en tirer la liste d'ingrédients par magasin.</p>
                 </div>
                 <button class="btn btn-secondary btn-sm" id="btn-suggest-meals" type="button">
                   <span class="btn-spinner hidden" id="suggest-meals-spinner"></span>
-                  <span>✨ Suggérer un menu IA</span>
+                  <span>Proposer un menu</span>
                 </button>
               </div>
 
@@ -758,7 +757,7 @@
                 </div>
                 <button class="btn btn-secondary btn-sm" id="btn-meals-to-groceries" type="button">
                   <span class="btn-spinner hidden" id="meals-groceries-spinner"></span>
-                  <span id="meals-groceries-btn-label">Générer les ingrédients vers ma liste de courses</span>
+                  <span id="meals-groceries-btn-label">Ajouter les ingrédients à la liste</span>
                 </button>
               </div>
 
@@ -834,15 +833,15 @@
           </div>
         </div>
 
-        <!-- Sous-onglet 3 : Rendez-vous externes -->
+        <!-- Sous-onglet 3 : Rendez-vous -->
         <div class="subtab-pane" id="view-appointments" hidden>
-          <!-- Propositions proactives automatiques -->
+          <!-- Créneaux repérés automatiquement -->
           <div class="card proactive-appts-card" id="card-proactive-appointments">
             <div class="panel-header">
-              <h2>Propositions proactives (remontées aussi dans « À valider »)</h2>
+              <h2>Créneaux repérés pour tes rendez-vous</h2>
               <div class="btn-group">
-                <span class="pill pill-neutral" id="proactive-appts-badge">Analyse auto</span>
-                <button class="btn btn-secondary btn-sm" id="btn-preset-estheticienne" type="button">+ Modèle RDV Esthéticienne</button>
+                <span class="header-meta-text" id="proactive-appts-badge">Aucune proposition</span>
+                <button class="btn btn-secondary btn-sm" id="btn-preset-estheticienne" type="button">+ Modèle esthéticienne</button>
               </div>
             </div>
             <div id="proactive-appointments-list"></div>
@@ -918,7 +917,7 @@
 
             <div class="card split-panel">
               <div class="panel-header">
-                <h2>Créneaux optimaux détectés</h2>
+                <h2>Créneaux disponibles</h2>
               </div>
               <div class="panel-scroll" id="appointments-matches-list"></div>
             </div>
@@ -930,8 +929,8 @@
       <section class="view view-settings" id="view-settings">
         <header class="page-header">
           <div>
-            <h1>Réglages &amp; Préférences</h1>
-            <p class="page-subtitle">Apparence, agenda ENT/Google, vie quotidienne, transports et assistant IA.</p>
+            <h1>Réglages</h1>
+            <p class="page-subtitle">Thème, emploi du temps, horaires et transports.</p>
           </div>
         </header>
 
@@ -959,14 +958,14 @@
             <div class="card settings-card" id="card-appearance">
               <div class="card-head-row">
                 <div>
-                  <h2>Direction artistique &amp; Thème</h2>
-                  <p class="card-desc">Choisis ta palette éditoriale en un clic (sombre ou claire) ou ajuste les couleurs sémantiques de ton planning.</p>
+                  <h2>Thème et couleurs</h2>
+                  <p class="card-desc">Choisis un thème clair ou sombre et ajuste les couleurs du planning.</p>
                 </div>
-                <span class="pill pill-neutral" id="settings-preset-badge">Night Bordeaux</span>
+                <span class="header-meta-text" id="settings-preset-badge">Night Bordeaux</span>
               </div>
 
               <div class="field-block">
-                <label class="field-label">Palettes éditoriales (application instantanée)</label>
+                <label class="field-label">Thèmes</label>
                 <div class="presets-grid palette-grid" id="theme-presets-grid">
                   <button class="preset-btn palette-card active" type="button" data-preset="night-bordeaux">
                     <div class="palette-swatches">
@@ -1025,8 +1024,8 @@
 
               <div class="field-block">
                 <div class="card-head-row" style="align-items:center; margin-bottom:8px;">
-                  <label class="field-label" style="margin:0;">Couleurs sémantiques du planning (personnalisables)</label>
-                  <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Appliquer les couleurs du thème</button>
+                  <label class="field-label" style="margin:0;">Couleurs par catégorie</label>
+                  <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Réinitialiser avec le thème</button>
                 </div>
                 <div class="colors-grid" id="category-colors-grid">
                   <div class="color-field">
@@ -1135,33 +1134,33 @@
           <!-- Sous-onglet 3 : Vie quotidienne -->
           <div class="subtab-pane settings-subtab-pane" id="settings-pane-daily" role="tabpanel" hidden>
             <div class="card settings-card">
-              <h2>Rythme de vie &amp; Repas</h2>
-              <p class="card-desc">Protège automatiquement ton sommeil, tes repas adaptatifs et tes lendemains de soirée.</p>
+              <h2>Sommeil, repas et soirées</h2>
+              <p class="card-desc">Plages bloquées automatiquement pour dormir, manger et récupérer après une soirée.</p>
 
               <div class="form-grid-4">
                 <div class="field">
-                  <label for="sel-sleep-start">Sommeil — Coucher</label>
+                  <label for="sel-sleep-start">Coucher</label>
                   <select id="sel-sleep-start" class="input"></select>
                 </div>
                 <div class="field">
-                  <label for="sel-sleep-end">Sommeil — Réveil</label>
+                  <label for="sel-sleep-end">Réveil</label>
                   <select id="sel-sleep-end" class="input"></select>
                 </div>
                 <div class="field">
-                  <label for="sel-lunch-start">Déjeuner — Début</label>
+                  <label for="sel-lunch-start">Déjeuner (début)</label>
                   <select id="sel-lunch-start" class="input"></select>
                 </div>
                 <div class="field">
-                  <label for="sel-lunch-end">Déjeuner — Fin</label>
+                  <label for="sel-lunch-end">Déjeuner (fin)</label>
                   <select id="sel-lunch-end" class="input"></select>
                 </div>
 
                 <div class="field">
-                  <label for="sel-dinner-start">Dîner — Début</label>
+                  <label for="sel-dinner-start">Dîner (début)</label>
                   <select id="sel-dinner-start" class="input"></select>
                 </div>
                 <div class="field">
-                  <label for="sel-dinner-end">Dîner — Fin</label>
+                  <label for="sel-dinner-end">Dîner (fin)</label>
                   <select id="sel-dinner-end" class="input"></select>
                 </div>
                 <div class="field">
@@ -1262,7 +1261,7 @@
                 <div class="recurring-subblock-head">
                   <h3>Habitudes récurrentes</h3>
                   <button class="btn btn-ghost btn-sm" id="btn-settings-open-routines-week" type="button">
-                    Suivi hebdomadaire →
+                    Voir dans la semaine
                   </button>
                 </div>
 
@@ -1308,7 +1307,7 @@
               <div class="card-head-row">
                 <div>
                   <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
-                  <p class="card-desc">Sélectionne automatiquement le dernier tram T1 ou T2 (prolongé Université) à Nungesser pour arriver à l'INSA Mont Houy à l'heure, puis le premier tram retour après ton dernier cours.</p>
+                  <p class="card-desc">Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.</p>
                 </div>
                 <label class="toggle-control">
                   <input type="checkbox" id="toggle-tram-enabled" checked />
@@ -1338,8 +1337,8 @@
             </div>
 
             <div class="card settings-card" id="card-home-rules">
-              <h2>Domicile, tolérance &amp; horaires du soir</h2>
-              <p class="card-desc">Paramètres de déplacement et garde-fous horaires appliqués automatiquement par le planificateur.</p>
+              <h2>Domicile et limites horaires</h2>
+              <p class="card-desc">Règles de trajet et horaires limites appliqués lors de la planification.</p>
 
               <div class="form-grid-3">
                 <div class="field">
@@ -1358,24 +1357,21 @@
 
               <div class="transport-rules-list">
                 <div class="transport-rule-row">
-                  <span class="transport-rule-icon" aria-hidden="true">🏠</span>
                   <div class="transport-rule-body">
-                    <div class="transport-rule-title">Règle « À domicile »</div>
+                    <div class="transport-rule-title">Tâches à domicile</div>
                     <div class="transport-rule-desc">Les tâches cochées « À domicile » (ménage, lessive, cuisine) ne sont jamais placées entre deux cours sur le campus.</div>
                   </div>
                 </div>
                 <div class="transport-rule-row">
-                  <span class="transport-rule-icon" aria-hidden="true">🔇</span>
                   <div class="transport-rule-body">
                     <div class="transport-rule-title">Tâches bruyantes</div>
-                    <div class="transport-rule-desc">Fenêtre autorisée entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
+                    <div class="transport-rule-desc">Autorisées entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
                   </div>
                 </div>
                 <div class="transport-rule-row">
-                  <span class="transport-rule-icon" aria-hidden="true">🌙</span>
                   <div class="transport-rule-body">
-                    <div class="transport-rule-title">Horaire max du soir</div>
-                    <div class="transport-rule-desc">Plafond strict à <strong>21:30</strong> : aucune nouvelle tâche IA planifiée passé cette heure.</div>
+                    <div class="transport-rule-title">Fin de journée</div>
+                    <div class="transport-rule-desc">Aucune tâche planifiée après <strong>21:30</strong>.</div>
                   </div>
                 </div>
               </div>
@@ -1387,10 +1383,10 @@
             <div class="card settings-card">
               <div class="card-head-row">
                 <div>
-                  <h2>Assistant IA Gemini</h2>
-                  <p class="card-desc">Clé API Gemini pré-configurée automatiquement au lancement et modifiable à tout moment.</p>
+                  <h2>Clé API Gemini</h2>
+                  <p class="card-desc">Pré-configurée au lancement et modifiable si besoin.</p>
                 </div>
-                <span class="pill pill-neutral" id="settings-model-badge">gemini-3.5-flash-lite</span>
+                <span class="header-meta-text" id="settings-model-badge">gemini-3.5-flash-lite</span>
               </div>
 
               <div class="api-key-row">

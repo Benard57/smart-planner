@@ -728,6 +728,13 @@ input[type="color"] {
   color: var(--text-secondary);
 }
 
+.header-meta-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
 /* ==================== CARDS, INPUTS, BUTTONS, PILLS ==================== */
 
 .card {
@@ -1010,7 +1017,7 @@ select.input {
 .split-grid {
   display: grid;
   grid-template-columns: 5fr 7fr;
-  gap: 16px;
+  gap: 24px;
   flex: 1;
   min-height: 0;
   margin-bottom: 12px;
@@ -1021,19 +1028,22 @@ select.input {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 
 .panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px 10px;
+  padding: 2px 0 10px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .panel-header h2 {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1041,23 +1051,22 @@ select.input {
 .panel-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 12px 2px 12px 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
 .empty-state {
-  margin: auto;
-  text-align: center;
+  text-align: left;
   color: var(--text-muted);
   font-size: 13.5px;
-  padding: 20px 16px;
+  padding: 14px 0;
   line-height: 1.5;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .empty-state p {
@@ -1768,10 +1777,18 @@ select.input {
 }
 
 .settings-card {
-  padding: 18px 20px;
+  padding: 18px 0 22px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.settings-card:last-child {
+  border-bottom: none;
 }
 
 .settings-card h2 {
@@ -3128,25 +3145,31 @@ select.input {
 }
 
 .proactive-appts-card {
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  padding: 0 0 16px;
+  margin-bottom: 16px;
   flex-shrink: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
 }
 
 .proactive-appts-card .panel-header {
-  padding: 0 0 10px;
+  padding: 0 0 8px;
+  border-bottom: none;
 }
 
 #view-appointments .split-grid {
   flex: 0 0 auto;
+  gap: 24px;
 }
 
 #view-appointments .split-panel {
-  min-height: 160px;
+  min-height: 140px;
 }
 
 #view-appointments .panel-scroll {
-  padding: 24px 16px;
+  padding: 14px 0;
 }
 
 .proactive-appt-row {
@@ -3251,11 +3274,12 @@ select.input {
 /* ==================== CARTE UNIFIÉE « À VALIDER » ==================== */
 
 .approvals-card {
-  padding: 14px 18px;
-  margin-bottom: 16px;
-  border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--accent);
-  background: var(--bg-card);
+  padding: 0 0 14px;
+  margin-bottom: 18px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 10px;
