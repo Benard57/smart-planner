@@ -19,7 +19,10 @@ from src.core.scheduler import (
     compute_free_gaps,
     compute_ics_dismissal_key,
     is_basic_fit_text,
+    is_in_matteo_closure_period,
+    is_lorraine_bound_train,
     is_train_event,
+    is_valenciennes_departure_train,
     merge_events,
     parse_hhmm,
 )
@@ -1216,3 +1219,194 @@ def test_basic_fit_cascade_deletion_and_return_to_list_removes_commutes_and_goog
     assert {call.args[1] for call in fake_google.delete_event.call_args_list} == {"gcal-bf-a3"}
     remaining_titles = [e.title for e in cfg_mgr.load(force_reload=True).local_confirmed_events]
     assert any("Basic-Fit (Avenue Villars)" in t for t in remaining_titles)
+
+
+# ---------------------------------------------------------------------------
+# 9. Trains Lorraine TGV / Pont-à-Mousson, période de fermeture (21 déc – 4 jan)
+#    et tram d'approche avant un train Valenciennes -> Lille (Chemin Vert / Campus)
+# ---------------------------------------------------------------------------
+
+
+def test_lorraine_train_dedup_no_return_tram_and_no_cancel_course(tmp_path: Path) -> None:
+    """Un train 'Train to LORRAINE TGV' (14:01 - 16:48) même lu depuis un calendrier listé dans
+    google_timetable_calendar_ids + doublon Gmail :
+    - apparaît 1 seule fois en catégorie 'train' (pas de doublon, pas de can_dismiss / 'Annuler ce cours'),
+    - ne génère JAMAIS de 'Trajet retour · Tram T1' à 16:48.
+    """
+    initial_gcal = [
+        {
+            "id": "gcal-train-1",
+            "summary": "Train to LORRAINE TGV",
+            "start": {"dateTime": "2026-12-11T14:01:00+01:00", "timeZone": "Europe/Paris"},
+            "end": {"dateTime": "2026-12-11T16:48:00+01:00", "timeZone": "Europe/Paris"},
+            "location": "Gare de Lille Europe",
+            "description": "Billet SNCF Connect — Voiture 12 Place 41",
+        },
+        {
+            "id": "gcal-train-dup",
+            "summary": "Train to LORRAINE TGV",
+            "start": {"dateTime": "2026-12-11T14:01:00+01:00", "timeZone": "Europe/Paris"},
+            "end": {"dateTime": "2026-12-11T16:48:00+01:00", "timeZone": "Europe/Paris"},
+        },
+    ]
+    fake_api, _store = _build_fake_gcal_api(initial_gcal)
+    fake_creds = MagicMock()
+    fake_creds.valid = True
+    gcal_svc = GoogleCalendarService(credentials=fake_creds, service_builder=lambda _c: fake_api)
+
+    data_dir = tmp_path / "matteo_lorraine"
+    cfg_mgr = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env", profile="matteo")
+    cfg = cfg_mgr.load()
+    # Reproduit le cas où primary est aussi dans timetable_calendar_ids
+    cfg_mgr.save(cfg.model_copy(update={"google_timetable_calendar_ids": ["primary"]}))
+
+    bridge = SmartPlannerBridge(
+        data_dir=data_dir,
+        profile="matteo",
+        config_manager=cfg_mgr,
+        google_service=gcal_svc,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    fixed_now = _dt(2026, 12, 11, 8, 0)
+    agenda = bridge._sync_events_internal(now=fixed_now, week_offset=0)
+    fri = next(d for d in agenda["days"] if d["date_iso"] == "2026-12-11")
+
+    train_items = [it for it in fri["items"] if "lorraine" in (it.get("title") or "").lower()]
+    assert len(train_items) == 1, f"Doublon train détecté : {train_items}"
+    tr = train_items[0]
+    assert tr["category"] == "train"
+    assert tr["badge"] == "Train"
+    assert tr["can_dismiss"] is False, "Un train ne doit jamais proposer 'Annuler ce cours'"
+
+    # Aucun trajet retour tram Valenciennes généré après l'arrivée à Lorraine TGV
+    commute_items = [it for it in fri["items"] if it.get("category") == "commute"]
+    assert commute_items == [], f"Trajet retour parasite généré après train Lorraine TGV : {commute_items}"
+
+
+def test_matteo_closure_period_dec21_to_jan4_skips_auto_campus_commutes() -> None:
+    assert is_in_matteo_closure_period(_dt(2026, 12, 20, 10, 0).date()) is False
+    assert is_in_matteo_closure_period(_dt(2026, 12, 21, 10, 0).date()) is True
+    assert is_in_matteo_closure_period(_dt(2026, 12, 25, 10, 0).date()) is True
+    assert is_in_matteo_closure_period(_dt(2027, 1, 1, 10, 0).date()) is True
+    assert is_in_matteo_closure_period(_dt(2027, 1, 4, 10, 0).date()) is True
+    assert is_in_matteo_closure_period(_dt(2027, 1, 5, 10, 0).date()) is False
+
+    matteo_cfg = build_profile_config("matteo")
+    chloe_cfg = AppConfig()
+    course_in_closure = CalendarEvent(
+        id="ics-dec22",
+        title="TD Résiduel",
+        start=_dt(2026, 12, 22, 10, 0),
+        end=_dt(2026, 12, 22, 12, 0),
+        source=EventSource.ICS_TIMETABLE,
+        location="CARPEAUX - S04",
+        campus="Carpeaux",
+    )
+
+    matteo_blocks = build_constraint_blocks(
+        events=[course_in_closure],
+        window_start=_dt(2026, 12, 22, 0, 0),
+        window_end=_dt(2026, 12, 23, 0, 0),
+        config=matteo_cfg,
+    )
+    assert not any(b.id.startswith("constraint-commute-") for b in matteo_blocks)
+
+    # Profil Chloé non impacté
+    chloe_blocks = build_constraint_blocks(
+        events=[course_in_closure],
+        window_start=_dt(2026, 12, 22, 0, 0),
+        window_end=_dt(2026, 12, 23, 0, 0),
+        config=chloe_cfg,
+    )
+    assert any(b.id.startswith("constraint-commute-") for b in chloe_blocks)
+
+
+def test_pre_train_tram_calculation_from_chemin_vert_and_from_campus_with_margin() -> None:
+    train_val_lille = CalendarEvent(
+        id="tr-val-lille",
+        title="TER Valenciennes → Lille Flandres",
+        start=_dt(2026, 12, 11, 16, 25),
+        end=_dt(2026, 12, 11, 17, 15),
+        source=EventSource.GOOGLE_PERSONAL,
+        is_train=True,
+        location="Gare de Valenciennes",
+    )
+    assert is_valenciennes_departure_train(train_val_lille) is True
+    assert is_lorraine_bound_train(train_val_lille) is False
+
+    # 1. Depuis Chemin Vert / domicile avec marge 10 min :
+    #    arrivée gare 16:15 -> tram 15:59 (14m + 2m quai) -> départ domicile 15:57 (2m marche)
+    cfg_10 = build_profile_config("matteo")
+    cfg_10 = cfg_10.model_copy(
+        update={"transport": cfg_10.transport.model_copy(update={"train_station_margin_minutes": 10})}
+    )
+    blocks_cv_10 = build_constraint_blocks(
+        events=[train_val_lille],
+        window_start=_dt(2026, 12, 11, 0, 0),
+        window_end=_dt(2026, 12, 12, 0, 0),
+        config=cfg_10,
+    )
+    tram_10 = [b for b in blocks_cv_10 if b.id.startswith("constraint-commute-train-")]
+    assert len(tram_10) == 1
+    assert tram_10[0].start == _dt(2026, 12, 11, 15, 57)
+    assert tram_10[0].end == _dt(2026, 12, 11, 16, 25)
+    assert "Chemin Vert 15:59" in tram_10[0].title
+    assert "Gare 16:15" in tram_10[0].title
+    assert "marge 10 min" in tram_10[0].title
+
+    # 2. Depuis Chemin Vert avec marge 5 min :
+    #    arrivée gare 16:20 -> tram 16:04 -> départ domicile 16:02
+    cfg_5 = cfg_10.model_copy(
+        update={"transport": cfg_10.transport.model_copy(update={"train_station_margin_minutes": 5})}
+    )
+    blocks_cv_5 = build_constraint_blocks(
+        events=[train_val_lille],
+        window_start=_dt(2026, 12, 11, 0, 0),
+        window_end=_dt(2026, 12, 12, 0, 0),
+        config=cfg_5,
+    )
+    tram_5 = [b for b in blocks_cv_5 if b.id.startswith("constraint-commute-train-")]
+    assert len(tram_5) == 1
+    assert tram_5[0].start == _dt(2026, 12, 11, 16, 2)
+    assert "Chemin Vert 16:04" in tram_5[0].title
+    assert "Gare 16:20" in tram_5[0].title
+    assert "marge 5 min" in tram_5[0].title
+
+    # 3. Depuis un cours sur le campus qui finit à 16:00 (train 16:25, marge 10 min) :
+    #    arrivée gare 16:15 -> tram campus 15:56 (17m + 2m quai) -> quitter le cours à 15:52 (4m marche)
+    #    + aucun trajet retour campus -> domicile parasite !
+    campus_course = CalendarEvent(
+        id="c-campus-1",
+        title="TD Automatique",
+        start=_dt(2026, 12, 11, 14, 0),
+        end=_dt(2026, 12, 11, 16, 0),
+        source=EventSource.ICS_TIMETABLE,
+        location="CARPEAUX - S04",
+        campus="Carpeaux",
+    )
+    blocks_campus = build_constraint_blocks(
+        events=[campus_course, train_val_lille],
+        window_start=_dt(2026, 12, 11, 0, 0),
+        window_end=_dt(2026, 12, 12, 0, 0),
+        config=cfg_10,
+    )
+    tram_campus = [b for b in blocks_campus if b.id.startswith("constraint-commute-train-")]
+    assert len(tram_campus) == 1
+    assert tram_campus[0].start == _dt(2026, 12, 11, 15, 52)
+    assert tram_campus[0].end == _dt(2026, 12, 11, 16, 25)
+    assert "Quitter le cours à 15:52" in tram_campus[0].title
+    assert "Tram 15:56" in tram_campus[0].title
+    assert "Gare 16:15" in tram_campus[0].title
+    # Pas de trajet retour campus -> domicile généré après le cours puisque Mattéo part à la gare !
+    assert not any("constraint-commute-retour-" in b.id for b in blocks_campus)
+
+    # Le bloc tram avant train est bien soustrait des créneaux libres
+    gaps = compute_free_gaps(
+        events=[train_val_lille],
+        config=cfg_10,
+        window_start=_dt(2026, 12, 11, 14, 0),
+        window_end=_dt(2026, 12, 11, 18, 0),
+        round_start=False,
+    )
+    for g in gaps:
+        assert not (g.start < _dt(2026, 12, 11, 16, 25) and g.end > _dt(2026, 12, 11, 15, 57))

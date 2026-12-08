@@ -60,7 +60,7 @@ ICS_SYNC_CALENDAR_DESCRIPTION = (
 )
 
 _TRAIN_EVENT_RE = re.compile(
-    r"\b(?:sncf|tgv|inoui|ouigo|ter|intercites|eurostar|thalys|train|lorraine\s+tgv|lille\s+europe|lille\s+flandres)\b",
+    r"\b(?:sncf|tgv|inoui|ouigo|ter|intercites|eurostar|thalys|train|lorraine\s+tgv|pont[\s\-]?a[\s\-]?mousson|maidieres|lille\s+europe|lille\s+flandres)\b",
     re.IGNORECASE,
 )
 
@@ -360,14 +360,15 @@ class GoogleCalendarService:
                     or (raw_summary.lower().startswith("trajet ") and "basic-fit" in raw_summary.lower())
                 )
                 is_basic_fit_any = bool(re.search(r"\bbasic[\s\-]?fit\b", raw_summary, re.IGNORECASE))
+                is_train_raw = detect_is_train_event(raw_summary, raw_location, raw_description)
 
                 if sp_kind == "ics_course":
                     effective_source = EventSource.GOOGLE_TIMETABLE
                 elif is_basic_fit_commute:
                     effective_source = EventSource.CONSTRAINT
                     constraint_kind = ConstraintKind.COMMUTE
-                elif (is_sp_created and sp_kind != "ics_course") or is_basic_fit_any:
-                    # Un événement poussé par SmartPlanner (tâche, séance Basic-Fit…) n'est jamais un cours UPHF
+                elif (is_sp_created and sp_kind != "ics_course") or is_basic_fit_any or is_train_raw:
+                    # Un événement poussé par SmartPlanner, une séance Basic-Fit ou un train n'est jamais un cours UPHF
                     effective_source = EventSource.GOOGLE_PERSONAL
 
                 title = raw_summary

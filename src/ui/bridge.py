@@ -478,6 +478,7 @@ class SmartPlannerBridge:
                 )
                 can_dismiss = (
                     not ev.is_all_day
+                    and not is_train_event(ev)
                     and (
                         ev.is_course
                         or ev.source in (EventSource.ICS_TIMETABLE, EventSource.GOOGLE_TIMETABLE)
@@ -891,6 +892,14 @@ class SmartPlannerBridge:
             for ev in merged
             if is_basic_fit_text(ev.title) or is_basic_fit_text(ev.location)
         }
+        seen_train_spans = {
+            (
+                ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+                ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+            )
+            for ev in merged
+            if is_train_event(ev)
+        }
         for loc in self._config.local_confirmed_events:
             if loc.google_event_id and loc.google_event_id in seen_ids:
                 continue
@@ -903,6 +912,10 @@ class SmartPlannerBridge:
             key = (cal_ev.title.strip().lower(), s_key, e_key)
             if key in seen_keys:
                 continue
+            if is_train_event(cal_ev):
+                if (s_key, e_key) in seen_train_spans:
+                    continue
+                seen_train_spans.add((s_key, e_key))
             if is_basic_fit_text(cal_ev.title) or is_basic_fit_text(cal_ev.location):
                 bf_kind = "commute" if (cal_ev.constraint_kind == ConstraintKind.COMMUTE or cal_ev.title.lower().startswith("trajet ")) else "session"
                 bf_span = (bf_kind, s_key, e_key)

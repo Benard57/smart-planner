@@ -919,6 +919,7 @@ class TransportConfig(BaseModel):
     walk_minutes_by_destination: dict[str, int] = Field(default_factory=dict)
     parents_home_address: str = ""
     main_train_route: str = ""
+    train_station_margin_minutes: Annotated[int, Field(ge=0, le=60)] = 10
     home_lat: float | None = None
     home_lon: float | None = None
 

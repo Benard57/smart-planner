@@ -567,6 +567,165 @@ def _resolve_walk_minutes(transport: TransportConfig | None, dest_key: str) -> i
     return 10
 
 
+def is_in_matteo_closure_period(day: date) -> bool:
+    """Période de fermeture / vacances de fin d'année (du 21 décembre au 4 janvier inclus)."""
+    return (day.month == 12 and day.day >= 21) or (day.month == 1 and day.day <= 4)
+
+
+_LORRAINE_DEST_RE = re.compile(
+    r"\b(?:lorraine\s+tgv|pont[\s\-]?a[\s\-]?mousson|maidieres)\b",
+    re.IGNORECASE,
+)
+
+
+def is_lorraine_bound_train(ev: CalendarEvent) -> bool:
+    """Retourne True si l'événement est un train vers Lorraine TGV / Pont-à-Mousson / Maidières."""
+    if not is_train_event(ev):
+        return False
+    norm = _normalize_text(f"{ev.title} {ev.location or ''} {ev.description or ''}")
+    return bool(_LORRAINE_DEST_RE.search(norm))
+
+
+def is_valenciennes_departure_train(ev: CalendarEvent) -> bool:
+    """Retourne True si l'événement est un train au départ de Valenciennes (ex. Valenciennes → Lille)."""
+    if not is_train_event(ev):
+        return False
+    norm = _normalize_text(f"{ev.title} {ev.location or ''} {ev.description or ''}")
+    if _LORRAINE_DEST_RE.search(norm):
+        return False
+    # Exclut les trains arrivant À Valenciennes (ex. "Lille -> Valenciennes" / "Train to Valenciennes")
+    if re.search(r"(?:->|→|vers|to)\s+valenciennes\b", norm):
+        return False
+    if "valenciennes" in norm:
+        return True
+    if re.search(r"\b(?:lille\s+flandres|lille\s+europe|(?:to|vers|->|→)\s+lille)\b", norm):
+        return True
+    return False
+
+
+def _build_train_approach_commute_blocks(
+    events: Sequence[CalendarEvent],
+    window_start: datetime,
+    window_end: datetime,
+    tz: ZoneInfo,
+    transport: TransportConfig | None,
+) -> list[CalendarEvent]:
+    """Calcule le bloc tram d'approche vers la Gare de Valenciennes avant un train au départ de Valenciennes
+    (profil Mattéo), en tenant compte de la marge en gare et du point de départ (Chemin Vert ou cours sur le campus)."""
+    margin_min = max(0, int(transport.train_station_margin_minutes)) if transport is not None else 10
+    walk_home_to_tram = int(transport.walk_to_tram_minutes) if transport is not None else 2
+    origin_stop = (transport.nearest_tram_stop if transport is not None else "Chemin Vert") or "Chemin Vert"
+
+    existing_commute_spans: list[tuple[datetime, datetime]] = [
+        (ev.start.astimezone(tz), ev.end.astimezone(tz))
+        for ev in events
+        if not ev.is_all_day
+        and not ev.is_holiday
+        and (ev.constraint_kind == ConstraintKind.COMMUTE or (ev.title or "").lower().startswith("tram gare"))
+    ]
+
+    def _already_covered(s_dt: datetime, e_dt: datetime) -> bool:
+        for es, ee in existing_commute_spans:
+            if abs((es - s_dt).total_seconds()) <= 300 and abs((ee - e_dt).total_seconds()) <= 300:
+                return True
+        return False
+
+    courses = [
+        ev for ev in events
+        if ev.is_course and not ev.is_all_day and not ev.is_holiday and not is_train_event(ev)
+    ]
+
+    blocks: list[CalendarEvent] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for idx, ev in enumerate(events):
+        if ev.is_all_day or ev.is_holiday or not is_valenciennes_departure_train(ev):
+            continue
+        train_start = ev.start.astimezone(tz)
+        if train_start <= window_start or (train_start - timedelta(hours=1)) >= window_end:
+            continue
+
+        target_arrival = train_start - timedelta(minutes=margin_min)
+        train_day = train_start.date()
+
+        # Vérifie si Mattéo a un cours sur le campus juste avant ce train (dans les 2h30 précédentes)
+        prior_courses = [
+            c for c in courses
+            if c.start.astimezone(tz).date() == train_day
+            and c.start.astimezone(tz) < train_start
+            and c.end.astimezone(tz) >= (train_start - timedelta(minutes=150))
+        ]
+        prev_course = max(prior_courses, key=lambda c: c.end.astimezone(tz)) if prior_courses else None
+
+        if prev_course is not None:
+            # Départ depuis le campus (Mont Houy / Carpeaux / Claudin Lejeune) : 4 min marche + 17 min tram + 2 min quai
+            walk_campus_stop = 4
+            tram_campus_gare = 17
+            walk_platform = 2
+            tram_dep = target_arrival - timedelta(minutes=tram_campus_gare + walk_platform)
+            leave_time = tram_dep - timedelta(minutes=walk_campus_stop)
+            campus_lbl = prev_course.campus or "Campus Mont Houy"
+            course_end = prev_course.end.astimezone(tz)
+            if leave_time < course_end:
+                title = (
+                    f"Tram Gare · Quitter le cours à {leave_time.strftime('%H:%M')} "
+                    f"→ Tram {tram_dep.strftime('%H:%M')} → Gare {target_arrival.strftime('%H:%M')} "
+                    f"(marge {margin_min} min)"
+                )
+                desc = (
+                    f"Départ anticipé du cours ({prev_course.title}, fin {course_end.strftime('%H:%M')}) "
+                    f"à {leave_time.strftime('%H:%M')} depuis {campus_lbl} (4 min marche) → "
+                    f"Tram {tram_dep.strftime('%H:%M')} → Gare de Valenciennes {target_arrival.strftime('%H:%M')} "
+                    f"({margin_min} min avant le train de {train_start.strftime('%H:%M')})."
+                )
+            else:
+                title = (
+                    f"Tram Gare · Départ {campus_lbl} {leave_time.strftime('%H:%M')} "
+                    f"→ Tram {tram_dep.strftime('%H:%M')} → Gare {target_arrival.strftime('%H:%M')} "
+                    f"(marge {margin_min} min)"
+                )
+                desc = (
+                    f"Départ {campus_lbl} à {leave_time.strftime('%H:%M')} après {prev_course.title} (4 min marche) → "
+                    f"Tram {tram_dep.strftime('%H:%M')} → Gare de Valenciennes {target_arrival.strftime('%H:%M')} "
+                    f"({margin_min} min avant le train de {train_start.strftime('%H:%M')})."
+                )
+        else:
+            # Départ depuis le domicile / Chemin Vert : 2 min marche + 14 min tram + 2 min quai
+            tram_cv_gare = 14
+            walk_platform = 2
+            tram_dep = target_arrival - timedelta(minutes=tram_cv_gare + walk_platform)
+            leave_time = tram_dep - timedelta(minutes=walk_home_to_tram)
+            title = (
+                f"Tram Gare · {origin_stop} {tram_dep.strftime('%H:%M')} "
+                f"→ Gare {target_arrival.strftime('%H:%M')} (marge {margin_min} min)"
+            )
+            desc = (
+                f"Départ domicile à {leave_time.strftime('%H:%M')} ({walk_home_to_tram} min marche vers {origin_stop}) → "
+                f"Tram {tram_dep.strftime('%H:%M')} → Gare de Valenciennes {target_arrival.strftime('%H:%M')} "
+                f"({margin_min} min avant le train de {train_start.strftime('%H:%M')})."
+            )
+
+        clipped = _clip_interval(leave_time, train_start, window_start, window_end)
+        if clipped is None:
+            continue
+        key = (clipped[0].strftime("%Y%m%d%H%M"), clipped[1].strftime("%Y%m%d%H%M"))
+        if key in seen_keys or _already_covered(clipped[0], clipped[1]):
+            continue
+        seen_keys.add(key)
+        blocks.append(
+            CalendarEvent(
+                id=f"constraint-commute-train-{idx}-{train_start.strftime('%Y%m%d%H%M')}",
+                title=title,
+                start=clipped[0],
+                end=clipped[1],
+                source=EventSource.CONSTRAINT,
+                constraint_kind=ConstraintKind.COMMUTE,
+                location="Gare de Valenciennes",
+                description=desc,
+            )
+        )
+    return blocks
+
+
 def _build_commute_blocks(
     events: Sequence[CalendarEvent],
     window_start: datetime,
@@ -577,13 +736,22 @@ def _build_commute_blocks(
     grace_minutes: int = 0,
     transport: TransportConfig | None = None,
     transvilles_service: TransvillesT1Service | None = None,
+    profile_id: str = "default",
 ) -> list[CalendarEvent]:
     """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours (Tram T1/T2 ou à pied)."""
     courses_by_day: dict[date, list[CalendarEvent]] = {}
+    trains_by_day: dict[date, list[CalendarEvent]] = {}
     for ev in events:
-        if not ev.is_course or ev.is_all_day or ev.is_holiday:
+        if ev.is_all_day or ev.is_holiday:
+            continue
+        if is_train_event(ev):
+            trains_by_day.setdefault(ev.start.astimezone(tz).date(), []).append(ev)
+            continue
+        if not ev.is_course:
             continue
         day = ev.start.astimezone(tz).date()
+        if profile_id == "matteo" and is_in_matteo_closure_period(day):
+            continue
         courses_by_day.setdefault(day, []).append(ev)
 
     use_t1 = transport is None or transport.enabled
@@ -598,6 +766,19 @@ def _build_commute_blocks(
         first_start = first_course.start.astimezone(tz)
         first_end = first_course.end.astimezone(tz)
         last_end = last_course.end.astimezone(tz)
+
+        # Sur le profil Mattéo, si un train au départ de Valenciennes (ou vers Lorraine TGV)
+        # suit directement le dernier cours, on ne génère pas de trajet retour campus → domicile.
+        skip_campus_return = False
+        if profile_id == "matteo":
+            for tr in trains_by_day.get(day, ()):
+                tr_start = tr.start.astimezone(tz)
+                if (
+                    (is_valenciennes_departure_train(tr) or is_lorraine_bound_train(tr))
+                    and (last_end - timedelta(minutes=30)) <= tr_start <= (last_end + timedelta(minutes=120))
+                ):
+                    skip_campus_return = True
+                    break
 
         if use_t1:
             walk_home = transport.walk_to_tram_minutes if transport is not None else 9
@@ -663,7 +844,9 @@ def _build_commute_blocks(
             last_dest_key, last_dest_label = _resolve_course_destination_key(last_loc_hint, last_course.campus)
             last_mode = _resolve_commute_mode_for_course(transport, last_dest_key)
 
-            if last_mode == "walk":
+            if skip_campus_return:
+                pass
+            elif last_mode == "walk":
                 walk_min = _resolve_walk_minutes(transport, last_dest_key)
                 retour_start = last_end
                 retour_end = last_end + timedelta(minutes=walk_min)
@@ -738,24 +921,25 @@ def _build_commute_blocks(
                         )
                     )
 
-                retour_start = last_end
-                retour_end = last_end + timedelta(minutes=fallback_min)
-                clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
-                if clipped_ret is not None:
-                    origin = last_course.campus or "Campus Mont Houy"
-                    blocks.append(
-                        CalendarEvent(
-                            id=f"constraint-commute-retour-{day.isoformat()}",
-                            title="Trajet retour",
-                            start=clipped_ret[0],
-                            end=clipped_ret[1],
-                            source=EventSource.CONSTRAINT,
-                            constraint_kind=ConstraintKind.COMMUTE,
-                            campus="Campus Mont Houy",
-                            location=last_course.location,
-                            description=f"{origin} → Domicile ({fallback_min} min)",
+                if not skip_campus_return:
+                    retour_start = last_end
+                    retour_end = last_end + timedelta(minutes=fallback_min)
+                    clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
+                    if clipped_ret is not None:
+                        origin = last_course.campus or "Campus Mont Houy"
+                        blocks.append(
+                            CalendarEvent(
+                                id=f"constraint-commute-retour-{day.isoformat()}",
+                                title="Trajet retour",
+                                start=clipped_ret[0],
+                                end=clipped_ret[1],
+                                source=EventSource.CONSTRAINT,
+                                constraint_kind=ConstraintKind.COMMUTE,
+                                campus="Campus Mont Houy",
+                                location=last_course.location,
+                                description=f"{origin} → Domicile ({fallback_min} min)",
+                            )
                         )
-                    )
 
     return blocks
 
@@ -1207,9 +1391,11 @@ def build_constraint_blocks(
         grace_minutes=config.course_start_grace_minutes,
         transport=config.transport,
         transvilles_service=transvilles_service,
+        profile_id=getattr(config, "profile_id", "default"),
     )
     if getattr(config, "profile_id", "default") == "matteo":
         commute_blocks.extend(_build_basic_fit_commute_blocks(events, w_start, w_end, tz))
+        commute_blocks.extend(_build_train_approach_commute_blocks(events, w_start, w_end, tz, config.transport))
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 
     # Intervalles déjà occupés utilisés pour adapter intelligemment les pauses repas

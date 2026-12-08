@@ -2295,6 +2295,9 @@
     if ($("transport-dest-modes-row")) {
       $("transport-dest-modes-row").classList.toggle("hidden", commuteMode !== "auto");
     }
+    if ($("field-train-station-margin")) {
+      $("field-train-station-margin").classList.toggle("hidden", !isMatteo);
+    }
   }
 
   function applyProfileUi() {
@@ -2739,6 +2742,9 @@
     if ($("sel-mode-carpeaux")) $("sel-mode-carpeaux").value = destModes.carpeaux || "walk";
     if ($("input-parents-home-address")) $("input-parents-home-address").value = t.parents_home_address || "";
     if ($("input-main-train-route")) $("input-main-train-route").value = t.main_train_route || "";
+    if ($("sel-train-station-margin")) {
+      $("sel-train-station-margin").value = String(t.train_station_margin_minutes ?? 10);
+    }
     if ($("toggle-auto-sync-ics-google")) {
       $("toggle-auto-sync-ics-google").checked = Boolean(cfg.auto_sync_ics_to_google);
     }
@@ -4168,6 +4174,9 @@
       }
       if ($("input-main-train-route")) {
         transportPayload.main_train_route = $("input-main-train-route").value.trim();
+      }
+      if ($("sel-train-station-margin")) {
+        transportPayload.train_station_margin_minutes = parseInt($("sel-train-station-margin").value, 10) || 10;
       }
 
       const payload = {
@@ -6979,6 +6988,7 @@
       "sel-transport-commute-mode",
       "sel-mode-claudin",
       "sel-mode-carpeaux",
+      "sel-train-station-margin",
       "input-course-grace",
     ].forEach((id) => {
       const el = $(id);
