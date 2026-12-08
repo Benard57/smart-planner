@@ -324,7 +324,9 @@ class TaskInput(BaseModel):
     importance: Literal["high", "normal", "low"] = "normal"
     due_date: str | None = None
     completed: bool = False
+    status: Literal["pending", "placed", "done"] = "pending"
     duration_minutes: Annotated[int, Field(ge=5, le=1440)] | None = None
+    remaining_minutes: Annotated[int, Field(ge=0, le=1440)] | None = None
     max_session_minutes: Annotated[int, Field(ge=15, le=480)] | None = None
     cognitive_load: CognitiveLoad = "medium"
     avoid_after_courses: bool = False
@@ -779,6 +781,7 @@ class ValidatedProposedEvent(BaseModel):
     end: datetime
     slot_id: str
     original_task: str
+    task_id: str | None = None
     rationale: str
     category: str = "etudes"
     selected: bool = True
@@ -1359,6 +1362,12 @@ class LocalConfirmedEvent(BaseModel):
     category: str = "personnel"
     status: Literal["confirmed"] = "confirmed"
     synced_google: bool = False
+    task_id: str | None = None
+    original_task_text: str = ""
+    original_duration_minutes: int | None = None
+    original_due_date: str | None = None
+    original_importance: Literal["high", "normal", "low"] = "normal"
+    placed_minutes: int | None = None
 
     def to_calendar_event(self, tz: ZoneInfo) -> CalendarEvent:
         s_dt = datetime.fromisoformat(self.start_iso.replace("Z", "+00:00"))

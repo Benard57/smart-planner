@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 import webbrowser
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -22,6 +22,7 @@ import webview
 
 from src import __version__
 from src.config_manager import ConfigManager
+from src.core.fr_parser import parse_french_datetime
 from src.core.scheduler import (
     SchedulingResult,
     SmartScheduler,
@@ -446,6 +447,15 @@ class SmartPlannerBridge:
                 )
                 dismiss_key = compute_ics_dismissal_key(ev, tz=tz) if can_dismiss else ""
                 series_key = compute_ics_series_key(ev) if can_dismiss else ""
+                local_by_id = {loc.id: loc for loc in self._config.local_confirmed_events}
+                prop_by_id = {p.id: p for p in self._proposals}
+                loc_meta = local_by_id.get(ev.id)
+                prop_meta = prop_by_id.get(ev.id)
+                linked_task_id = (
+                    loc_meta.task_id
+                    if loc_meta is not None
+                    else (prop_meta.task_id if prop_meta is not None else None)
+                )
                 serialized_items.append(
                     {
                         "id": ev.id,
@@ -465,6 +475,9 @@ class SmartPlannerBridge:
                         "can_dismiss": can_dismiss,
                         "dismiss_key": dismiss_key,
                         "series_key": series_key,
+                        "task_id": linked_task_id or "",
+                        "is_local_confirmed": loc_meta is not None,
+                        "original_due_date": (loc_meta.original_due_date if loc_meta is not None else None) or "",
                         "item_kind": "proposal" if ev.source == EventSource.AI_PROPOSAL else "event",
                         "status": "proposed" if ev.source == EventSource.AI_PROPOSAL else "confirmed",
                     }
@@ -1275,7 +1288,13 @@ class SmartPlannerBridge:
                     "importance": str(item.get("importance") or "normal"),
                     "due_date": item.get("due_date") or None,
                     "completed": bool(item.get("completed", False)),
+                    "status": str(item.get("status") or ("done" if item.get("completed") else "pending")),
                     "duration_minutes": int(dur_raw) if dur_raw not in (None, "", 0) else None,
+                    "remaining_minutes": (
+                        int(item["remaining_minutes"])
+                        if item.get("remaining_minutes") not in (None, "")
+                        else None
+                    ),
                     "max_session_minutes": int(max_raw) if max_raw not in (None, "", 0) else None,
                     "cognitive_load": str(item.get("cognitive_load") or "medium"),
                     "avoid_after_courses": bool(item.get("avoid_after_courses", False)),
@@ -1423,6 +1442,15 @@ class SmartPlannerBridge:
                     key = (prop.title.strip().lower(), s_iso[:16], e_iso[:16])
                     if key not in existing_keys:
                         existing_keys.add(key)
+                        matched_todo_for_prop = next(
+                            (
+                                t
+                                for t in self._config.todo_tasks
+                                if (prop.task_id and t.id == prop.task_id)
+                                or (prop.original_task and t.raw_text.strip().lower() == prop.original_task.strip().lower())
+                            ),
+                            None,
+                        )
                         existing_local.append(
                             LocalConfirmedEvent(
                                 title=prop.title,
@@ -1432,6 +1460,20 @@ class SmartPlannerBridge:
                                 category=prop.category or "personnel",
                                 status="confirmed",
                                 synced_google=synced_google,
+                                task_id=prop.task_id or (matched_todo_for_prop.id if matched_todo_for_prop else None),
+                                original_task_text=prop.original_task or prop.title,
+                                original_duration_minutes=(
+                                    matched_todo_for_prop.duration_minutes
+                                    if matched_todo_for_prop and matched_todo_for_prop.duration_minutes
+                                    else prop.duration_minutes
+                                ),
+                                original_due_date=(
+                                    matched_todo_for_prop.due_date if matched_todo_for_prop else None
+                                ),
+                                original_importance=(
+                                    matched_todo_for_prop.importance if matched_todo_for_prop else "normal"
+                                ),
+                                placed_minutes=prop.duration_minutes,
                             )
                         )
                     if prop.original_task:
@@ -1544,13 +1586,114 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de get_free_gaps")
             return _err(f"Impossible de calculer les créneaux libres : {exc}")
 
+    def create_task_or_fixed_event(self, task_payload: dict[str, Any]) -> dict[str, Any]:
+        """Crée soit un événement confirmé (si titre avec jour + heure/plage ex. 'valrob 13h30-17h', 'jeudi à 18h45'),
+        soit une tâche normale dans `todo_tasks`.
+        """
+        try:
+            if not isinstance(task_payload, dict):
+                return _err("Saisie invalide.")
+            raw_text = str(task_payload.get("raw_text") or task_payload.get("title") or "").strip()
+            if not raw_text:
+                return _err("Le titre est vide.")
+
+            with self._lock:
+                tz = self._config.get_zoneinfo()
+                now_local = datetime.now(tz)
+                parsed = parse_french_datetime(raw_text, now=now_local)
+
+                if parsed.is_fixed_event and parsed.start is not None and parsed.end is not None:
+                    start_dt = parsed.start.astimezone(tz)
+                    end_dt = parsed.end.astimezone(tz)
+                    synced_google = False
+                    if self._google_service.is_authenticated():
+                        try:
+                            ev_for_gcal = ValidatedProposedEvent(
+                                title=parsed.title,
+                                description="Événement créé automatiquement depuis la saisie.",
+                                start=start_dt,
+                                end=end_dt,
+                                slot_id="FIXED_EVENT",
+                                original_task=raw_text,
+                                rationale="Horaire exact détecté dans la saisie.",
+                                category="personnel",
+                                selected=True,
+                            )
+                            self._google_service.create_events_batch(
+                                [ev_for_gcal],
+                                calendar_id=self._config.google_target_calendar_id,
+                                only_selected=True,
+                            )
+                            synced_google = True
+                        except Exception as exc:
+                            logger.warning("Synchro Google ignorée lors de create_task_or_fixed_event : %s", exc)
+
+                    loc_ev = LocalConfirmedEvent(
+                        title=parsed.title,
+                        start_iso=start_dt.isoformat(),
+                        end_iso=end_dt.isoformat(),
+                        description="Événement à horaire fixe.",
+                        category="personnel",
+                        status="confirmed",
+                        synced_google=synced_google,
+                        task_id=None,
+                        original_task_text=raw_text,
+                        placed_minutes=parsed.duration_minutes or int((end_dt - start_dt).total_seconds() // 60),
+                    )
+                    updated_local = [*list(self._config.local_confirmed_events), loc_ev]
+                    self._config = self._config_manager.save(
+                        self._config.model_copy(update={"local_confirmed_events": updated_local})
+                    )
+                    if synced_google:
+                        agenda = self._sync_events_internal()
+                    else:
+                        self._events = self._merge_local_confirmed_events(self._events, tz)
+                        agenda = self._build_agenda_payload()
+
+                    day_lbl = format_french_day_label(start_dt).lower()
+                    return _ok(
+                        {
+                            "created_as": "event",
+                            "event": loc_ev.model_dump(mode="json"),
+                            "message": f"Événement « {parsed.title} » ajouté {day_lbl} ({start_dt.strftime('%H:%M')}–{end_dt.strftime('%H:%M')}).",
+                            "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                            "agenda": agenda,
+                        }
+                    )
+
+                # Sinon : créer une tâche normale (avec échéance auto si détectée)
+                task_data = dict(task_payload)
+                if parsed.deadline_date_iso and not task_data.get("due_date"):
+                    task_data["due_date"] = parsed.deadline_date_iso
+                cleaned_tasks, _ = self._parse_tasks_payload([task_data])
+                if not cleaned_tasks:
+                    return _err("Tâche invalide.")
+                new_task = cleaned_tasks[0]
+                updated_todos = [*list(self._config.todo_tasks), new_task]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"todo_tasks": updated_todos})
+                )
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "created_as": "task",
+                        "task": new_task.model_dump(mode="json"),
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de create_task_or_fixed_event")
+            return _err(f"Impossible d'enregistrer cette saisie : {exc}")
+
     def assign_task_to_free_slot(
         self,
         task_payload: Any,
         slot_start_iso: str,
         slot_end_iso: str = "",
+        duration_minutes: int | None = None,
     ) -> dict[str, Any]:
-        """Place directement une tâche en 1 clic dans un créneau libre en statut confirmé (`confirmed`)."""
+        """Place directement une tâche dans un créneau libre (complet ou partiel avec durée restante conservée)."""
         try:
             raw_start = str(slot_start_iso or "").strip()
             if not raw_start:
@@ -1568,12 +1711,19 @@ class SmartPlannerBridge:
 
                 task_id = ""
                 title = ""
-                dur_min = 30
+                task_total_dur = 30
+                orig_due_date: str | None = None
+                orig_importance: str = "normal"
                 if isinstance(task_payload, dict):
                     task_id = str(task_payload.get("id") or "").strip()
                     title = str(task_payload.get("raw_text") or task_payload.get("title") or "").strip()
-                    if task_payload.get("duration_minutes"):
-                        dur_min = max(10, min(480, int(task_payload["duration_minutes"])))
+                    rem_val = task_payload.get("remaining_minutes")
+                    if rem_val not in (None, "", 0):
+                        task_total_dur = max(10, min(1440, int(rem_val)))
+                    elif task_payload.get("duration_minutes"):
+                        task_total_dur = max(10, min(1440, int(task_payload["duration_minutes"])))
+                    orig_due_date = task_payload.get("due_date") or None
+                    orig_importance = str(task_payload.get("importance") or "normal")
                 else:
                     task_id = str(task_payload or "").strip()
 
@@ -1588,9 +1738,13 @@ class SmartPlannerBridge:
                 if matched_todo is not None:
                     if not title:
                         title = matched_todo.raw_text
-                    if matched_todo.duration_minutes:
-                        dur_min = matched_todo.duration_minutes
+                    if matched_todo.remaining_minutes and matched_todo.remaining_minutes > 0:
+                        task_total_dur = matched_todo.remaining_minutes
+                    elif matched_todo.duration_minutes:
+                        task_total_dur = matched_todo.duration_minutes
                     task_id = matched_todo.id
+                    orig_due_date = matched_todo.due_date or orig_due_date
+                    orig_importance = matched_todo.importance
 
                 if not title:
                     return _err("Tâche introuvable.")
@@ -1617,22 +1771,30 @@ class SmartPlannerBridge:
                     effective_slot_end = min(effective_slot_end, slot_end_dt)
 
                 max_avail = int((effective_slot_end - start_dt).total_seconds() // 60)
-                if max_avail >= 10:
-                    dur_min = min(dur_min, max_avail)
+                if max_avail < 10:
+                    return _err("Ce créneau est trop court pour placer une tâche.")
 
-                end_dt = start_dt + timedelta(minutes=dur_min)
+                requested_dur = (
+                    max(10, min(480, int(duration_minutes)))
+                    if duration_minutes not in (None, "", 0)
+                    else task_total_dur
+                )
+                placed_dur = min(requested_dur, max_avail)
+                end_dt = start_dt + timedelta(minutes=placed_dur)
+                remaining_after = max(0, task_total_dur - placed_dur)
 
                 synced_google = False
                 if self._google_service.is_authenticated():
                     try:
                         prop_for_gcal = ValidatedProposedEvent(
                             title=title,
-                            description="Tâche placée directement dans un créneau libre.",
+                            description="Tâche placée dans un créneau libre.",
                             start=start_dt,
                             end=end_dt,
                             slot_id="DIRECT_FREE_SLOT",
                             original_task=title,
-                            rationale="Placé en 1 clic dans un créneau libre.",
+                            task_id=task_id or None,
+                            rationale="Placé dans un créneau libre.",
                             category="personnel",
                             selected=True,
                         )
@@ -1649,17 +1811,66 @@ class SmartPlannerBridge:
                     title=title,
                     start_iso=start_dt.isoformat(),
                     end_iso=end_dt.isoformat(),
-                    description="Placé en 1 clic dans un créneau libre.",
+                    description=(
+                        f"Session partielle ({placed_dur} min — reste {remaining_after} min)."
+                        if remaining_after > 0
+                        else "Placé dans un créneau libre."
+                    ),
                     category="personnel",
                     status="confirmed",
                     synced_google=synced_google,
+                    task_id=task_id or None,
+                    original_task_text=title,
+                    original_duration_minutes=(
+                        matched_todo.duration_minutes
+                        if matched_todo and matched_todo.duration_minutes
+                        else task_total_dur
+                    ),
+                    original_due_date=orig_due_date,
+                    original_importance=orig_importance if orig_importance in ("high", "normal", "low") else "normal",
+                    placed_minutes=placed_dur,
                 )
                 updated_local = [*list(self._config.local_confirmed_events), loc_ev]
-                remaining_todo = [
-                    t
-                    for t in self._config.todo_tasks
-                    if not ((task_id and t.id == task_id) or t.raw_text.strip().lower() == title.lower())
-                ]
+
+                # Si placement partiel : garder la tâche dans la liste avec la durée restante !
+                if remaining_after > 0:
+                    updated_todos: list[TaskItem] = []
+                    found_in_todos = False
+                    for t in self._config.todo_tasks:
+                        if (task_id and t.id == task_id) or t.raw_text.strip().lower() == title.lower():
+                            found_in_todos = True
+                            updated_todos.append(
+                                t.model_copy(
+                                    update={
+                                        "remaining_minutes": remaining_after,
+                                        "status": "pending",
+                                        "completed": False,
+                                    }
+                                )
+                            )
+                        else:
+                            updated_todos.append(t)
+                    if not found_in_todos:
+                        updated_todos.append(
+                            TaskItem(
+                                id=task_id or TaskItem(raw_text=title).id,
+                                raw_text=title,
+                                duration_minutes=task_total_dur,
+                                remaining_minutes=remaining_after,
+                                due_date=orig_due_date,
+                                importance=orig_importance if orig_importance in ("high", "normal", "low") else "normal",
+                                status="pending",
+                                completed=False,
+                            )
+                        )
+                    remaining_todo = updated_todos
+                else:
+                    remaining_todo = [
+                        t
+                        for t in self._config.todo_tasks
+                        if not ((task_id and t.id == task_id) or t.raw_text.strip().lower() == title.lower())
+                    ]
+
                 self._proposals = [
                     p for p in self._proposals if p.original_task.strip().lower() != title.lower()
                 ]
@@ -1678,9 +1889,14 @@ class SmartPlannerBridge:
                     self._events = self._merge_local_confirmed_events(self._events, tz)
                     agenda = self._build_agenda_payload()
 
+                day_name = format_french_day_label(start_dt).split()[0].lower()
+                toast_label = f"Placé {day_name} {start_dt.strftime('%H:%M')}–{end_dt.strftime('%H:%M')}"
                 return _ok(
                     {
                         "placed_event": loc_ev.model_dump(mode="json"),
+                        "placed_minutes": placed_dur,
+                        "remaining_minutes": remaining_after,
+                        "toast_label": toast_label,
                         "synced_google": synced_google,
                         "status": "confirmed",
                         "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
@@ -1691,6 +1907,298 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de assign_task_to_free_slot")
             return _err(f"Impossible de placer la tâche sur ce créneau libre : {exc}")
+
+    def return_placed_task_to_list(self, event_id: str) -> dict[str, Any]:
+        """Supprime un placement confirmé, libère son créneau et remet la tâche d'origine en attente dans la liste."""
+        try:
+            clean_id = str(event_id or "").strip()
+            if not clean_id:
+                return _err("Placement introuvable.")
+
+            with self._lock:
+                tz = self._config.get_zoneinfo()
+                loc_target = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
+                ev_target = next((e for e in self._events if e.id == clean_id), None)
+                if loc_target is None and ev_target is None:
+                    return _err("Placement introuvable dans le planning.")
+
+                orig_title = (
+                    (loc_target.original_task_text or loc_target.title)
+                    if loc_target is not None
+                    else ev_target.title  # type: ignore[union-attr]
+                )
+                placed_dur = (
+                    loc_target.placed_minutes
+                    if (loc_target is not None and loc_target.placed_minutes)
+                    else (ev_target.duration_minutes if ev_target is not None else 30)
+                )
+                orig_dur = (
+                    loc_target.original_duration_minutes
+                    if (loc_target is not None and loc_target.original_duration_minutes)
+                    else placed_dur
+                )
+                orig_due = loc_target.original_due_date if loc_target is not None else None
+                orig_imp = loc_target.original_importance if loc_target is not None else "normal"
+                linked_tid = loc_target.task_id if loc_target is not None else None
+
+                updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
+                self._events = [e for e in self._events if e.id != clean_id]
+                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
+
+                # Restaurer dans todo_tasks (en ajoutant placed_dur si la tâche était encore partiellement en liste)
+                updated_todos = list(self._config.todo_tasks)
+                matched_idx = next(
+                    (
+                        idx
+                        for idx, t in enumerate(updated_todos)
+                        if (linked_tid and t.id == linked_tid)
+                        or t.raw_text.strip().lower() == orig_title.strip().lower()
+                    ),
+                    None,
+                )
+                if matched_idx is not None:
+                    existing_t = updated_todos[matched_idx]
+                    prev_rem = existing_t.remaining_minutes if existing_t.remaining_minutes is not None else (existing_t.duration_minutes or 0)
+                    restored_rem = prev_rem + placed_dur
+                    base_dur = existing_t.duration_minutes or orig_dur or restored_rem
+                    updated_todos[matched_idx] = existing_t.model_copy(
+                        update={
+                            "raw_text": orig_title,
+                            "duration_minutes": max(base_dur, restored_rem),
+                            "remaining_minutes": None if restored_rem >= base_dur else restored_rem,
+                            "due_date": orig_due or existing_t.due_date,
+                            "status": "pending",
+                            "completed": False,
+                        }
+                    )
+                else:
+                    task_kwargs: dict[str, Any] = {
+                        "raw_text": orig_title,
+                        "duration_minutes": max(10, int(orig_dur or 30)),
+                        "remaining_minutes": None,
+                        "due_date": orig_due,
+                        "importance": orig_imp,
+                        "status": "pending",
+                        "completed": False,
+                    }
+                    if linked_tid:
+                        task_kwargs["id"] = linked_tid
+                    updated_todos.append(TaskItem(**task_kwargs))
+
+                self._config = self._config_manager.save(
+                    self._config.model_copy(
+                        update={
+                            "local_confirmed_events": updated_local,
+                            "todo_tasks": updated_todos,
+                        }
+                    )
+                )
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "returned_title": orig_title,
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de return_placed_task_to_list")
+            return _err(f"Impossible de remettre la tâche dans la liste : {exc}")
+
+    def complete_placed_task(self, event_id: str) -> dict[str, Any]:
+        """Marque une tâche placée comme terminée (`done`) sans la replanifier."""
+        try:
+            clean_id = str(event_id or "").strip()
+            if not clean_id:
+                return _err("Placement introuvable.")
+
+            with self._lock:
+                loc_target = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
+                ev_target = next((e for e in self._events if e.id == clean_id), None)
+                if loc_target is None and ev_target is None:
+                    return _err("Placement introuvable.")
+
+                title = loc_target.title if loc_target is not None else ev_target.title  # type: ignore[union-attr]
+                linked_tid = loc_target.task_id if loc_target is not None else None
+
+                updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
+                self._events = [e for e in self._events if e.id != clean_id]
+                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
+                updated_todos = [
+                    t.model_copy(update={"completed": True, "status": "done", "remaining_minutes": 0})
+                    if ((linked_tid and t.id == linked_tid) or t.raw_text.strip().lower() == title.strip().lower())
+                    else t
+                    for t in self._config.todo_tasks
+                ]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(
+                        update={
+                            "local_confirmed_events": updated_local,
+                            "todo_tasks": updated_todos,
+                        }
+                    )
+                )
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "completed_title": title,
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de complete_placed_task")
+            return _err(f"Impossible de marquer la tâche comme terminée : {exc}")
+
+    def delete_placed_event(self, event_id: str) -> dict[str, Any]:
+        """Supprime définitivement un placement confirmé et libère son créneau sans remettre la tâche en liste."""
+        try:
+            clean_id = str(event_id or "").strip()
+            if not clean_id:
+                return _err("Événement introuvable.")
+
+            with self._lock:
+                updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
+                self._events = [e for e in self._events if e.id != clean_id]
+                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"local_confirmed_events": updated_local})
+                )
+                agenda = self._build_agenda_payload()
+                return _ok({"deleted_id": clean_id, "agenda": agenda})
+        except Exception as exc:
+            logger.exception("Erreur lors de delete_placed_event")
+            return _err(f"Impossible de supprimer ce bloc : {exc}")
+
+    def edit_placed_event_time(
+        self,
+        event_id: str,
+        new_start_iso: str,
+        new_end_iso: str = "",
+    ) -> dict[str, Any]:
+        """Modifie l'horaire d'un placement confirmé sur place (sans duplication)."""
+        try:
+            clean_id = str(event_id or "").strip()
+            raw_start = str(new_start_iso or "").strip()
+            if not clean_id or not raw_start:
+                return _err("Horaire invalide.")
+
+            with self._lock:
+                tz = self._config.get_zoneinfo()
+                loc_target = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
+                ev_target = next((e for e in self._events if e.id == clean_id), None)
+                if loc_target is None and ev_target is None:
+                    return _err("Placement introuvable.")
+
+                prev_start_iso = loc_target.start_iso if loc_target is not None else ev_target.start.astimezone(tz).isoformat()  # type: ignore[union-attr]
+                prev_end_iso = loc_target.end_iso if loc_target is not None else ev_target.end.astimezone(tz).isoformat()  # type: ignore[union-attr]
+                prev_s = datetime.fromisoformat(prev_start_iso.replace("Z", "+00:00"))
+                prev_e = datetime.fromisoformat(prev_end_iso.replace("Z", "+00:00"))
+                prev_dur = max(10, int((prev_e - prev_s).total_seconds() // 60))
+
+                new_s = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                new_s = new_s.replace(tzinfo=tz) if new_s.tzinfo is None else new_s.astimezone(tz)
+                if new_end_iso and str(new_end_iso).strip():
+                    new_e = datetime.fromisoformat(str(new_end_iso).strip().replace("Z", "+00:00"))
+                    new_e = new_e.replace(tzinfo=tz) if new_e.tzinfo is None else new_e.astimezone(tz)
+                else:
+                    new_e = new_s + timedelta(minutes=prev_dur)
+                if new_e <= new_s:
+                    return _err("L'heure de fin doit être postérieure à l'heure de début.")
+
+                new_dur = int((new_e - new_s).total_seconds() // 60)
+                if loc_target is not None:
+                    updated_loc = loc_target.model_copy(
+                        update={
+                            "start_iso": new_s.isoformat(),
+                            "end_iso": new_e.isoformat(),
+                            "placed_minutes": new_dur,
+                        }
+                    )
+                    updated_locals = [
+                        updated_loc if e.id == clean_id else e
+                        for e in self._config.local_confirmed_events
+                    ]
+                else:
+                    updated_loc = LocalConfirmedEvent(
+                        id=clean_id,
+                        title=ev_target.title,  # type: ignore[union-attr]
+                        start_iso=new_s.isoformat(),
+                        end_iso=new_e.isoformat(),
+                        description=ev_target.description or "",  # type: ignore[union-attr]
+                        status="confirmed",
+                        placed_minutes=new_dur,
+                    )
+                    updated_locals = [*list(self._config.local_confirmed_events), updated_loc]
+
+                self._events = [e for e in self._events if e.id != clean_id]
+                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"local_confirmed_events": updated_locals})
+                )
+                self._events = self._merge_local_confirmed_events(self._events, tz)
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "event_id": clean_id,
+                        "previous_start_iso": prev_start_iso,
+                        "previous_end_iso": prev_end_iso,
+                        "start_iso": new_s.isoformat(),
+                        "end_iso": new_e.isoformat(),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de edit_placed_event_time")
+            return _err(f"Impossible de modifier l'horaire : {exc}")
+
+    def reject_proposal(self, proposal_id: str) -> dict[str, Any]:
+        """Refuse une proposition IA : libère le créneau et remet la tâche d'origine dans la liste."""
+        try:
+            clean_id = str(proposal_id or "").strip()
+            if not clean_id:
+                return _err("Proposition introuvable.")
+
+            with self._lock:
+                target_prop = next((p for p in self._proposals if p.id == clean_id), None)
+                if target_prop is None:
+                    return _err("Proposition introuvable.")
+
+                self._proposals = [p for p in self._proposals if p.id != clean_id]
+                orig_title = (target_prop.original_task or target_prop.title).strip()
+                updated_todos = list(self._config.todo_tasks)
+                already_in_list = any(
+                    (target_prop.task_id and t.id == target_prop.task_id)
+                    or t.raw_text.strip().lower() == orig_title.lower()
+                    for t in updated_todos
+                    if not t.completed
+                )
+                if not already_in_list and orig_title:
+                    t_kwargs: dict[str, Any] = {
+                        "raw_text": orig_title,
+                        "duration_minutes": max(10, target_prop.duration_minutes),
+                        "status": "pending",
+                        "completed": False,
+                    }
+                    if target_prop.task_id:
+                        t_kwargs["id"] = target_prop.task_id
+                    updated_todos.append(TaskItem(**t_kwargs))
+                    self._config = self._config_manager.save(
+                        self._config.model_copy(update={"todo_tasks": updated_todos})
+                    )
+
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "rejected_title": orig_title,
+                        "remaining_proposals": [_serialize_proposal(p) for p in self._proposals],
+                        "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de reject_proposal")
+            return _err(f"Impossible de refuser cette proposition : {exc}")
 
     def set_work_intensity(self, intensity: str) -> dict[str, Any]:
         """Enregistre le rythme hebdomadaire (`relax`, `balanced`, `productive`) dans `config.json`."""
@@ -1715,14 +2223,23 @@ class SmartPlannerBridge:
         item_id: str,
         item_kind: str = "proposal",
         payload: dict[str, Any] | None = None,
+        target_slot_start_iso: str = "",
     ) -> dict[str, Any]:
-        """Exclut un créneau manqué et replace automatiquement la tâche sur le prochain créneau libre compatible."""
+        """Déplace (sans jamais dupliquer) un placement vers le prochain créneau compatible ou un trou choisi.
+
+        - Un report déclenché sur un bloc confirmé déplace ce même bloc en statut confirmé (jamais de doublon en proposition).
+        - Respecte la deadline : jamais après l'échéance ; renvoie une erreur claire si aucun créneau n'existe avant.
+        - Le libellé « créneau manqué » n'est utilisé que si la fin du créneau est réellement passée.
+        """
         try:
             clean_id = str(item_id or "").strip()
             kind = str(item_kind or "proposal").strip().lower()
             extra = payload if isinstance(payload, dict) else {}
+            chosen_start_raw = str(target_slot_start_iso or extra.get("target_slot_start_iso") or "").strip()
 
             with self._lock:
+                tz = self._config.get_zoneinfo()
+                now_local = datetime.now(tz)
                 if not self._has_synced_once:
                     self._sync_events_internal()
 
@@ -1732,7 +2249,11 @@ class SmartPlannerBridge:
                 missed_start: datetime | None = None
                 missed_end: datetime | None = None
                 category = "personnel"
+                linked_task_id: str | None = None
+                deadline_dt: datetime | None = None
                 other_proposals = list(self._proposals)
+                loc_target: LocalConfirmedEvent | None = None
+                target_prop: ValidatedProposedEvent | None = None
 
                 if kind == "proposal":
                     target_prop = next((p for p in self._proposals if p.id == clean_id), None)
@@ -1741,60 +2262,217 @@ class SmartPlannerBridge:
                     title = target_prop.title
                     original_task = target_prop.original_task or target_prop.title
                     duration_minutes = target_prop.duration_minutes
-                    missed_start = target_prop.start
-                    missed_end = target_prop.end
+                    missed_start = target_prop.start.astimezone(tz)
+                    missed_end = target_prop.end.astimezone(tz)
                     category = target_prop.category
+                    linked_task_id = target_prop.task_id
                     other_proposals = [p for p in self._proposals if p.id != clean_id]
                 else:
+                    loc_target = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
                     target_ev = next((e for e in self._events if e.id == clean_id), None)
-                    if target_ev is not None:
+                    if loc_target is not None:
+                        title = loc_target.title
+                        original_task = loc_target.original_task_text or loc_target.title
+                        linked_task_id = loc_target.task_id
+                        category = loc_target.category
+                        missed_start = datetime.fromisoformat(loc_target.start_iso.replace("Z", "+00:00"))
+                        missed_start = missed_start.replace(tzinfo=tz) if missed_start.tzinfo is None else missed_start.astimezone(tz)
+                        missed_end = datetime.fromisoformat(loc_target.end_iso.replace("Z", "+00:00"))
+                        missed_end = missed_end.replace(tzinfo=tz) if missed_end.tzinfo is None else missed_end.astimezone(tz)
+                        duration_minutes = max(10, int((missed_end - missed_start).total_seconds() // 60))
+                        if loc_target.original_due_date:
+                            try:
+                                d_due = datetime.fromisoformat(loc_target.original_due_date[:10]).date()
+                                deadline_dt = datetime.combine(d_due, time(21, 30), tzinfo=tz)
+                            except ValueError:
+                                deadline_dt = None
+                    elif target_ev is not None:
                         title = target_ev.title
                         original_task = target_ev.title
                         duration_minutes = target_ev.duration_minutes
-                        missed_start = target_ev.start
-                        missed_end = target_ev.end
+                        missed_start = target_ev.start.astimezone(tz)
+                        missed_end = target_ev.end.astimezone(tz)
                     elif extra.get("title") and extra.get("start_iso") and extra.get("end_iso"):
                         title = str(extra["title"]).strip()
                         original_task = title
                         missed_start = datetime.fromisoformat(str(extra["start_iso"]).replace("Z", "+00:00"))
+                        missed_start = missed_start.replace(tzinfo=tz) if missed_start.tzinfo is None else missed_start.astimezone(tz)
                         missed_end = datetime.fromisoformat(str(extra["end_iso"]).replace("Z", "+00:00"))
+                        missed_end = missed_end.replace(tzinfo=tz) if missed_end.tzinfo is None else missed_end.astimezone(tz)
                         duration_minutes = max(10, int((missed_end - missed_start).total_seconds() // 60))
                     else:
                         return _err("Événement à reporter introuvable dans le planning.")
 
-                rescheduled, message = postpone_proposed_event(
-                    title=title,
-                    original_task=original_task,
-                    duration_minutes=duration_minutes,
-                    missed_start=missed_start,
-                    missed_end=missed_end,
-                    existing_events=self._events,
-                    other_proposals=other_proposals,
-                    config=self._config,
-                    category=category,
-                    transvilles_service=self._transvilles_service,
-                )
-                if rescheduled is None:
-                    return _err(message)
+                # Résoudre la deadline depuis todo_tasks ou le texte si non déjà définie
+                if deadline_dt is None:
+                    matched_todo = next(
+                        (
+                            t
+                            for t in self._config.todo_tasks
+                            if (linked_task_id and t.id == linked_task_id)
+                            or t.raw_text.strip().lower() == original_task.strip().lower()
+                        ),
+                        None,
+                    )
+                    if matched_todo is not None and matched_todo.due_date:
+                        try:
+                            d_due = datetime.fromisoformat(matched_todo.due_date[:10]).date()
+                            deadline_dt = datetime.combine(d_due, time(21, 30), tzinfo=tz)
+                        except ValueError:
+                            deadline_dt = None
+                    if deadline_dt is None:
+                        parsed_dl = parse_french_datetime(original_task or title, now=now_local)
+                        if parsed_dl.deadline is not None:
+                            deadline_dt = parsed_dl.deadline.astimezone(tz)
 
-                next_proposals = sorted(
-                    other_proposals + [rescheduled],
-                    key=lambda p: (p.start, p.end, p.title),
+                prev_start_iso = missed_start.isoformat()
+                prev_end_iso = missed_end.isoformat()
+                is_truly_missed = missed_end <= now_local
+                origin_label = format_french_day_label(missed_start).lower()
+                origin_desc = (
+                    f"Reporté après le créneau manqué du {origin_label} ({missed_start.strftime('%H:%M')}–{missed_end.strftime('%H:%M')})."
+                    if is_truly_missed
+                    else f"Reporté depuis {origin_label} {missed_start.strftime('%H:%M')}."
                 )
-                self._proposals = next_proposals
+
+                # Exclure le placement lui-même des événements existants pour calculer sa nouvelle position
+                events_without_self = [e for e in self._events if e.id != clean_id]
+
+                if chosen_start_raw:
+                    # Mode « Choisir… » : placement direct dans le trou choisi
+                    new_s = datetime.fromisoformat(chosen_start_raw.replace("Z", "+00:00"))
+                    new_s = new_s.replace(tzinfo=tz) if new_s.tzinfo is None else new_s.astimezone(tz)
+                    new_e = new_s + timedelta(minutes=duration_minutes)
+                    if deadline_dt is not None and new_e > deadline_dt:
+                        return _err(
+                            f"Ce créneau dépasse l'échéance ({deadline_dt.strftime('%d/%m %H:%M')}) pour « {title} »."
+                        )
+                    day_gaps = compute_free_gaps_for_day(
+                        new_s.date(),
+                        events=events_without_self,
+                        config=self._config,
+                        proposals=other_proposals,
+                        now=None,
+                        transvilles_service=self._transvilles_service,
+                        round_start=False,
+                    )
+                    fitting_gap = next(
+                        (g for g in day_gaps if g.start.astimezone(tz) <= new_s and new_e <= g.end.astimezone(tz)),
+                        None,
+                    )
+                    if fitting_gap is None:
+                        return _err("Le créneau choisi n'est pas libre ou est trop court pour cette tâche.")
+                    new_slot_id = fitting_gap.slot_id
+                else:
+                    # Mode « Prochain créneau compatible »
+                    rescheduled, message = postpone_proposed_event(
+                        title=title,
+                        original_task=original_task,
+                        duration_minutes=duration_minutes,
+                        missed_start=missed_start,
+                        missed_end=missed_end,
+                        existing_events=events_without_self,
+                        other_proposals=other_proposals,
+                        config=self._config,
+                        category=category,
+                        task_id=linked_task_id,
+                        deadline=deadline_dt,
+                        transvilles_service=self._transvilles_service,
+                        now=now_local,
+                    )
+                    if rescheduled is None:
+                        return _err(message)
+                    new_s = rescheduled.start.astimezone(tz)
+                    new_e = rescheduled.end.astimezone(tz)
+                    new_slot_id = rescheduled.slot_id
+
+                new_day_lbl = format_french_day_label(new_s).lower()
+                short_day = new_day_lbl.split()[0]
+                toast_label = f"Reporté à {short_day} {new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')}"
+
+                if kind == "proposal":
+                    moved_prop = target_prop.model_copy(  # type: ignore[union-attr]
+                        update={
+                            "start": new_s,
+                            "end": new_e,
+                            "slot_id": new_slot_id,
+                            "description": origin_desc,
+                            "rationale": f"Reporté au {new_day_lbl} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')}).",
+                        }
+                    )
+                    self._proposals = sorted(
+                        other_proposals + [moved_prop],
+                        key=lambda p: (p.start, p.end, p.title),
+                    )
+                    agenda = self._build_agenda_payload()
+                    return _ok(
+                        {
+                            "postponed_event": _serialize_proposal(moved_prop),
+                            "moved_id": moved_prop.id,
+                            "moved_kind": "proposal",
+                            "status": "proposed",
+                            "previous_start_iso": prev_start_iso,
+                            "previous_end_iso": prev_end_iso,
+                            "toast_label": toast_label,
+                            "proposed_events": [_serialize_proposal(p) for p in self._proposals],
+                            "message": f"{toast_label} ({origin_desc})",
+                            "agenda": agenda,
+                        }
+                    )
+
+                # Placement confirmé : DÉPLACER sur place (jamais de doublon, statut reste "confirmed")
+                if loc_target is not None:
+                    moved_loc = loc_target.model_copy(
+                        update={
+                            "start_iso": new_s.isoformat(),
+                            "end_iso": new_e.isoformat(),
+                            "description": origin_desc,
+                        }
+                    )
+                    updated_locals = [
+                        moved_loc if e.id == clean_id else e
+                        for e in self._config.local_confirmed_events
+                    ]
+                else:
+                    moved_loc = LocalConfirmedEvent(
+                        id=clean_id,
+                        title=title,
+                        start_iso=new_s.isoformat(),
+                        end_iso=new_e.isoformat(),
+                        description=origin_desc,
+                        category=category,
+                        status="confirmed",
+                        task_id=linked_task_id,
+                        original_task_text=original_task,
+                        placed_minutes=duration_minutes,
+                    )
+                    updated_locals = [*list(self._config.local_confirmed_events), moved_loc]
+
+                self._events = [e for e in self._events if e.id != clean_id]
+                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"local_confirmed_events": updated_locals})
+                )
+                self._events = self._merge_local_confirmed_events(self._events, tz)
                 agenda = self._build_agenda_payload()
 
                 return _ok(
                     {
-                        "postponed_event": _serialize_proposal(rescheduled),
+                        "postponed_event": moved_loc.model_dump(mode="json"),
+                        "moved_id": moved_loc.id,
+                        "moved_kind": "event",
+                        "status": "confirmed",
+                        "previous_start_iso": prev_start_iso,
+                        "previous_end_iso": prev_end_iso,
+                        "toast_label": toast_label,
                         "proposed_events": [_serialize_proposal(p) for p in self._proposals],
-                        "message": message,
+                        "message": f"{toast_label} ({origin_desc})",
                         "agenda": agenda,
                     }
                 )
         except Exception as exc:
             logger.exception("Erreur lors de postpone_task")
-            return _err(f"Erreur lors du report automatique : {exc}")
+            return _err(f"Erreur lors du report : {exc}")
 
     def advance_task(
         self,

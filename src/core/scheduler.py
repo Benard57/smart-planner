@@ -2385,6 +2385,7 @@ def validate_and_repair_proposal(
                         end=chunk_end,
                         slot_id=matched_sid,
                         original_task=raw_ev.original_task,
+                        task_id=matched_task.id if matched_task is not None else None,
                         rationale=clean_rationale,
                         category=raw_ev.category,
                         selected=True,
@@ -2448,6 +2449,7 @@ def validate_and_repair_proposal(
                         end=new_end,
                         slot_id=new_sid,
                         original_task=raw_ev.original_task,
+                        task_id=matched_task.id if matched_task is not None else None,
                         rationale=updated_rationale,
                         category=raw_ev.category,
                         selected=True,
@@ -2834,6 +2836,7 @@ def _fallback_deterministic_schedule(
                         end=new_end,
                         slot_id=sid,
                         original_task=task.raw_text,
+                        task_id=task.id,
                         rationale=_build_clean_relocation_rationale(new_start, new_end, task.raw_text),
                         category=category,
                         selected=True,
@@ -3176,10 +3179,12 @@ def postpone_proposed_event(
     config: AppConfig,
     category: str = "personnel",
     task_constraints: TaskInput | None = None,
+    task_id: str | None = None,
+    deadline: datetime | None = None,
     transvilles_service: TransvillesT1Service | None = None,
     now: datetime | None = None,
 ) -> tuple[ValidatedProposedEvent | None, str]:
-    """Exclut un créneau manqué et replace automatiquement la tâche sur le prochain créneau libre compatible."""
+    """Déplace une tâche vers le prochain créneau libre compatible (sans dépasser son échéance)."""
     tz = config.get_zoneinfo()
     current_now = (
         now.astimezone(tz)
@@ -3189,15 +3194,39 @@ def postpone_proposed_event(
     m_start = missed_start.astimezone(tz) if missed_start.tzinfo else missed_start.replace(tzinfo=tz)
     m_end = missed_end.astimezone(tz) if missed_end.tzinfo else missed_end.replace(tzinfo=tz)
 
+    # Déterminer la deadline stricte éventuelle (explicite, issue de task_constraints ou du libellé)
+    eff_deadline: datetime | None = None
+    if deadline is not None:
+        eff_deadline = deadline.astimezone(tz) if deadline.tzinfo else deadline.replace(tzinfo=tz)
+    elif task_constraints is not None and task_constraints.due_date:
+        try:
+            due_d = date.fromisoformat(task_constraints.due_date[:10])
+            eff_deadline = datetime.combine(due_d, DEFAULT_LATEST_TASK_END, tzinfo=tz)
+        except ValueError:
+            eff_deadline = None
+    else:
+        parsed_dl = parse_french_datetime(original_task or title, now=current_now)
+        if parsed_dl.deadline is not None:
+            eff_deadline = parsed_dl.deadline.astimezone(tz) if parsed_dl.deadline.tzinfo else parsed_dl.deadline.replace(tzinfo=tz)
+
     search_after = round_up_15_minutes(max(current_now, m_end), tz)
     days = max(14, config.scheduling.horizon_days)
     window_start = min(round_up_15_minutes(current_now, tz), m_start)
     window_end = search_after + timedelta(days=days)
+    safe_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, int(duration_minutes)))
 
-    # Bloquer explicitement le créneau manqué pour qu'il ne soit jamais reproposé
+    if eff_deadline is not None:
+        if search_after + timedelta(minutes=safe_dur) > eff_deadline:
+            return (
+                None,
+                f"Aucun créneau libre de {safe_dur} min disponible avant l'échéance ({eff_deadline.strftime('%d/%m %H:%M')}) pour « {title} ».",
+            )
+        window_end = min(window_end, eff_deadline)
+
+    # Bloquer explicitement le créneau d'origine pour qu'il ne soit pas reproposé
     missed_blocker = CalendarEvent(
-        id=f"postponed-missed-{m_start.strftime('%Y%m%d%H%M')}",
-        title="Créneau manqué (reporté)",
+        id=f"postponed-origin-{m_start.strftime('%Y%m%d%H%M')}",
+        title="Créneau reporté",
         start=m_start,
         end=m_end,
         source=EventSource.CONSTRAINT,
@@ -3242,6 +3271,7 @@ def postpone_proposed_event(
     remaining: list[tuple[str, datetime, datetime]] = [
         (slot.slot_id, slot.start.astimezone(tz), slot.end.astimezone(tz))
         for slot in free_slots
+        if eff_deadline is None or slot.end.astimezone(tz) <= eff_deadline
     ]
     original_slot_starts = {slot.slot_id: slot.start.astimezone(tz) for slot in free_slots}
     weekend_tracker = _WeekendBudgetTracker(config.work_intensity, free_slots=free_slots, tz=tz)
@@ -3262,7 +3292,6 @@ def postpone_proposed_event(
         raw_busy.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
     busy_intervals = sorted(raw_busy, key=lambda pair: (pair[0], pair[1]))
 
-    safe_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, int(duration_minutes)))
     relocated = _find_nearest_relocation(
         remaining,
         search_after,
@@ -3279,20 +3308,32 @@ def postpone_proposed_event(
         min_start=search_after,
     )
     if relocated is None:
+        if eff_deadline is not None:
+            return (
+                None,
+                f"Aucun créneau libre de {safe_dur} min disponible avant l'échéance ({eff_deadline.strftime('%d/%m %H:%M')}) pour « {title} ».",
+            )
         return None, f"Aucun prochain créneau libre de {safe_dur} min trouvé sur les {days} prochains jours pour « {title} »."
 
     sid, new_s, new_e = relocated
     missed_label = format_french_day_label(m_start).lower()
     new_label = format_french_day_label(new_s).lower()
+    is_truly_missed = m_end <= current_now
+    origin_desc = (
+        f"Reporté après le créneau manqué du {missed_label} ({m_start.strftime('%H:%M')}–{m_end.strftime('%H:%M')})."
+        if is_truly_missed
+        else f"Reporté depuis {missed_label} {m_start.strftime('%H:%M')}."
+    )
     rescheduled = ValidatedProposedEvent(
         title=title.strip(),
-        description=f"Reporté automatiquement après le créneau manqué du {missed_label} ({m_start.strftime('%H:%M')}–{m_end.strftime('%H:%M')}).",
+        description=origin_desc,
         start=new_s,
         end=new_e,
         slot_id=sid,
         original_task=original_task or title,
+        task_id=task_id or (task_constraints.id if task_constraints is not None else None),
         rationale=sanitize_natural_text(
-            f"Reporté en priorité sur le prochain créneau libre compatible : {new_label} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')})."
+            f"Reporté au {new_label} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')})."
         ),
         category=category or _infer_task_category(title),
         selected=True,
@@ -3300,7 +3341,7 @@ def postpone_proposed_event(
     )
     return (
         rescheduled,
-        f"« {title} » reporté au {new_label} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')}).",
+        f"« {title.strip()} » reporté au {new_label} ({new_s.strftime('%H:%M')}–{new_e.strftime('%H:%M')}).",
     )
 
 

@@ -440,10 +440,54 @@
     }
   }
 
+  function isFixedEventTitle(rawText) {
+    const txt = String(rawText || "").trim();
+    if (!txt) return false;
+    // Plage horaire explicite ("13h30-17h", "14:00 - 16:30", "de 17h à 18h30")
+    if (/\b(?:de\s+)?\d{1,2}\s*[h:]\s*(?:\d{2})?\s*(?:-|–|—|[àa])\s*\d{1,2}\s*[h:]\s*(?:\d{2})?\b/i.test(txt)) {
+      return true;
+    }
+    // Jour ou date + heure explicite ("jeudi à 18h45", "demain 14h", "15/12 à 10h30")
+    const hasDay = /\b(?:aujourd'?hui|demain|apr[eè]s-demain|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|\d{1,2}\/\d{1,2})\b/i.test(txt);
+    const hasDeadlinePrep = /\b(?:avant|d'ici|pour|au\s+plus\s+tard)\s+(?:le\s+)?(?:aujourd'?hui|demain|apr[eè]s-demain|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|\d{1,2}\/\d{1,2})\b/i.test(txt);
+    const hasClock = /\b[àa]\s*\d{1,2}\s*[h:]\s*(?:\d{2})?\b/i.test(txt) || /\b(?:[7-9]|1\d|2[0-3])\s*[h:]\s*(?:\d{2})?\b/i.test(txt);
+    return hasDay && hasClock && !hasDeadlinePrep;
+  }
+
   function addTask(rawText, explicitOptions = null) {
     const cleaned = String(rawText || "").trim();
     if (!cleaned) return;
     const opts = explicitOptions || readTaskOptionsFromForm();
+
+    // Si la saisie contient un jour + heure ou une plage ("valrob 13h30-17h", "jeudi à 18h45") -> créer un ÉVÉNEMENT direct
+    if (isFixedEventTitle(cleaned)) {
+      callApi("create_task_or_fixed_event", {
+        raw_text: cleaned,
+        description: opts.description || "",
+        importance: opts.importance || "normal",
+        due_date: opts.due_date || null,
+        duration_minutes: opts.duration_minutes ?? null,
+      })
+        .then((data) => {
+          if (Array.isArray(data.todo_tasks)) {
+            state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+          }
+          if (data.agenda) applyAgendaPayload(data.agenda);
+          renderTasksList();
+          renderOverviewPanel();
+          if (data.created_as === "event") {
+            showToast(data.message || `Événement « ${cleaned} » ajouté au planning.`, "success", 4800);
+          }
+        })
+        .catch((err) => showToast(err.message, "error", 5000));
+      if (!explicitOptions) {
+        if ($("task-description-input")) $("task-description-input").value = "";
+        if ($("task-due-date-input")) $("task-due-date-input").value = "";
+        syncTaskDeadlinePill();
+      }
+      return;
+    }
+
     state.tasks.push({
       id: `t-${_taskSeq++}`,
       raw_text: cleaned,
@@ -451,7 +495,9 @@
       importance: opts.importance || "normal",
       due_date: opts.due_date || null,
       completed: false,
+      status: "pending",
       duration_minutes: opts.duration_minutes ?? null,
+      remaining_minutes: null,
       max_session_minutes: opts.max_session_minutes ?? null,
       cognitive_load: opts.cognitive_load || "medium",
       avoid_after_courses: Boolean(opts.avoid_after_courses),
@@ -1045,6 +1091,28 @@
     return dayObj.free_slots;
   }
 
+  function formatFreeGapLabel(fs) {
+    if (!fs) return "";
+    if (fs.label && String(fs.label).includes("–") && String(fs.label).includes("libres")) {
+      return String(fs.label);
+    }
+    const startStr = fs.start_iso ? String(fs.start_iso).slice(11, 16) : "";
+    const endStr = fs.end_iso ? String(fs.end_iso).slice(11, 16) : "";
+    const rangeStr = (startStr && endStr)
+      ? `${startStr} – ${endStr}`
+      : String(fs.time_label || "").replace(/\s*-\s*/, " – ");
+    const mins = Number(fs.duration_minutes || 0);
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const durStr = h && m ? `${h}h${String(m).padStart(2, "0")}` : h ? `${h}h` : `${mins} min`;
+    const base = rangeStr ? `${rangeStr} · ${durStr} libres` : `${durStr} libres`;
+    const cancelled = Array.isArray(fs.cancelled_courses) ? fs.cancelled_courses.filter(Boolean) : [];
+    if (cancelled.length > 0) {
+      return `${base} (${cancelled.map((t) => `${t} annulé`).join(", ")})`;
+    }
+    return base;
+  }
+
   function renderWeekGrid() {
     const grid = $("week-grid");
     const agenda = state.agenda;
@@ -1082,31 +1150,42 @@
         const visibleItems = items.filter((item) => showExtra || !item.is_extra_constraint);
         const nowLineHtml = `<div class="now-time-line" title="Heure actuelle">Maintenant · ${escapeHtml(nowTimeLabel)}</div>`;
 
+        const kindRank = { event: 0, dismissed: 1, free: 2 };
         const timelineEntries = [
           ...items.map((item) => ({
             kind: "event",
             startMs: item.start_iso ? new Date(item.start_iso).getTime() : 0,
+            endMs: item.end_iso ? new Date(item.end_iso).getTime() : 0,
             html: renderEventPillHtml(item),
           })),
           ...dismissedItems.map((dItem) => ({
             kind: "dismissed",
             startMs: dItem.start_iso ? new Date(dItem.start_iso).getTime() : 0,
+            endMs: dItem.end_iso ? new Date(dItem.end_iso).getTime() : 0,
             html: renderDismissedCoursePillHtml(dItem),
           })),
-          ...dayFreeSlots.map((fs) => ({
-            kind: "free",
-            startMs: fs.start_iso ? new Date(fs.start_iso).getTime() : 0,
-            html: `<button
-              class="week-free-slot-btn"
-              type="button"
-              data-free-slot-start="${escapeHtml(fs.start_iso)}"
-              data-free-slot-end="${escapeHtml(fs.end_iso)}"
-              data-free-slot-dur="${escapeHtml(fs.duration_minutes)}"
-              data-free-slot-label="${escapeHtml(fs.label || `${day.short_label} · ${fs.time_label}`)}"
-              title="Cliquer pour placer une tâche (${escapeHtml(fs.label || fs.time_label)})"
-            >${escapeHtml(fs.label || fs.duration_label || `${fs.duration_minutes} min libres`)}</button>`,
-          })),
-        ].sort((a, b) => a.startMs - b.startMs);
+          ...dayFreeSlots.map((fs) => {
+            const gapLabel = formatFreeGapLabel(fs);
+            return {
+              kind: "free",
+              startMs: fs.start_iso ? new Date(fs.start_iso).getTime() : 0,
+              endMs: fs.end_iso ? new Date(fs.end_iso).getTime() : 0,
+              html: `<button
+                class="week-free-slot-btn"
+                type="button"
+                data-free-slot-start="${escapeHtml(fs.start_iso)}"
+                data-free-slot-end="${escapeHtml(fs.end_iso)}"
+                data-free-slot-dur="${escapeHtml(fs.duration_minutes)}"
+                data-free-slot-label="${escapeHtml(gapLabel)}"
+                title="Cliquer pour placer une tâche (${escapeHtml(gapLabel)})"
+              >${escapeHtml(gapLabel)}</button>`,
+            };
+          }),
+        ].sort((a, b) => (
+          (a.startMs - b.startMs)
+          || (a.endMs - b.endMs)
+          || ((kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9))
+        ));
 
         let itemsHtml = "";
         if (timelineEntries.length === 0 || (visibleItems.length === 0 && dismissedItems.length === 0 && dayFreeSlots.length === 0)) {
@@ -1183,18 +1262,69 @@
         );
       }
     }
-    if (item.can_postpone) {
+    if (isProposed) {
       menuItems.push(
+        `<button
+           class="event-more-item"
+           type="button"
+           data-action="confirm-proposal-from-week"
+           data-prop-id="${escapeHtml(item.id)}"
+         >Valider</button>`,
+        `<button
+           class="event-more-item"
+           type="button"
+           data-action="edit-proposal-from-week"
+           data-prop-id="${escapeHtml(item.id)}"
+         >Modifier</button>`,
+        `<button
+           class="event-more-item danger"
+           type="button"
+           data-action="reject-proposal-from-week"
+           data-prop-id="${escapeHtml(item.id)}"
+         >Refuser</button>`
+      );
+    } else if (item.can_postpone) {
+      menuItems.push(
+        `<button
+           class="event-more-item"
+           type="button"
+           data-action="edit-placed-event"
+           data-event-id="${escapeHtml(item.id)}"
+           data-title="${escapeHtml(item.title || item.display_title)}"
+           data-start-iso="${escapeHtml(item.start_iso || "")}"
+           data-end-iso="${escapeHtml(item.end_iso || "")}"
+         >Modifier l'heure</button>`,
         `<button
            class="event-more-item"
            type="button"
            data-action="postpone-event"
            data-event-id="${escapeHtml(item.id)}"
-           data-item-kind="${escapeHtml(item.item_kind || "event")}"
+           data-item-kind="event"
            data-title="${escapeHtml(item.title || item.display_title)}"
            data-start-iso="${escapeHtml(item.start_iso || "")}"
            data-end-iso="${escapeHtml(item.end_iso || "")}"
-         >Reporter</button>`
+         >Reporter</button>`,
+        `<button
+           class="event-more-item"
+           type="button"
+           data-action="return-placed-task"
+           data-event-id="${escapeHtml(item.id)}"
+           data-title="${escapeHtml(item.title || item.display_title)}"
+         >Remettre dans la liste</button>`,
+        `<button
+           class="event-more-item"
+           type="button"
+           data-action="complete-placed-task"
+           data-event-id="${escapeHtml(item.id)}"
+           data-title="${escapeHtml(item.title || item.display_title)}"
+         >Terminé</button>`,
+        `<button
+           class="event-more-item danger"
+           type="button"
+           data-action="delete-placed-event"
+           data-event-id="${escapeHtml(item.id)}"
+           data-title="${escapeHtml(item.title || item.display_title)}"
+         >Supprimer</button>`
       );
     }
     const moreMenuHtml = menuItems.length > 0
@@ -1262,17 +1392,224 @@
     }
   }
 
-  async function handlePostponeItem(itemId, itemKind, payload = null) {
+  async function handlePostponeItem(itemId, itemKind, payload = null, targetSlotStartIso = "") {
     try {
-      const data = await callApi("postpone_task", itemId, itemKind, payload);
+      const data = await callApi("postpone_task", itemId, itemKind, payload, targetSlotStartIso || "");
       if (Array.isArray(data.proposed_events)) {
         state.proposals = data.proposed_events;
       }
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderProposalsList();
-      showToast(data.message || "Tâche reportée sur le prochain créneau libre !", "success", 5000);
+      renderOverviewPanel();
+      const toastPrefix = data.toast_label || "Reporté";
+      const prevStart = data.previous_start_iso || "";
+      const prevEnd = data.previous_end_iso || "";
+      const movedId = data.moved_id || itemId;
+      const movedKind = data.moved_kind || itemKind;
+      showToast(
+        `${toastPrefix} ·`,
+        "success",
+        8000,
+        prevStart
+          ? {
+              label: "Annuler",
+              onClick: async () => {
+                try {
+                  if (movedKind === "proposal") {
+                    const undoRes = await callApi("reschedule_proposal_manual", movedId, prevStart, prevEnd);
+                    if (Array.isArray(undoRes.proposed_events)) state.proposals = undoRes.proposed_events;
+                    if (undoRes.agenda) applyAgendaPayload(undoRes.agenda);
+                  } else {
+                    const undoRes = await callApi("edit_placed_event_time", movedId, prevStart, prevEnd);
+                    if (undoRes.agenda) applyAgendaPayload(undoRes.agenda);
+                  }
+                  renderProposalsList();
+                  renderOverviewPanel();
+                  showToast("Report annulé.", "info", 2800);
+                } catch (undoErr) {
+                  showToast(undoErr.message, "error", 4500);
+                }
+              },
+            }
+          : null
+      );
     } catch (err) {
-      showToast(err.message, "error", 5500);
+      showToast(err.message, "warn", 6000);
+    }
+  }
+
+  function openPostponeModal(itemId, itemKind, meta = {}) {
+    const bd = $("quick-modal-backdrop");
+    const titleEl = $("quick-modal-title");
+    const bodyEl = $("quick-modal-body");
+    if (!bd || !titleEl || !bodyEl) return;
+
+    const slots = (state.agenda && Array.isArray(state.agenda.upcoming_free_slots))
+      ? state.agenda.upcoming_free_slots
+      : [];
+    const slotBtnsHtml = slots.length > 0
+      ? slots
+          .slice(0, 10)
+          .map(
+            (fs) => `
+              <button
+                class="free-slot-pick-btn"
+                type="button"
+                data-postpone-target-start="${escapeHtml(fs.start_iso)}"
+              >
+                <span>${escapeHtml(fs.day_label || "")} · ${escapeHtml(fs.time_label || "")}</span>
+                <span class="hint-text">${escapeHtml(fs.duration_label || `${fs.duration_minutes} min`)}</span>
+              </button>
+            `
+          )
+          .join("")
+      : `<div class="hint-text">Aucun autre créneau libre disponible.</div>`;
+
+    titleEl.textContent = `Reporter « ${meta.title || "ce créneau"} »`;
+    bodyEl.innerHTML = `
+      <div class="btn-group" style="margin-bottom: 10px;">
+        <button class="btn btn-primary" type="button" id="qm-postpone-next">Prochain créneau compatible</button>
+      </div>
+      <div class="field">
+        <label>Ou choisir un créneau libre</label>
+        <div class="free-slot-popover-list" id="qm-postpone-slots-list">${slotBtnsHtml}</div>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+
+    const nextBtn = bodyEl.querySelector("#qm-postpone-next");
+    if (nextBtn) {
+      nextBtn.addEventListener("click", () => {
+        closeQuickModal();
+        handlePostponeItem(itemId, itemKind, meta, "");
+      });
+    }
+    const listEl = bodyEl.querySelector("#qm-postpone-slots-list");
+    if (listEl) {
+      listEl.addEventListener("click", (ev) => {
+        const pick = ev.target.closest("button[data-postpone-target-start]");
+        if (!pick) return;
+        closeQuickModal();
+        handlePostponeItem(itemId, itemKind, meta, pick.dataset.postponeTargetStart);
+      });
+    }
+  }
+
+  function openEditPlacedEventModal(eventId, meta = {}) {
+    const bd = $("quick-modal-backdrop");
+    const titleEl = $("quick-modal-title");
+    const bodyEl = $("quick-modal-body");
+    if (!bd || !titleEl || !bodyEl) return;
+
+    const todayIso = toLocalIsoDate(getNowDateRef());
+    const dateVal = meta.start_iso ? String(meta.start_iso).slice(0, 10) : todayIso;
+    const startVal = meta.start_iso ? String(meta.start_iso).slice(11, 16) : "14:00";
+    const endVal = meta.end_iso ? String(meta.end_iso).slice(11, 16) : "15:00";
+
+    titleEl.textContent = `Modifier l'horaire — ${meta.title || "Événement"}`;
+    bodyEl.innerHTML = `
+      <div class="quick-modal-row-3">
+        <div class="field">
+          <label for="qm-ev-date">Date</label>
+          <input type="date" id="qm-ev-date" class="input" value="${escapeHtml(dateVal)}" />
+        </div>
+        <div class="field">
+          <label for="qm-ev-start">Début</label>
+          <input type="time" id="qm-ev-start" class="input" value="${escapeHtml(startVal)}" />
+        </div>
+        <div class="field">
+          <label for="qm-ev-end">Fin</label>
+          <input type="time" id="qm-ev-end" class="input" value="${escapeHtml(endVal)}" />
+        </div>
+      </div>
+      <div class="quick-modal-actions">
+        <button class="btn btn-ghost" type="button" id="qm-ev-cancel">Annuler</button>
+        <button class="btn btn-primary" type="button" id="qm-ev-save">Enregistrer</button>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+
+    const cancelBtn = bodyEl.querySelector("#qm-ev-cancel");
+    if (cancelBtn) cancelBtn.addEventListener("click", closeQuickModal);
+    const saveBtn = bodyEl.querySelector("#qm-ev-save");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", async () => {
+        const d = bodyEl.querySelector("#qm-ev-date").value;
+        const s = bodyEl.querySelector("#qm-ev-start").value;
+        const e = bodyEl.querySelector("#qm-ev-end").value;
+        if (!d || !s || !e) {
+          showToast("Renseigne la date, le début et la fin.", "warn");
+          return;
+        }
+        try {
+          const data = await callApi("edit_placed_event_time", eventId, `${d}T${s}:00`, `${d}T${e}:00`);
+          closeQuickModal();
+          if (data.agenda) applyAgendaPayload(data.agenda);
+          renderOverviewPanel();
+          showToast("Horaire mis à jour.", "success", 3200);
+        } catch (err) {
+          showToast(err.message, "error", 5000);
+        }
+      });
+    }
+  }
+
+  async function handleReturnPlacedTaskToList(eventId, title = "") {
+    try {
+      const data = await callApi("return_placed_task_to_list", eventId);
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTasksList();
+      renderOverviewPanel();
+      showToast(`« ${data.returned_title || title || "Tâche"} » remise dans la liste.`, "info", 3600);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleCompletePlacedTask(eventId, title = "") {
+    try {
+      const data = await callApi("complete_placed_task", eventId);
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTasksList();
+      renderOverviewPanel();
+      showToast(`« ${data.completed_title || title || "Tâche"} » marquée terminée.`, "success", 3200);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleDeletePlacedEvent(eventId) {
+    try {
+      const data = await callApi("delete_placed_event", eventId);
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderOverviewPanel();
+      showToast("Bloc supprimé et créneau libéré.", "info", 3200);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleRejectProposal(propId) {
+    try {
+      const data = await callApi("reject_proposal", propId);
+      if (Array.isArray(data.remaining_proposals)) state.proposals = data.remaining_proposals;
+      if (Array.isArray(data.todo_tasks)) {
+        state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTasksList();
+      renderProposalsList();
+      renderApprovalsCard();
+      renderOverviewPanel();
+      showToast(`Proposition refusée — « ${data.rejected_title || "tâche"} » remise dans la liste.`, "info", 3800);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
     }
   }
 
@@ -3671,14 +4008,26 @@
     }
   }
 
-  function getCompatibleTasksForSlot(slotDurationMinutes) {
+  function getTaskRemainingDuration(task) {
+    if (!task) return 30;
+    if (task.remaining_minutes && Number(task.remaining_minutes) > 0) {
+      return Number(task.remaining_minutes);
+    }
+    if (task.duration_minutes && Number(task.duration_minutes) > 0) {
+      return Number(task.duration_minutes);
+    }
+    return 30;
+  }
+
+  function getCompatibleTasksForSlot(slotDurationMinutes, includeLonger = false) {
     const avail = Number(slotDurationMinutes || 0);
     const impOrder = { high: 0, normal: 1, low: 2 };
     return (state.tasks || [])
       .filter((t) => {
-        if (t.completed) return false;
-        const dur = Number(t.duration_minutes || 30);
-        return dur <= avail;
+        if (t.completed || t.status === "done") return false;
+        if (isFixedEventTitle(t.raw_text)) return false;
+        const dur = getTaskRemainingDuration(t);
+        return includeLonger ? true : dur <= avail;
       })
       .slice()
       .sort((a, b) => {
@@ -3708,13 +4057,21 @@
     state.activeFreeSlotTarget = { startIso, endIso, durationMin };
     titleEl.textContent = label || `${durationMin} min libres`;
 
-    const compatible = getCompatibleTasksForSlot(durationMin);
-    if (compatible.length === 0) {
-      listEl.innerHTML = `<div class="approvals-empty-line">Aucune tâche compatible (≤ ${durationMin} min).</div>`;
+    const allPending = getCompatibleTasksForSlot(durationMin, true);
+    const fitting = allPending.filter((t) => getTaskRemainingDuration(t) <= durationMin);
+    const longer = allPending.filter((t) => getTaskRemainingDuration(t) > durationMin);
+    const ordered = [...fitting, ...longer];
+
+    if (ordered.length === 0) {
+      listEl.innerHTML = `<div class="approvals-empty-line">Aucune tâche en attente à placer.</div>`;
     } else {
-      listEl.innerHTML = compatible
+      listEl.innerHTML = ordered
         .map((t) => {
-          const dur = t.duration_minutes || 30;
+          const dur = getTaskRemainingDuration(t);
+          const isPartial = dur > durationMin;
+          const durHint = isPartial
+            ? `Placer ${durationMin} min maintenant (reste ${dur - durationMin} min)`
+            : `${dur} min`;
           return `
             <button
               class="free-slot-pick-btn"
@@ -3722,7 +4079,7 @@
               data-pick-free-task="${escapeHtml(t.id)}"
             >
               <span>${escapeHtml(t.raw_text)}</span>
-              <span class="hint-text">${dur} min</span>
+              <span class="hint-text">${escapeHtml(durHint)}</span>
             </button>
           `;
         })
@@ -3731,17 +4088,109 @@
 
     pop.classList.remove("hidden");
     const rect = anchorEl.getBoundingClientRect();
-    const popW = 300;
+    const popW = 320;
     const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
-    const top = Math.min(window.innerHeight - 240, rect.bottom + 6);
+    const top = Math.min(window.innerHeight - 260, rect.bottom + 6);
     pop.style.left = `${left}px`;
     pop.style.top = `${Math.max(12, top)}px`;
   }
 
-  async function handleAssignTaskToFreeSlot(taskId, startIso, endIso) {
+  function openPlaceTaskInGapModal(taskId, startIso, endIso, gapDurationMin) {
+    const taskObj = (state.tasks || []).find((t) => t.id === taskId);
+    if (!taskObj) return;
+    closeFreeSlotPopover();
+
+    const bd = $("quick-modal-backdrop");
+    const titleEl = $("quick-modal-title");
+    const bodyEl = $("quick-modal-body");
+    if (!bd || !titleEl || !bodyEl) return;
+
+    const datePart = String(startIso || "").slice(0, 10);
+    const gapStartHHMM = String(startIso || "").slice(11, 16) || "14:00";
+    const gapEndHHMM = String(endIso || "").slice(11, 16) || "15:00";
+    const tzSuffix = String(startIso || "").slice(19) || "";
+    const taskDur = getTaskRemainingDuration(taskObj);
+    const defaultDur = Math.min(taskDur, Math.max(10, Number(gapDurationMin || 30)));
+
+    const toMins = (hhmm) => {
+      const [h, m] = String(hhmm || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
+      return h * 60 + m;
+    };
+    const gapStartM = toMins(gapStartHHMM);
+    const gapEndM = toMins(gapEndHHMM);
+
+    titleEl.textContent = `Placer « ${taskObj.raw_text} »`;
+    bodyEl.innerHTML = `
+      <div class="hint-text" style="margin-bottom:8px;">
+        Créneau disponible : ${escapeHtml(gapStartHHMM)} – ${escapeHtml(gapEndHHMM)} (${escapeHtml(gapDurationMin)} min)
+      </div>
+      <div class="quick-modal-row-2">
+        <div class="field">
+          <label for="qm-place-start">Début</label>
+          <input type="time" id="qm-place-start" class="input" value="${escapeHtml(gapStartHHMM)}" min="${escapeHtml(gapStartHHMM)}" max="${escapeHtml(gapEndHHMM)}" />
+        </div>
+        <div class="field">
+          <label for="qm-place-dur">Durée (min)</label>
+          <input type="number" id="qm-place-dur" class="input" min="10" max="${escapeHtml(gapDurationMin)}" step="5" value="${escapeHtml(defaultDur)}" />
+        </div>
+      </div>
+      <div class="hint-text" id="qm-place-remaining-note" style="margin-top:8px;"></div>
+      <div class="quick-modal-actions">
+        <button class="btn btn-ghost" type="button" id="qm-place-cancel">Annuler</button>
+        <button class="btn btn-primary" type="button" id="qm-place-confirm">Placer</button>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+
+    const startInp = bodyEl.querySelector("#qm-place-start");
+    const durInp = bodyEl.querySelector("#qm-place-dur");
+    const remNote = bodyEl.querySelector("#qm-place-remaining-note");
+    const confirmBtn = bodyEl.querySelector("#qm-place-confirm");
+    const cancelBtn = bodyEl.querySelector("#qm-place-cancel");
+
+    const syncBounds = () => {
+      let chosenStartM = toMins(startInp.value);
+      if (chosenStartM < gapStartM) {
+        chosenStartM = gapStartM;
+        startInp.value = gapStartHHMM;
+      }
+      const maxDur = Math.max(10, gapEndM - chosenStartM);
+      durInp.max = String(maxDur);
+      let chosenDur = parseInt(durInp.value, 10) || defaultDur;
+      if (chosenDur > maxDur) {
+        chosenDur = maxDur;
+        durInp.value = String(chosenDur);
+      }
+      if (chosenDur < 10) {
+        chosenDur = 10;
+        durInp.value = "10";
+      }
+      const rem = Math.max(0, taskDur - chosenDur);
+      if (rem > 0) {
+        remNote.textContent = `Il restera ${rem} min à planifier sur cette tâche (elle restera dans la liste).`;
+        confirmBtn.textContent = `Placer ${chosenDur} min maintenant`;
+      } else {
+        remNote.textContent = "";
+        confirmBtn.textContent = "Placer";
+      }
+    };
+    syncBounds();
+    startInp.addEventListener("change", syncBounds);
+    durInp.addEventListener("input", syncBounds);
+    cancelBtn.addEventListener("click", closeQuickModal);
+    confirmBtn.addEventListener("click", () => {
+      syncBounds();
+      const chosenStartIso = `${datePart}T${startInp.value}:00${tzSuffix}`;
+      const chosenDur = parseInt(durInp.value, 10) || defaultDur;
+      closeQuickModal();
+      handleAssignTaskToFreeSlot(taskObj.id, chosenStartIso, endIso, chosenDur);
+    });
+  }
+
+  async function handleAssignTaskToFreeSlot(taskId, startIso, endIso, durationMinutes = null) {
     const taskObj = (state.tasks || []).find((t) => t.id === taskId) || taskId;
     try {
-      const data = await callApi("assign_task_to_free_slot", taskObj, startIso, endIso || "");
+      const data = await callApi("assign_task_to_free_slot", taskObj, startIso, endIso || "", durationMinutes);
       if (Array.isArray(data.todo_tasks)) {
         state.tasks = data.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
       } else {
@@ -3757,7 +4206,20 @@
       renderTasksList();
       renderProposalsList();
       renderOverviewPanel();
-      showPostConfirmToast(data);
+      const placedId = data.placed_event && data.placed_event.id ? data.placed_event.id : "";
+      const placedTitle = data.placed_event && data.placed_event.title ? data.placed_event.title : "";
+      const toastMsg = data.toast_label ? `${data.toast_label} ·` : "Tâche placée ·";
+      showToast(
+        toastMsg,
+        "success",
+        8000,
+        placedId
+          ? {
+              label: "Annuler",
+              onClick: () => handleReturnPlacedTaskToList(placedId, placedTitle),
+            }
+          : null
+      );
     } catch (err) {
       showToast(err.message, "error", 5000);
     }
@@ -5112,12 +5574,73 @@
         handleDismissIcsCourse(dismissSeriesBtn.dataset.seriesKey, dismissSeriesBtn.dataset.title || "");
         return;
       }
+      const confirmPropBtn = ev.target.closest('button[data-action="confirm-proposal-from-week"]');
+      if (confirmPropBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        handleConfirmSingleProposal(confirmPropBtn.dataset.propId);
+        return;
+      }
+      const editPropBtn = ev.target.closest('button[data-action="edit-proposal-from-week"]');
+      if (editPropBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        const prop = (state.proposals || []).find((p) => p.id === editPropBtn.dataset.propId);
+        if (prop) openQuickModal("edit-proposal", prop);
+        return;
+      }
+      const rejectPropBtn = ev.target.closest('button[data-action="reject-proposal-from-week"]');
+      if (rejectPropBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        handleRejectProposal(rejectPropBtn.dataset.propId);
+        return;
+      }
+      const editPlacedBtn = ev.target.closest('button[data-action="edit-placed-event"]');
+      if (editPlacedBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        openEditPlacedEventModal(editPlacedBtn.dataset.eventId, {
+          title: editPlacedBtn.dataset.title || "",
+          start_iso: editPlacedBtn.dataset.startIso || "",
+          end_iso: editPlacedBtn.dataset.endIso || "",
+        });
+        return;
+      }
+      const returnBtn = ev.target.closest('button[data-action="return-placed-task"]');
+      if (returnBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        handleReturnPlacedTaskToList(returnBtn.dataset.eventId, returnBtn.dataset.title || "");
+        return;
+      }
+      const completeBtn = ev.target.closest('button[data-action="complete-placed-task"]');
+      if (completeBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        handleCompletePlacedTask(completeBtn.dataset.eventId, completeBtn.dataset.title || "");
+        return;
+      }
+      const delPlacedBtn = ev.target.closest('button[data-action="delete-placed-event"]');
+      if (delPlacedBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllEventMenus();
+        handleDeletePlacedEvent(delPlacedBtn.dataset.eventId);
+        return;
+      }
       const btn = ev.target.closest('button[data-action="postpone-event"]');
       if (!btn) return;
       ev.preventDefault();
       ev.stopPropagation();
       closeAllEventMenus();
-      handlePostponeItem(btn.dataset.eventId, btn.dataset.itemKind || "event", {
+      openPostponeModal(btn.dataset.eventId, btn.dataset.itemKind || "event", {
         title: btn.dataset.title || "",
         start_iso: btn.dataset.startIso || "",
         end_iso: btn.dataset.endIso || "",
@@ -5457,10 +5980,11 @@
       $("free-slot-popover-list").addEventListener("click", (ev) => {
         const pickBtn = ev.target.closest("button[data-pick-free-task]");
         if (pickBtn && state.activeFreeSlotTarget) {
-          handleAssignTaskToFreeSlot(
+          openPlaceTaskInGapModal(
             pickBtn.dataset.pickFreeTask,
             state.activeFreeSlotTarget.startIso,
-            state.activeFreeSlotTarget.endIso
+            state.activeFreeSlotTarget.endIso,
+            state.activeFreeSlotTarget.durationMin
           );
         }
       });

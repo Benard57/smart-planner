@@ -162,3 +162,80 @@ def test_bridge_agenda_and_direct_placement_share_single_free_gaps_source(tmp_pa
         prop["end_iso"],
     )
     assert bad_assign["ok"] is False
+
+
+def test_week_free_gaps_labels_include_time_range_and_empty_days_show_free_day(tmp_path: Path) -> None:
+    """Point 2 : chaque trou porte sa plage 'HH:MM – HH:MM · X libres' et les jours sans événement affichent leur journée libre."""
+    cfg_mgr = ConfigManager(data_dir=tmp_path, env_path=tmp_path / "missing.env")
+    cfg = cfg_mgr.load().model_copy(
+        update={
+            "gemini_api_key": "",
+            "transport": TransportConfig(enabled=False),
+            "constraints": ConstraintsConfig(
+                sleep_start="23:30",
+                sleep_end="07:30",
+                lunch_start="12:00",
+                lunch_end="13:00",
+                dinner_start="19:30",
+                dinner_end="20:30",
+                commute_minutes=0,
+            ),
+        }
+    )
+    cfg_mgr.save(cfg)
+
+    google_mock = MagicMock(spec=GoogleCalendarService)
+    google_mock.is_authenticated.return_value = False
+    google_mock.list_calendars.return_value = []
+    google_mock.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_mgr,
+        google_service=google_mock,
+        ics_service=ICSService(data_dir=tmp_path),
+    )
+
+    # Lundi 7 déc 2026 07:30 : 2 événements encadrant un trou 13:00–13:45 (45 min) ; Mardi 8 déc : aucun événement
+    mon_now = _dt(2026, 12, 7, 7, 30)
+    ev1 = CalendarEvent(
+        id="ev-mon-1",
+        title="Atelier matin",
+        start=_dt(2026, 12, 7, 10, 0),
+        end=_dt(2026, 12, 7, 12, 0),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+    ev2 = CalendarEvent(
+        id="ev-mon-2",
+        title="Réunion aprèm",
+        start=_dt(2026, 12, 7, 13, 45),
+        end=_dt(2026, 12, 7, 15, 0),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+    bridge._events = [ev1, ev2]
+    bridge._raw_events = [ev1, ev2]
+
+    agenda = bridge._build_agenda_payload(now=mon_now, week_offset=0)
+    mon_day = agenda["days"][0]
+    tue_day = agenda["days"][1]
+
+    # Lundi : trou 13:00 – 13:45 · 45 min libres présent et trié chronologiquement entre ev1 et ev2
+    mon_labels = [fs["label"] for fs in mon_day["free_slots"]]
+    assert "13:00 – 13:45 · 45 min libres" in mon_labels
+    for fs in mon_day["free_slots"]:
+        assert "–" in fs["label"]
+        assert "libres" in fs["label"]
+
+    # Mardi (sans événement) : affiche normalement ses plages libres de la journée (matin, aprèm, soir <= 21:30)
+    tue_labels = [fs["label"] for fs in tue_day["free_slots"]]
+    assert tue_labels == [
+        "07:30 – 12:00 · 4h30 libres",
+        "13:00 – 19:30 · 6h30 libres",
+        "20:30 – 21:30 · 1h libres",
+    ]
+
+    # Vérifier le style pointillé cliquable dans styles.css et le formateur dans app.js
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
+    css = (web_dir / "styles.css").read_text(encoding="utf-8")
+    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    assert "border: 1px dashed var(--border-strong);" in css
+    assert "function formatFreeGapLabel(" in js

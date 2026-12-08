@@ -4345,14 +4345,15 @@ select.input {
 .week-free-slot-btn {
   width: 100%;
   min-height: 28px;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  text-align: center;
+  line-height: 1.35;
+  text-align: left;
   cursor: pointer;
   transition: border-color var(--ease), color var(--ease), background var(--ease);
 }
