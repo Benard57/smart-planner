@@ -224,8 +224,8 @@
                   title="Échéance cible (optionnel)"
                 />
               </div>
-              <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
               <button class="btn btn-ghost btn-lg" id="btn-toggle-task-options" type="button" aria-expanded="false">+ Plus d'options</button>
+              <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
             </div>
 
             <div class="composer-advanced-drawer hidden" id="task-advanced-drawer">
@@ -357,45 +357,45 @@
                 <button class="chip" type="button" data-example="Préparer ma présentation 2h avant vendredi">+ Préparer ma présentation 2h avant vendredi</button>
               </div>
             </div>
-
-            <div class="composer-footer">
-              <span class="footer-hint">Durée, contraintes et rythme dans « + Plus d'options ».</span>
-              <div class="composer-generate-actions">
-                <button class="btn btn-secondary" id="btn-generate-local" type="button" title="Place tes tâches tout de suite sans passer par l'API">
-                  Placer sans IA
-                </button>
-                <button class="btn btn-primary" id="btn-generate-ai" type="button">
-                  <span class="btn-spinner hidden" id="generate-spinner"></span>
-                  <span id="generate-btn-label">Proposer un planning</span>
-                </button>
-                <button class="btn btn-danger-soft hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente et utiliser le placement local">
-                  Passer en mode rapide
-                </button>
-              </div>
-            </div>
           </div>
 
           <div class="split-grid">
             <!-- Colonne gauche : Tâches + Alertes -->
             <div class="card split-panel">
-              <div class="panel-header">
-                <h2 id="tasks-list-title">Tâches à planifier (0)</h2>
-                <button class="btn-link" id="btn-clear-tasks" type="button">Tout vider</button>
+              <div class="panel-header tasks-panel-header">
+                <div class="panel-header-left">
+                  <h2 id="tasks-list-title">Tâches à planifier (0)</h2>
+                  <button class="btn-link" id="btn-clear-tasks" type="button">Tout vider</button>
+                </div>
+                <div class="composer-generate-actions">
+                  <button class="btn btn-secondary btn-sm" id="btn-generate-local" type="button" title="Place tes tâches tout de suite sans passer par l'API">
+                    Placer sans IA
+                  </button>
+                  <button class="btn btn-primary btn-sm" id="btn-generate-ai" type="button">
+                    <span class="btn-spinner hidden" id="generate-spinner"></span>
+                    <span id="generate-btn-label">Proposer un planning</span>
+                  </button>
+                  <button class="btn btn-danger-soft btn-sm hidden" id="btn-cancel-ai" type="button" title="Interrompre l'attente et utiliser le placement local">
+                    Passer en mode rapide
+                  </button>
+                </div>
               </div>
               <div class="panel-scroll" id="tasks-list-container"></div>
             </div>
 
-            <!-- Colonne droite : Créneaux proposés & Prochains événements -->
+            <!-- Colonne droite : Créneaux proposés & Prochains créneaux libres -->
             <div class="card split-panel">
               <div class="panel-header">
-                <h2 id="tasks-right-panel-title">Créneaux proposés et suite</h2>
+                <h2 id="tasks-right-panel-title">Créneaux proposés</h2>
                 <button class="btn-link" id="btn-toggle-all-proposals" type="button">Tout cocher</button>
               </div>
               <div class="ai-summary-banner hidden" id="ai-summary-banner"></div>
-              <div class="panel-scroll" id="proposals-list-container"></div>
-              <div class="tasks-upcoming-box" id="tasks-upcoming-wrapper">
-                <div class="today-section-label">Prochains événements</div>
-                <div id="tasks-upcoming-list"></div>
+              <div class="tasks-right-body">
+                <div class="panel-scroll tasks-proposals-scroll" id="proposals-list-container"></div>
+                <div class="tasks-upcoming-box" id="tasks-upcoming-wrapper">
+                  <div class="today-section-label">Prochains créneaux libres</div>
+                  <div class="tasks-free-slots-list" id="tasks-upcoming-list"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -448,15 +448,32 @@
           </div>
           <div class="planning-header-actions">
             <label class="toggle-control">
-              <input type="checkbox" id="toggle-show-dismissed-courses" checked />
+              <input type="checkbox" id="toggle-show-all-free-slots" />
               <span class="toggle-track"><span class="toggle-thumb"></span></span>
-              <span class="toggle-label">Afficher les cours annulés</span>
+              <span class="toggle-label">Afficher tous les créneaux libres</span>
             </label>
+            <div class="week-dismissed-toggle-group">
+              <label class="toggle-control">
+                <input type="checkbox" id="toggle-show-dismissed-courses" checked />
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">Afficher les cours annulés</span>
+              </label>
+              <span class="pill pill-neutral week-dismissed-count" id="week-dismissed-count-badge">0 annulé</span>
+            </div>
             <button class="btn btn-secondary btn-sm" id="btn-toggle-week-drawer" type="button" aria-expanded="false">
               Filtres &amp; Routines <span class="pill pill-neutral" id="routines-count-badge">0 habitude</span>
             </button>
           </div>
         </header>
+
+        <div class="week-legend-bar" id="week-legend-bar" aria-label="Légende des catégories">
+          <span class="week-legend-item"><span class="week-legend-dot dot-course"></span>Cours</span>
+          <span class="week-legend-item"><span class="week-legend-dot dot-commute"></span>Trajet</span>
+          <span class="week-legend-item"><span class="week-legend-dot dot-ai"></span>Tâche IA</span>
+          <span class="week-legend-item"><span class="week-legend-dot dot-dynamic"></span>Récurrent</span>
+          <span class="week-legend-item"><span class="week-legend-dot dot-personal"></span>Perso</span>
+          <span class="week-legend-item"><span class="week-legend-dot dot-party"></span>Soirée</span>
+        </div>
 
         <div class="offline-banner hidden" id="planning-offline-banner">
           <span>Mode local actif — tes cours (.ics) et règles récurrentes s'affichent et se recalculent déjà dans la grille.</span>
@@ -570,33 +587,31 @@
             <h1>Aujourd'hui</h1>
             <p class="page-subtitle">Ta journée en cours, tes priorités et ce qui reste à confirmer.</p>
           </div>
-          <span class="header-meta-text" id="overview-summary-badge">Synchronisé</span>
+          <span class="header-meta-text" id="overview-summary-badge" title="Mode local — Google Agenda non connecté">Mode local</span>
         </header>
 
-        <!-- Focus immédiat : Prochain créneau / Prochain événement -->
+        <!-- Focus immédiat : Prochain événement -->
         <div class="card today-focus-card" id="overview-next-slot-card"></div>
 
-        <!-- Prochain créneau libre exploitable en 1 clic -->
-        <div class="card next-free-slot-card hidden" id="overview-next-free-slot-card"></div>
-
-        <!-- Section « À valider » (toujours visible au-dessus des priorités) -->
-        <div class="card approvals-card" id="overview-approvals-card">
+        <!-- Section « À valider » (masquée entièrement quand vide) -->
+        <div class="card approvals-card hidden" id="overview-approvals-card">
           <div class="approvals-header">
             <h2 id="overview-approvals-title">À valider (0)</h2>
             <button class="btn btn-secondary btn-sm hidden" id="btn-approvals-confirm-all-ai" type="button">
               Tout valider
             </button>
           </div>
-          <div class="approvals-list" id="overview-approvals-list">
-            <div class="approvals-empty-line">Rien en attente de validation.</div>
-          </div>
+          <div class="approvals-list" id="overview-approvals-list"></div>
         </div>
 
         <div class="split-grid today-split-grid">
           <div class="card split-panel">
-            <div class="panel-header">
-              <h2 id="overview-todos-title">À faire (0)</h2>
-              <button class="btn-link" id="btn-overview-add-redirect" type="button">Toutes les tâches</button>
+            <div class="panel-header overview-priorities-header">
+              <div class="panel-header-top">
+                <h2 id="overview-todos-title">Priorités (0)</h2>
+                <button class="btn-link" id="btn-overview-add-redirect" type="button">Toutes les tâches</button>
+              </div>
+              <div class="overview-next-free-line hidden" id="overview-next-free-line"></div>
             </div>
             <div class="today-quick-add-row">
               <input type="text" id="today-quick-task-input" class="input" placeholder="Ajouter une tâche..." autocomplete="off" />

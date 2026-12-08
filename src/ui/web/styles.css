@@ -1400,7 +1400,7 @@ select.input {
 }
 
 .day-col.is-today {
-  border-color: var(--border-strong);
+  border-color: var(--accent);
   background: var(--bg-elevated);
 }
 
@@ -1412,8 +1412,8 @@ select.input {
 }
 
 .day-col.is-today .day-col-header {
-  background: var(--surface-subtle);
-  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
 }
 
 .day-col-date {
@@ -1423,14 +1423,20 @@ select.input {
 }
 
 .day-col.is-today .day-col-date {
-  color: var(--text-primary);
+  color: var(--accent-text);
 }
 
 .day-col-today-tag {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-on);
+  background: var(--accent);
+  padding: 1px 8px;
+  border-radius: 999px;
+  margin-top: 4px;
 }
 
 /* =========================================================================
@@ -3637,31 +3643,21 @@ select.input {
 }
 
 .deadline-badge.deadline-urgent {
-  background: rgba(220, 68, 82, 0.16);
-  border-color: rgba(220, 68, 82, 0.42);
-  color: #F497A0;
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .deadline-badge.deadline-soon {
-  background: rgba(217, 152, 54, 0.16);
-  border-color: rgba(217, 152, 54, 0.42);
-  color: #F3C677;
+  background: var(--dynamic-bg);
+  border-color: var(--dynamic-border);
+  color: var(--dynamic-text);
 }
 
 .deadline-badge.deadline-later {
   background: var(--surface-subtle);
   border-color: var(--border);
   color: var(--text-secondary);
-}
-
-[data-theme="botanical-cream"] .deadline-badge.deadline-urgent,
-[data-theme="matcha-bone"] .deadline-badge.deadline-urgent {
-  color: #9E2A35;
-}
-
-[data-theme="botanical-cream"] .deadline-badge.deadline-soon,
-[data-theme="matcha-bone"] .deadline-badge.deadline-soon {
-  color: #8A5A10;
 }
 
 /* Planche d'idées en vrac (sur Aujourd'hui) */
@@ -3807,20 +3803,190 @@ select.input {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-top: 12px;
+  margin-bottom: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+#tasks-pane-todo .composer-row {
+  margin-bottom: 0;
+}
+
+.tasks-panel-header {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.panel-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.task-item .task-edit-btn {
+  opacity: 0;
+  transition: opacity var(--ease), background var(--ease), color var(--ease);
+}
+
+.task-item:hover .task-edit-btn,
+.task-item:focus-within .task-edit-btn,
+.task-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.tasks-right-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
+}
+
+.tasks-proposals-scroll {
+  flex: 0 0 auto;
+  overflow-y: visible;
+  padding: 12px 2px 0 0;
+}
+
+.proposal-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
 
 .tasks-upcoming-box {
-  padding: 10px 14px 12px;
+  padding: 12px 0 6px;
   border-top: 1px solid var(--border);
-  max-height: 46%;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tasks-free-slots-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
+
+.tasks-free-slot-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+}
+
+.tasks-free-slot-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.tasks-free-slot-cta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.tasks-free-slot-btn:hover .tasks-free-slot-cta {
+  color: var(--accent-text);
+}
+
+.overview-priorities-header {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.panel-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.overview-next-free-line {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-dur-muted {
+  color: var(--text-muted);
+}
+
+.week-dismissed-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.week-dismissed-count {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.week-dismissed-count.has-cancelled {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.week-legend-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: -6px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.week-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.week-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.week-legend-dot.dot-course   { background: var(--course); }
+.week-legend-dot.dot-commute  { background: var(--commute); }
+.week-legend-dot.dot-ai       { background: var(--ai); }
+.week-legend-dot.dot-dynamic  { background: var(--dynamic); }
+.week-legend-dot.dot-personal { background: var(--personal); }
+.week-legend-dot.dot-party    { background: var(--party); }
 
 /* Panneau latéral repliable sur Semaine */
 .planning-workspace {
@@ -4304,10 +4470,24 @@ select.input {
 
 /* ==================== STATUT PROPOSÉ, À VALIDER PERMANENT & CRÉNEAUX LIBRES 1-CLIC ==================== */
 
-.event-pill.is-proposed,
+.event-pill.is-confirmed:not(.cat-commute):not(.is-dismissed-course) {
+  border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-left-style: solid;
+  border-left-width: 3px;
+}
+
+.event-pill.is-proposed {
+  border: 1px dashed var(--ai-border) !important;
+  border-left: 3px dashed var(--ai) !important;
+  background: transparent;
+  opacity: 0.88;
+}
+
 .overview-event-row.is-proposed {
   border-style: dashed !important;
-  opacity: 0.78;
+  opacity: 0.84;
 }
 
 .proposed-badge {
@@ -4344,24 +4524,30 @@ select.input {
 
 .week-free-slot-btn {
   width: 100%;
-  min-height: 28px;
-  padding: 6px 9px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-control);
+  min-height: 24px;
+  padding: 4px 6px;
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.3;
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--ease), color var(--ease), background var(--ease);
+  transition: color var(--ease), background var(--ease);
 }
 
 .week-free-slot-btn:hover {
-  border-color: var(--accent);
   color: var(--text-primary);
   background: var(--surface-subtle);
+}
+
+.week-free-day-line {
+  border-top: none;
+  padding: 12px 6px;
+  text-align: center;
 }
 
 .next-free-slot-card {
@@ -4604,9 +4790,9 @@ select.input {
 
 #proposals-list-container:has(.empty-state) {
   flex: 0 0 auto;
-  padding: 8px 14px;
+  padding: 6px 0;
 }
 
 #proposals-list-container .empty-state {
-  padding: 12px;
+  padding: 8px 0;
 }
