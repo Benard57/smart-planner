@@ -1434,12 +1434,14 @@ class LocalConfirmedEvent(BaseModel):
         e_dt = datetime.fromisoformat(self.end_iso.replace("Z", "+00:00"))
         s_dt = s_dt.replace(tzinfo=tz) if s_dt.tzinfo is None else s_dt.astimezone(tz)
         e_dt = e_dt.replace(tzinfo=tz) if e_dt.tzinfo is None else e_dt.astimezone(tz)
+        is_commute = (self.category or "").strip().lower() == "trajet"
         return CalendarEvent(
             id=self.id,
             title=self.title,
             start=s_dt,
             end=e_dt,
-            source=EventSource.GOOGLE_PERSONAL,
+            source=EventSource.CONSTRAINT if is_commute else EventSource.GOOGLE_PERSONAL,
+            constraint_kind=ConstraintKind.COMMUTE if is_commute else None,
             description=self.description or None,
             location=self.location or None,
             is_smartplanner_created=True,

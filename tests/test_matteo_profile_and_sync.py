@@ -885,3 +885,211 @@ def test_basic_fit_assign_slot_syncs_google_commutes_and_hevy_note(tmp_path: Pat
     assert "Hevy : Push A" in session_ev.description
     commute_evs = [e for e in reloaded.local_confirmed_events if e.category == "trajet" and "Basic-Fit" in e.title]
     assert len(commute_evs) == 2
+
+
+def test_basic_fit_internal_e2e_simulation_strict_invariants(tmp_path: Path) -> None:
+    """Simulation interne E2E (profil Mattéo) vérifiant les invariants stricts Basic-Fit :
+    1. Aucun doublon ni préfixe parasite ('OTHER •'), même si l'agenda Google principal est aussi dans timetable_calendar_ids.
+    2. Durée exacte de la séance = 70 min par défaut.
+    3. Trajet aller = 27 min finissant pile au début de la séance (aller.end == seance.start).
+    4. Trajet retour = 27 min démarrant pile à la fin de la séance (retour.start == seance.end), présent dans l'agenda.
+    """
+
+    def _assert_day_basic_fit_invariants(agenda: dict, target_date_iso: str, expected_start: datetime) -> None:
+        day_obj = next((d for d in agenda["days"] if d["date_iso"] == target_date_iso), None)
+        assert day_obj is not None, f"Jour {target_date_iso} introuvable dans agenda['days']"
+        items = day_obj["items"]
+
+        # 1. Aucun préfixe 'OTHER' sur aucun item Basic-Fit / trajet
+        bf_related = [
+            it for it in items
+            if "basic-fit" in (it.get("title") or "").lower()
+            or "basic-fit" in (it.get("display_title") or "").lower()
+            or "basic-fit" in (it.get("location") or "").lower()
+        ]
+        for it in bf_related:
+            assert "OTHER" not in (it.get("display_title") or ""), f"Préfixe parasite OTHER : {it}"
+            assert (it.get("badge") or "") != "OTHER", f"Badge parasite OTHER : {it}"
+
+        # 2. Exactement 1 séance Basic-Fit (pas de doublon, pas de catégorie 'course', durée 70 min)
+        sessions = [
+            it for it in bf_related
+            if it.get("category") != "commute"
+            and not (it.get("title") or "").lower().startswith("trajet ")
+        ]
+        assert len(sessions) == 1, f"Attendu exactement 1 séance Basic-Fit, trouvé {len(sessions)} : {sessions}"
+        seance = sessions[0]
+        assert seance["category"] != "course", f"Basic-Fit classé à tort comme cours : {seance}"
+        s_start = datetime.fromisoformat(seance["start_iso"])
+        s_end = datetime.fromisoformat(seance["end_iso"])
+        assert s_start == expected_start
+        assert int((s_end - s_start).total_seconds() // 60) == 70
+        assert seance["duration_minutes"] == 70
+
+        # 3. Exactement 1 trajet aller (27 min, aller.end == seance.start) et 1 trajet retour (27 min, retour.start == seance.end)
+        commutes = [
+            it for it in bf_related
+            if it.get("category") == "commute"
+            or (it.get("title") or "").lower().startswith("trajet ")
+        ]
+        assert len(commutes) == 2, f"Attendu exactement 2 trajets Basic-Fit (aller+retour), trouvé {len(commutes)} : {commutes}"
+        for c in commutes:
+            assert c["category"] == "commute", f"Trajet Basic-Fit mal classé : {c}"
+
+        allers = [c for c in commutes if "aller" in (c.get("title") or "").lower()]
+        retours = [c for c in commutes if "retour" in (c.get("title") or "").lower()]
+        assert len(allers) == 1, f"Trajet aller manquant ou dupliqué : {commutes}"
+        assert len(retours) == 1, f"Trajet retour manquant ou dupliqué : {commutes}"
+
+        a_start = datetime.fromisoformat(allers[0]["start_iso"])
+        a_end = datetime.fromisoformat(allers[0]["end_iso"])
+        r_start = datetime.fromisoformat(retours[0]["start_iso"])
+        r_end = datetime.fromisoformat(retours[0]["end_iso"])
+
+        assert int((a_end - a_start).total_seconds() // 60) == 27
+        assert a_end == s_start, f"Aller désaligné : aller.end={a_end} != seance.start={s_start}"
+        assert int((r_end - r_start).total_seconds() // 60) == 27
+        assert r_start == s_end, f"Retour désaligné : retour.start={r_start} != seance.end={s_end}"
+
+        # Aucun trajet campus parasite généré pour une journée sans cours
+        all_commutes = [it for it in items if it.get("category") == "commute"]
+        assert len(all_commutes) == 2, f"Trajets parasites détectés : {all_commutes}"
+
+    # --- Scénario 1 : Google Calendar connecté + 'primary' présent dans google_timetable_calendar_ids ---
+    fake_api, _store = _build_fake_gcal_api()
+    fake_creds = MagicMock()
+    fake_creds.valid = True
+    gcal_real_logic = GoogleCalendarService(credentials=fake_creds, service_builder=lambda _c: fake_api)
+
+    dir_online = tmp_path / "sim_online"
+    cfg_mgr_on = ConfigManager(data_dir=dir_online, env_path=tmp_path / "missing.env", profile="matteo")
+    cfg_on = cfg_mgr_on.load()
+    # Reproduit le cas réel où 'primary' est aussi listé dans google_timetable_calendar_ids
+    cfg_mgr_on.save(cfg_on.model_copy(update={"google_timetable_calendar_ids": ["primary"]}))
+
+    bridge_on = SmartPlannerBridge(
+        data_dir=dir_online,
+        profile="matteo",
+        config_manager=cfg_mgr_on,
+        google_service=gcal_real_logic,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge_on.get_initial_state(fast_boot=True)
+
+    today = datetime.now(PARIS).date()
+    # Choisit un jour dans la semaine courante (semaine affichée par défaut)
+    week_monday = today - timedelta(days=today.weekday())
+    target_day = week_monday + timedelta(days=min(6, today.weekday() + 1 if today.weekday() < 6 else 6))
+    session_start = datetime(target_day.year, target_day.month, target_day.day, 15, 0, tzinfo=PARIS)
+    slot_end = datetime(target_day.year, target_day.month, target_day.day, 19, 0, tzinfo=PARIS)
+
+    place_resp = bridge_on.assign_task_to_free_slot(
+        {
+            "id": "bf-sim-1",
+            "raw_text": "Basic-Fit (Avenue Villars)",
+            "description": "Basic-Fit, Avenue Villars, Valenciennes · Hevy : Push A",
+        },
+        session_start.isoformat(),
+        slot_end.isoformat(),
+        None,
+        False,
+    )
+    assert place_resp["ok"] is True, place_resp
+    _assert_day_basic_fit_invariants(place_resp["data"]["agenda"], target_day.isoformat(), session_start)
+
+    # Rafraîchissement complet après sync Google : toujours 0 doublon, 0 OTHER, aller + séance + retour alignés
+    refresh_resp = bridge_on.refresh_agenda(0)
+    assert refresh_resp["ok"] is True
+    _assert_day_basic_fit_invariants(refresh_resp["data"], target_day.isoformat(), session_start)
+
+    # --- Scénario 2 : Mode hors-ligne ---
+    dir_offline = tmp_path / "sim_offline"
+    cfg_mgr_off = ConfigManager(data_dir=dir_offline, env_path=tmp_path / "missing.env", profile="matteo")
+    fake_gcal_off = MagicMock(spec=GoogleCalendarService)
+    fake_gcal_off.is_authenticated.return_value = False
+    bridge_off = SmartPlannerBridge(
+        data_dir=dir_offline,
+        profile="matteo",
+        config_manager=cfg_mgr_off,
+        google_service=fake_gcal_off,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge_off.get_initial_state(fast_boot=True)
+    off_resp = bridge_off.assign_task_to_free_slot(
+        {"id": "bf-off-1", "raw_text": "séance Basic-Fit"},
+        session_start.isoformat(),
+        slot_end.isoformat(),
+        None,
+        False,
+    )
+    assert off_resp["ok"] is True, off_resp
+    _assert_day_basic_fit_invariants(off_resp["data"]["agenda"], target_day.isoformat(), session_start)
+
+    # --- Scénario 3 : Ajout rapide add_impromptu_event sans end_iso explicite ---
+    dir_imp = tmp_path / "sim_imp"
+    cfg_mgr_imp = ConfigManager(data_dir=dir_imp, env_path=tmp_path / "missing.env", profile="matteo")
+    bridge_imp = SmartPlannerBridge(
+        data_dir=dir_imp,
+        profile="matteo",
+        config_manager=cfg_mgr_imp,
+        google_service=fake_gcal_off,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge_imp.get_initial_state(fast_boot=True)
+    imp_resp = bridge_imp.add_impromptu_event("Basic-Fit", session_start.isoformat(), "")
+    assert imp_resp["ok"] is True, imp_resp
+    _assert_day_basic_fit_invariants(imp_resp["data"]["agenda"], target_day.isoformat(), session_start)
+
+    # --- Scénario 4 : Journée AVEC cours INSA + séance Basic-Fit en soirée (aucun mélange campus/Basic-Fit) ---
+    dir_mix = tmp_path / "sim_mix"
+    cfg_mgr_mix = ConfigManager(data_dir=dir_mix, env_path=tmp_path / "missing.env", profile="matteo")
+    ics_mix = ICSService(data_dir=dir_mix)
+    d_str = target_day.strftime("%Y%m%d")
+    ics_mix.cache_path.write_bytes(
+        f"""BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:matteo-mix-course-1
+DTSTART:{d_str}T073000Z
+DTEND:{d_str}T093000Z
+SUMMARY:TD : AUTOMATIQUE
+LOCATION:CARPEAUX - S04
+END:VEVENT
+END:VCALENDAR
+""".encode("utf-8")
+    )
+    bridge_mix = SmartPlannerBridge(
+        data_dir=dir_mix,
+        profile="matteo",
+        config_manager=cfg_mgr_mix,
+        ics_service=ics_mix,
+        google_service=fake_gcal_off,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge_mix.get_initial_state(fast_boot=True)
+    eve_start = datetime(target_day.year, target_day.month, target_day.day, 17, 0, tzinfo=PARIS)
+    eve_end = datetime(target_day.year, target_day.month, target_day.day, 20, 30, tzinfo=PARIS)
+    mix_resp = bridge_mix.assign_task_to_free_slot(
+        {"id": "bf-mix-1", "raw_text": "Basic-Fit (Avenue Villars)"},
+        eve_start.isoformat(),
+        eve_end.isoformat(),
+        None,
+        False,
+    )
+    assert mix_resp["ok"] is True, mix_resp
+    day_mix = next(d for d in mix_resp["data"]["agenda"]["days"] if d["date_iso"] == target_day.isoformat())
+    bf_mix_items = [
+        it for it in day_mix["items"]
+        if "basic-fit" in (it.get("title") or "").lower()
+    ]
+    bf_mix_sessions = [it for it in bf_mix_items if it["category"] != "commute"]
+    bf_mix_commutes = [it for it in bf_mix_items if it["category"] == "commute"]
+    assert len(bf_mix_sessions) == 1
+    assert bf_mix_sessions[0]["duration_minutes"] == 70
+    assert len(bf_mix_commutes) == 2
+    a_mix = next(c for c in bf_mix_commutes if "aller" in c["title"].lower())
+    r_mix = next(c for c in bf_mix_commutes if "retour" in c["title"].lower())
+    assert datetime.fromisoformat(a_mix["end_iso"]) == eve_start
+    assert datetime.fromisoformat(r_mix["start_iso"]) == eve_start + timedelta(minutes=70)
+    assert a_mix["duration_minutes"] == 27
+    assert r_mix["duration_minutes"] == 27

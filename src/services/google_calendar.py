@@ -31,6 +31,7 @@ from googleapiclient.errors import HttpError
 
 from src.models import (
     CalendarEvent,
+    ConstraintKind,
     DEFAULT_UPHF_CAMPUSES,
     EventSource,
     GoogleCalendarInfo,
@@ -351,8 +352,23 @@ class GoogleCalendarService:
                 sp_ics_uid = str(private_props.get("smartplanner_ics_uid", "")).strip() or None
 
                 effective_source = source
+                constraint_kind = None
+                sp_category = str(private_props.get("category", "")).strip().lower()
+                is_basic_fit_commute = (
+                    sp_kind == "basic_fit_commute"
+                    or (sp_category == "trajet" and "basic-fit" in raw_summary.lower())
+                    or (raw_summary.lower().startswith("trajet ") and "basic-fit" in raw_summary.lower())
+                )
+                is_basic_fit_any = bool(re.search(r"\bbasic[\s\-]?fit\b", raw_summary, re.IGNORECASE))
+
                 if sp_kind == "ics_course":
                     effective_source = EventSource.GOOGLE_TIMETABLE
+                elif is_basic_fit_commute:
+                    effective_source = EventSource.CONSTRAINT
+                    constraint_kind = ConstraintKind.COMMUTE
+                elif (is_sp_created and sp_kind != "ics_course") or is_basic_fit_any:
+                    # Un événement poussé par SmartPlanner (tâche, séance Basic-Fit…) n'est jamais un cours UPHF
+                    effective_source = EventSource.GOOGLE_PERSONAL
 
                 title = raw_summary
                 course_type = None
@@ -389,6 +405,7 @@ class GoogleCalendarService:
                         start=ev_start,
                         end=ev_end,
                         source=effective_source,
+                        constraint_kind=constraint_kind,
                         calendar_id=calendar_id,
                         calendar_name=calendar_name,
                         location=location,

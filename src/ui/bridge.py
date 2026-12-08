@@ -142,13 +142,19 @@ def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
     if ev.is_holiday:
         return "holiday", "Pause", False
     if ev.is_course:
-        ctype = ev.course_type.value if ev.course_type else "Cours"
+        ctype = (
+            ev.course_type.value
+            if (ev.course_type and ev.course_type.value != "OTHER")
+            else ""
+        )
         return "course", ctype, False
     if ev.source == EventSource.GOOGLE_PERSONAL:
         if is_train_event(ev):
             return "train", "Train", False
         desc_low = (ev.description or "").lower()
         title_low = ev.title.lower()
+        if title_low.startswith("trajet ") and is_basic_fit_text(ev.title):
+            return "commute", "", False
         if title_low.startswith("courses") or "tournée courses smartplanner" in desc_low:
             return "courses", "Courses", False
         return "personal", "", False
@@ -867,6 +873,7 @@ class SmartPlannerBridge:
     ) -> list[CalendarEvent]:
         """Fusionne les créneaux confirmés localement avec les événements ICS / Google sans doublon."""
         merged = list(base_events)
+        seen_ids = {ev.id for ev in merged if ev.id}
         seen_keys = {
             (
                 ev.title.strip().lower(),
@@ -875,19 +882,37 @@ class SmartPlannerBridge:
             )
             for ev in merged
         }
+        seen_bf_spans = {
+            (
+                "commute" if (ev.constraint_kind == ConstraintKind.COMMUTE or ev.title.lower().startswith("trajet ")) else "session",
+                ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+                ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
+            )
+            for ev in merged
+            if is_basic_fit_text(ev.title) or is_basic_fit_text(ev.location)
+        }
         for loc in self._config.local_confirmed_events:
+            if loc.google_event_id and loc.google_event_id in seen_ids:
+                continue
             try:
                 cal_ev = loc.to_calendar_event(tz)
             except Exception:
                 continue
-            key = (
-                cal_ev.title.strip().lower(),
-                cal_ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
-                cal_ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
-            )
-            if key not in seen_keys:
-                seen_keys.add(key)
-                merged.append(cal_ev)
+            s_key = cal_ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M")
+            e_key = cal_ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M")
+            key = (cal_ev.title.strip().lower(), s_key, e_key)
+            if key in seen_keys:
+                continue
+            if is_basic_fit_text(cal_ev.title) or is_basic_fit_text(cal_ev.location):
+                bf_kind = "commute" if (cal_ev.constraint_kind == ConstraintKind.COMMUTE or cal_ev.title.lower().startswith("trajet ")) else "session"
+                bf_span = (bf_kind, s_key, e_key)
+                if bf_span in seen_bf_spans:
+                    continue
+                seen_bf_spans.add(bf_span)
+            seen_keys.add(key)
+            if cal_ev.id:
+                seen_ids.add(cal_ev.id)
+            merged.append(cal_ev)
         return merged
 
     def _load_cached_events_internal(
@@ -1551,6 +1576,7 @@ class SmartPlannerBridge:
                     prop_blk,
                     calendar_id=self._config.google_target_calendar_id,
                     location=blk.location,
+                    extra_private_props={"smartplanner_kind": "basic_fit_commute"},
                 )
                 pushed = True
                 if isinstance(created_blk, dict):
@@ -2069,7 +2095,16 @@ class SmartPlannerBridge:
                     end_dt,
                     tz=tz,
                 )
-                updated_local = [*list(self._config.local_confirmed_events), loc_ev, *bf_commute_locals]
+                updated_local = list(self._config.local_confirmed_events)
+                existing_loc_keys = {
+                    (e.title.strip().lower(), e.start_iso[:16], e.end_iso[:16])
+                    for e in updated_local
+                }
+                for cand_loc in (loc_ev, *bf_commute_locals):
+                    ck = (cand_loc.title.strip().lower(), cand_loc.start_iso[:16], cand_loc.end_iso[:16])
+                    if ck not in existing_loc_keys:
+                        existing_loc_keys.add(ck)
+                        updated_local.append(cand_loc)
 
                 # Si placement partiel : garder la tâche dans la liste avec la durée restante !
                 if remaining_after > 0:
