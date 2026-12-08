@@ -1393,6 +1393,8 @@ select.input {
   flex-direction: column;
   gap: 6px;
   min-height: 160px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .day-col.is-today {
@@ -1616,6 +1618,8 @@ select.input {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
   transition: transform 110ms ease, filter var(--ease);
 }
 
@@ -4719,11 +4723,71 @@ select.input {
   background: var(--bg-hover);
 }
 
+.day-dismissed-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+
+.day-dismissed-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 .event-pill.is-dismissed-course,
 .overview-event-row.is-dismissed-course {
-  opacity: 0.68;
+  opacity: 0.72;
   border: 1px dashed var(--border-strong) !important;
   background: var(--surface-subtle) !important;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.event-pill.is-dismissed-course {
+  gap: 6px;
+}
+
+.event-pill.is-dismissed-course .event-pill-top {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.event-pill.is-dismissed-course .dismissed-course-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.event-pill.is-dismissed-course .dismissed-course-actions .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  justify-content: center;
+}
+
+.overview-event-row.is-dismissed-course .overview-event-line1 {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overview-event-row.is-dismissed-course .dismissed-course-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .event-pill.is-dismissed-course .event-title,

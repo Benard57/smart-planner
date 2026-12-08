@@ -1291,7 +1291,16 @@
         const nowLineHtml = `<div class="now-time-line" title="Heure actuelle">Maintenant · ${escapeHtml(nowTimeLabel)}</div>`;
 
         let itemsHtml = "";
-        if (visibleItems.length === 0 && dismissedItems.length === 0) {
+        const dismissedSectionHtml = dismissedItems.length > 0
+          ? `
+            <div class="day-dismissed-section" aria-label="Cours annulés">
+              <div class="day-dismissed-label">Cours annulés (${dismissedItems.length})</div>
+              ${dismissedItems.map((dItem) => renderDismissedCoursePillHtml(dItem)).join("")}
+            </div>
+          `
+          : "";
+
+        if (visibleItems.length === 0) {
           const hiddenExtraItems = items.map((item) => renderEventPillHtml(item)).join("");
           const mainFreeSlot = allDayFreeSlots.find((fs) => Number(fs.duration_minutes || 0) >= 45)
             || allDayFreeSlots[0]
@@ -1307,21 +1316,15 @@
                  title="Journée libre — cliquer pour placer une tâche"
                >Journée libre</button>`
             : `<div class="day-empty">Journée libre</div>`;
-          itemsHtml = `${day.is_today ? nowLineHtml : ""}${hiddenExtraItems}${freeDayLineHtml}`;
+          itemsHtml = `${day.is_today ? nowLineHtml : ""}${hiddenExtraItems}${freeDayLineHtml}${dismissedSectionHtml}`;
         } else {
-          const kindRank = { event: 0, dismissed: 1, free: 2 };
+          const kindRank = { event: 0, free: 1 };
           const timelineEntries = [
             ...items.map((item) => ({
               kind: "event",
               startMs: item.start_iso ? new Date(item.start_iso).getTime() : 0,
               endMs: item.end_iso ? new Date(item.end_iso).getTime() : 0,
               html: renderEventPillHtml(item),
-            })),
-            ...dismissedItems.map((dItem) => ({
-              kind: "dismissed",
-              startMs: dItem.start_iso ? new Date(dItem.start_iso).getTime() : 0,
-              endMs: dItem.end_iso ? new Date(dItem.end_iso).getTime() : 0,
-              html: renderDismissedCoursePillHtml(dItem),
             })),
             ...dayFreeSlots.map((fs) => {
               const gapLabel = formatFreeGapLabel(fs);
@@ -1357,9 +1360,9 @@
               chunks.push(entry.html);
             }
             if (!insertedNow) chunks.push(nowLineHtml);
-            itemsHtml = chunks.join("");
+            itemsHtml = `${chunks.join("")}${dismissedSectionHtml}`;
           } else {
-            itemsHtml = timelineEntries.map((entry) => entry.html).join("");
+            itemsHtml = `${timelineEntries.map((entry) => entry.html).join("")}${dismissedSectionHtml}`;
           }
         }
 
@@ -1513,26 +1516,26 @@
       <div class="event-pill cat-${escapeHtml(item.category || "course")} is-dismissed-course">
         <div class="event-pill-top">
           <div class="event-time">${escapeHtml(item.time_label)}</div>
-          <div class="event-pill-actions dismissed-course-actions">
-            <span class="cancelled-badge">Annulé</span>
-            <button
-              class="btn btn-secondary btn-sm btn-restore-course"
-              type="button"
-              data-action="restore-course"
-              data-dismiss-key="${escapeHtml(item.dismiss_key)}"
-              data-title="${escapeHtml(item.title || item.display_title)}"
-            >Rétablir</button>
-            <button
-              class="btn btn-ghost btn-sm"
-              type="button"
-              data-action="hide-dismissed-course"
-              data-dismiss-key="${escapeHtml(item.dismiss_key)}"
-              data-title="${escapeHtml(item.title || item.display_title)}"
-              title="Masquer complètement de la vue (rétablissable dans Réglages)"
-            >Masquer</button>
-          </div>
+          <span class="cancelled-badge">Annulé</span>
         </div>
         <div class="event-title">${escapeHtml(item.display_title || item.title)}</div>
+        <div class="event-pill-actions dismissed-course-actions">
+          <button
+            class="btn btn-secondary btn-sm btn-restore-course"
+            type="button"
+            data-action="restore-course"
+            data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+            data-title="${escapeHtml(item.title || item.display_title)}"
+          >Rétablir</button>
+          <button
+            class="btn btn-ghost btn-sm btn-hide-dismissed-course"
+            type="button"
+            data-action="hide-dismissed-course"
+            data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+            data-title="${escapeHtml(item.title || item.display_title)}"
+            title="Masquer complètement de la vue (rétablissable dans Réglages)"
+          >Masquer</button>
+        </div>
       </div>
     `;
   }

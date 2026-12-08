@@ -448,3 +448,67 @@ def test_unified_cancel_vocabulary_and_settings_dismissed_courses_list(tmp_path:
     assert entry["title"] == "IoT"
     assert "14:00–15:30" in entry["date_label"]
     assert entry["dismiss_key"] == "uid:uid-iot-1|2026-12-07"
+
+
+def test_week_dismissed_courses_separated_and_masquer_contained(tmp_path: Path) -> None:
+    """Profil Chloé (default) : les cours annulés ne chevauchent pas la timeline active (tâches/trajets)
+    et le bouton 'Masquer' reste aligné et contenu dans la carte sans déborder."""
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
+    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    css = (web_dir / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Rendu Semaine : les cours annulés sont rendus dans la section dédiée `.day-dismissed-section`
+    #    (en dehors de `timelineEntries`), et les actions Rétablir / Masquer sont sous `.event-title`.
+    assert "day-dismissed-section" in js
+    assert 'data-action="hide-dismissed-course"' in js
+    fn_start = js.index("function renderDismissedCoursePillHtml(item)")
+    fn_end = js.index("function renderWorkIntensityPills()", fn_start)
+    fn_body = js[fn_start:fn_end]
+    assert fn_body.index("event-title") < fn_body.index("dismissed-course-actions")
+    assert fn_body.index("dismissed-course-actions") < fn_body.index("Masquer")
+
+    # 2. CSS : `.day-col` et `.event-pill.is-dismissed-course` empêchent tout débordement horizontal
+    assert ".day-dismissed-section" in css
+    assert ".event-pill.is-dismissed-course .dismissed-course-actions" in css
+    assert "flex-wrap: wrap;" in css
+
+    # 3. Payload backend profil Chloé (default) : un cours annulé à 14h–15h30 ne chevauche pas
+    #    une tâche active placée de 13h45 à 15h45 dans `day['items']`.
+    cfg_mgr = ConfigManager(data_dir=tmp_path, env_path=tmp_path / "missing.env")
+    cfg = cfg_mgr.load().model_copy(update={"gemini_api_key": ""})
+    cfg_mgr.save(cfg)
+    google_mock = MagicMock(spec=GoogleCalendarService)
+    google_mock.is_authenticated.return_value = False
+    google_mock.list_calendars.return_value = []
+    google_mock.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_mgr,
+        google_service=google_mock,
+        ics_service=ICSService(data_dir=tmp_path),
+    )
+    fixed_now = datetime(2026, 12, 7, 8, 0, tzinfo=PARIS)
+    course_cancelled = CalendarEvent(
+        id="ics-org-1",
+        ics_uid="uid-org-1",
+        title="Organi Des Entreprises",
+        start=datetime(2026, 12, 7, 14, 0, tzinfo=PARIS),
+        end=datetime(2026, 12, 7, 15, 30, tzinfo=PARIS),
+        source=EventSource.ICS_TIMETABLE,
+    )
+    active_task_ev = CalendarEvent(
+        id="ev-algo-1",
+        title="réviser algo avec eliott",
+        start=datetime(2026, 12, 7, 13, 45, tzinfo=PARIS),
+        end=datetime(2026, 12, 7, 15, 45, tzinfo=PARIS),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+    bridge._events = [course_cancelled, active_task_ev]
+    bridge._raw_events = [course_cancelled, active_task_ev]
+
+    bridge.dismiss_ics_event("uid:uid-org-1|2026-12-07")
+    ag = bridge._build_agenda_payload(now=fixed_now)
+    mon = ag["days"][0]
+    assert any("eliott" in it["title"].lower() for it in mon["items"])
+    assert all("organi" not in it["title"].lower() for it in mon["items"])
+    assert any("organi" in d["title"].lower() for d in mon["dismissed_items"])
