@@ -2182,6 +2182,151 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de assign_task_to_free_slot")
             return _err(f"Impossible de placer la tâche sur ce créneau libre : {exc}")
 
+    def _remove_event_and_basic_fit_cascade(
+        self,
+        clean_id: str,
+        *,
+        delete_on_google: bool = True,
+    ) -> tuple[LocalConfirmedEvent | None, CalendarEvent | None, list[LocalConfirmedEvent]]:
+        """Supprime un événement local/Google et, s'il s'agit d'une séance Basic-Fit (profil Mattéo),
+        supprime automatiquement en cascade les trajets aller et retour (27 min) associés
+        dans `local_confirmed_events`, `self._events`, `self._raw_events` et Google Calendar."""
+        tz = self._config.get_zoneinfo()
+        loc_target = next(
+            (
+                e
+                for e in self._config.local_confirmed_events
+                if e.id == clean_id or (e.google_event_id and e.google_event_id == clean_id)
+            ),
+            None,
+        )
+        ev_target = next((e for e in self._events if e.id == clean_id), None)
+        if ev_target is None and loc_target is not None and loc_target.google_event_id:
+            ev_target = next((e for e in self._events if e.id == loc_target.google_event_id), None)
+
+        ids_to_remove: set[str] = {clean_id}
+        google_deletes: list[tuple[str, str]] = []
+        seen_gcal: set[tuple[str, str]] = set()
+
+        def _queue_gcal_delete(cal_id: str | None, gcal_id: str | None) -> None:
+            gid = str(gcal_id or "").strip()
+            if not gid:
+                return
+            cid = str(cal_id or self._config.google_target_calendar_id or "primary").strip()
+            key = (cid, gid)
+            if key not in seen_gcal:
+                seen_gcal.add(key)
+                google_deletes.append(key)
+
+        if loc_target is not None:
+            ids_to_remove.add(loc_target.id)
+            if loc_target.google_event_id:
+                ids_to_remove.add(loc_target.google_event_id)
+                _queue_gcal_delete(loc_target.google_calendar_id, loc_target.google_event_id)
+        if ev_target is not None:
+            ids_to_remove.add(ev_target.id)
+            if loc_target is None and ev_target.source in (EventSource.GOOGLE_PERSONAL, EventSource.CONSTRAINT):
+                if ev_target.calendar_id and not ev_target.id.startswith("constraint-"):
+                    _queue_gcal_delete(ev_target.calendar_id, ev_target.id)
+
+        # Cascade Basic-Fit uniquement sur le profil Mattéo et uniquement lorsqu'on supprime une séance (pas un trajet isolé)
+        target_title = (
+            loc_target.title
+            if loc_target is not None
+            else (ev_target.title if ev_target is not None else "")
+        )
+        is_target_commute = (
+            (loc_target is not None and (loc_target.category or "").strip().lower() == "trajet")
+            or (ev_target is not None and ev_target.constraint_kind == ConstraintKind.COMMUTE)
+            or target_title.strip().lower().startswith("trajet ")
+        )
+        if (
+            self._config.profile_id == "matteo"
+            and is_basic_fit_text(target_title)
+            and not is_target_commute
+        ):
+            s_dt: datetime | None = None
+            e_dt: datetime | None = None
+            if loc_target is not None:
+                try:
+                    s_tmp = datetime.fromisoformat(loc_target.start_iso.replace("Z", "+00:00"))
+                    e_tmp = datetime.fromisoformat(loc_target.end_iso.replace("Z", "+00:00"))
+                    s_dt = s_tmp.replace(tzinfo=tz) if s_tmp.tzinfo is None else s_tmp.astimezone(tz)
+                    e_dt = e_tmp.replace(tzinfo=tz) if e_tmp.tzinfo is None else e_tmp.astimezone(tz)
+                except ValueError:
+                    s_dt, e_dt = None, None
+            if (s_dt is None or e_dt is None) and ev_target is not None:
+                s_dt = ev_target.start.astimezone(tz)
+                e_dt = ev_target.end.astimezone(tz)
+
+            if s_dt is not None and e_dt is not None:
+                bf_delta = timedelta(minutes=BASIC_FIT_COMMUTE_MINUTES)
+                expected_windows = (
+                    (s_dt - bf_delta, s_dt),  # Trajet aller
+                    (e_dt, e_dt + bf_delta),  # Trajet retour
+                )
+
+                def _matches_bf_commute_window(cand_s: datetime, cand_e: datetime) -> bool:
+                    for exp_s, exp_e in expected_windows:
+                        if (
+                            abs((cand_s - exp_s).total_seconds()) <= 300
+                            and abs((cand_e - exp_e).total_seconds()) <= 300
+                        ):
+                            return True
+                    return False
+
+                for loc in self._config.local_confirmed_events:
+                    if loc.id in ids_to_remove:
+                        continue
+                    loc_is_bf_commute = (
+                        ((loc.category or "").strip().lower() == "trajet" or loc.title.strip().lower().startswith("trajet "))
+                        and is_basic_fit_text(loc.title)
+                    )
+                    if not loc_is_bf_commute:
+                        continue
+                    try:
+                        ls = datetime.fromisoformat(loc.start_iso.replace("Z", "+00:00"))
+                        le = datetime.fromisoformat(loc.end_iso.replace("Z", "+00:00"))
+                        ls = ls.replace(tzinfo=tz) if ls.tzinfo is None else ls.astimezone(tz)
+                        le = le.replace(tzinfo=tz) if le.tzinfo is None else le.astimezone(tz)
+                    except ValueError:
+                        continue
+                    if _matches_bf_commute_window(ls, le):
+                        ids_to_remove.add(loc.id)
+                        if loc.google_event_id:
+                            ids_to_remove.add(loc.google_event_id)
+                            _queue_gcal_delete(loc.google_calendar_id, loc.google_event_id)
+
+                for ev in (*self._events, *self._raw_events):
+                    if ev.id in ids_to_remove:
+                        continue
+                    ev_is_bf_commute = (
+                        (ev.constraint_kind == ConstraintKind.COMMUTE or ev.title.strip().lower().startswith("trajet "))
+                        and is_basic_fit_text(ev.title)
+                    )
+                    if not ev_is_bf_commute:
+                        continue
+                    if _matches_bf_commute_window(ev.start.astimezone(tz), ev.end.astimezone(tz)):
+                        ids_to_remove.add(ev.id)
+                        if ev.calendar_id and not ev.id.startswith("constraint-"):
+                            _queue_gcal_delete(ev.calendar_id, ev.id)
+
+        if delete_on_google and google_deletes and self._google_service.is_authenticated():
+            for cal_id, gid in google_deletes:
+                try:
+                    self._google_service.delete_event(cal_id, gid)
+                except Exception as exc:
+                    logger.warning("Suppression Google ignorée pour %s : %s", gid, exc)
+
+        updated_local = [
+            e
+            for e in self._config.local_confirmed_events
+            if e.id not in ids_to_remove and (not e.google_event_id or e.google_event_id not in ids_to_remove)
+        ]
+        self._events = [e for e in self._events if e.id not in ids_to_remove]
+        self._raw_events = [e for e in self._raw_events if e.id not in ids_to_remove]
+        return loc_target, ev_target, updated_local
+
     def return_placed_task_to_list(self, event_id: str) -> dict[str, Any]:
         """Supprime un placement confirmé, libère son créneau et remet la tâche d'origine en attente dans la liste."""
         try:
@@ -2190,9 +2335,10 @@ class SmartPlannerBridge:
                 return _err("Placement introuvable.")
 
             with self._lock:
-                tz = self._config.get_zoneinfo()
-                loc_target = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
-                ev_target = next((e for e in self._events if e.id == clean_id), None)
+                loc_target, ev_target, updated_local = self._remove_event_and_basic_fit_cascade(
+                    clean_id,
+                    delete_on_google=True,
+                )
                 if loc_target is None and ev_target is None:
                     return _err("Placement introuvable dans le planning.")
 
@@ -2214,19 +2360,6 @@ class SmartPlannerBridge:
                 orig_due = loc_target.original_due_date if loc_target is not None else None
                 orig_imp = loc_target.original_importance if loc_target is not None else "normal"
                 linked_tid = loc_target.task_id if loc_target is not None else None
-
-                if loc_target is not None and loc_target.google_event_id and self._google_service.is_authenticated():
-                    try:
-                        self._google_service.delete_event(
-                            loc_target.google_calendar_id or self._config.google_target_calendar_id,
-                            loc_target.google_event_id,
-                        )
-                    except Exception as exc:
-                        logger.warning("Suppression Google ignorée lors de return_placed_task_to_list : %s", exc)
-
-                updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
-                self._events = [e for e in self._events if e.id != clean_id]
-                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
 
                 # Restaurer dans todo_tasks (en ajoutant placed_dur si la tâche était encore partiellement en liste)
                 updated_todos = list(self._config.todo_tasks)
@@ -2296,17 +2429,15 @@ class SmartPlannerBridge:
                 return _err("Placement introuvable.")
 
             with self._lock:
-                loc_target = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
-                ev_target = next((e for e in self._events if e.id == clean_id), None)
+                loc_target, ev_target, updated_local = self._remove_event_and_basic_fit_cascade(
+                    clean_id,
+                    delete_on_google=False,
+                )
                 if loc_target is None and ev_target is None:
                     return _err("Placement introuvable.")
 
                 title = loc_target.title if loc_target is not None else ev_target.title  # type: ignore[union-attr]
                 linked_tid = loc_target.task_id if loc_target is not None else None
-
-                updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
-                self._events = [e for e in self._events if e.id != clean_id]
-                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
                 updated_todos = [
                     t.model_copy(update={"completed": True, "status": "done", "remaining_minutes": 0})
                     if ((linked_tid and t.id == linked_tid) or t.raw_text.strip().lower() == title.strip().lower())
@@ -2341,18 +2472,10 @@ class SmartPlannerBridge:
                 return _err("Événement introuvable.")
 
             with self._lock:
-                loc_del = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
-                if loc_del is not None and loc_del.google_event_id and self._google_service.is_authenticated():
-                    try:
-                        self._google_service.delete_event(
-                            loc_del.google_calendar_id or self._config.google_target_calendar_id,
-                            loc_del.google_event_id,
-                        )
-                    except Exception as exc:
-                        logger.warning("Suppression Google ignorée lors de delete_placed_event : %s", exc)
-                updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
-                self._events = [e for e in self._events if e.id != clean_id]
-                self._raw_events = [e for e in self._raw_events if e.id != clean_id]
+                _loc_del, _ev_del, updated_local = self._remove_event_and_basic_fit_cascade(
+                    clean_id,
+                    delete_on_google=True,
+                )
                 self._config = self._config_manager.save(
                     self._config.model_copy(update={"local_confirmed_events": updated_local})
                 )

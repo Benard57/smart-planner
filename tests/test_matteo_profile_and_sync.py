@@ -1093,3 +1093,126 @@ END:VCALENDAR
     assert datetime.fromisoformat(r_mix["start_iso"]) == eve_start + timedelta(minutes=70)
     assert a_mix["duration_minutes"] == 27
     assert r_mix["duration_minutes"] == 27
+
+
+def test_basic_fit_cascade_deletion_and_return_to_list_removes_commutes_and_google_events(
+    tmp_path: Path,
+) -> None:
+    """Vérifie la suppression en cascade d'une séance Basic-Fit (aller 27m + séance 70m + retour 27m) :
+    - via delete_placed_event (avec Google Calendar mocké) : séance + aller + retour supprimés localement,
+      dans l'agenda, dans les contraintes et sur Google Calendar (3 appels delete_event).
+    - via return_placed_task_to_list : idem + tâche remise en liste.
+    - suppression directe d'un trajet isolé : propre et sans erreur.
+    """
+    today = datetime.now(PARIS).date()
+    week_monday = today - timedelta(days=today.weekday())
+    target_day = week_monday + timedelta(days=min(6, today.weekday() + 1 if today.weekday() < 6 else 6))
+    session_start = datetime(target_day.year, target_day.month, target_day.day, 15, 0, tzinfo=PARIS)
+    slot_end = datetime(target_day.year, target_day.month, target_day.day, 19, 0, tzinfo=PARIS)
+
+    # 1. Suppression via delete_placed_event avec synchro Google mockée
+    data_dir = tmp_path / "bf_cascade_del"
+    cfg_mgr = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env", profile="matteo")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = True
+    fake_google.list_calendars.return_value = [
+        GoogleCalendarInfo(id="matteo@gmail.com", summary="matteo@gmail.com", primary=True),
+    ]
+    fake_google.fetch_events.return_value = []
+    fake_google.create_events_batch.return_value = [{"id": "gcal-bf-session"}]
+    fake_google.create_event.side_effect = [{"id": "gcal-bf-aller"}, {"id": "gcal-bf-retour"}]
+    fake_google.delete_event.return_value = True
+
+    bridge = SmartPlannerBridge(
+        data_dir=data_dir,
+        profile="matteo",
+        config_manager=cfg_mgr,
+        google_service=fake_google,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge.get_initial_state(fast_boot=True)
+
+    place_resp = bridge.assign_task_to_free_slot(
+        {"id": "bf-del-1", "raw_text": "Basic-Fit (Avenue Villars)"},
+        session_start.isoformat(),
+        slot_end.isoformat(),
+        None,
+        False,
+    )
+    assert place_resp["ok"] is True
+    session_loc_id = place_resp["data"]["placed_event"]["id"]
+
+    # Avant suppression : séance + 2 trajets présents dans local_confirmed_events et dans l'agenda
+    assert len(cfg_mgr.load(force_reload=True).local_confirmed_events) == 3
+
+    del_resp = bridge.delete_placed_event(session_loc_id)
+    assert del_resp["ok"] is True
+
+    # Après suppression : 0 événement Basic-Fit ni trajet Basic-Fit dans local_confirmed_events, agenda et contraintes
+    assert cfg_mgr.load(force_reload=True).local_confirmed_events == []
+    day_after = next(d for d in del_resp["data"]["agenda"]["days"] if d["date_iso"] == target_day.isoformat())
+    assert not any("basic-fit" in (it.get("title") or "").lower() for it in day_after["items"])
+    assert not any("basicfit" in b.id for b in bridge._constraints)
+
+    # delete_event a bien été appelé pour les 3 IDs Google (séance + aller + retour)
+    deleted_gcal_ids = {call.args[1] for call in fake_google.delete_event.call_args_list}
+    assert deleted_gcal_ids == {"gcal-bf-session", "gcal-bf-aller", "gcal-bf-retour"}
+
+    # 2. Remise en liste via return_placed_task_to_list (avec ID Google passé directement)
+    fake_google.reset_mock()
+    fake_google.is_authenticated.return_value = True
+    fake_google.list_calendars.return_value = [
+        GoogleCalendarInfo(id="matteo@gmail.com", summary="matteo@gmail.com", primary=True),
+    ]
+    fake_google.fetch_events.return_value = []
+    fake_google.create_events_batch.return_value = [{"id": "gcal-bf-s2"}]
+    fake_google.create_event.side_effect = [{"id": "gcal-bf-a2"}, {"id": "gcal-bf-r2"}]
+    fake_google.delete_event.return_value = True
+
+    place2 = bridge.assign_task_to_free_slot(
+        {"id": "bf-ret-1", "raw_text": "Basic-Fit (Avenue Villars)"},
+        session_start.isoformat(),
+        slot_end.isoformat(),
+        None,
+        False,
+    )
+    assert place2["ok"] is True
+
+    ret_resp = bridge.return_placed_task_to_list("gcal-bf-s2")
+    assert ret_resp["ok"] is True
+    assert cfg_mgr.load(force_reload=True).local_confirmed_events == []
+    day_ret = next(d for d in ret_resp["data"]["agenda"]["days"] if d["date_iso"] == target_day.isoformat())
+    assert not any("basic-fit" in (it.get("title") or "").lower() for it in day_ret["items"])
+    assert any("basic-fit" in t["raw_text"].lower() for t in ret_resp["data"]["todo_tasks"])
+    deleted_gcal_ids_2 = {call.args[1] for call in fake_google.delete_event.call_args_list}
+    assert deleted_gcal_ids_2 == {"gcal-bf-s2", "gcal-bf-a2", "gcal-bf-r2"}
+
+    # 3. Suppression directe d'un trajet isolé : propre, sans erreur ni crash
+    fake_google.reset_mock()
+    fake_google.is_authenticated.return_value = True
+    fake_google.list_calendars.return_value = [
+        GoogleCalendarInfo(id="matteo@gmail.com", summary="matteo@gmail.com", primary=True),
+    ]
+    fake_google.fetch_events.return_value = []
+    fake_google.create_events_batch.return_value = [{"id": "gcal-bf-s3"}]
+    fake_google.create_event.side_effect = [{"id": "gcal-bf-a3"}, {"id": "gcal-bf-r3"}]
+    fake_google.delete_event.return_value = True
+
+    place3 = bridge.assign_task_to_free_slot(
+        {"id": "bf-iso-1", "raw_text": "Basic-Fit (Avenue Villars)"},
+        session_start.isoformat(),
+        slot_end.isoformat(),
+        None,
+        False,
+    )
+    assert place3["ok"] is True
+    aller_loc = next(
+        e for e in cfg_mgr.load(force_reload=True).local_confirmed_events
+        if "aller" in e.title.lower() and "basic-fit" in e.title.lower()
+    )
+    del_commute_resp = bridge.delete_placed_event(aller_loc.id)
+    assert del_commute_resp["ok"] is True
+    # Seul le trajet aller a été supprimé sur Google ; la séance reste intacte
+    assert {call.args[1] for call in fake_google.delete_event.call_args_list} == {"gcal-bf-a3"}
+    remaining_titles = [e.title for e in cfg_mgr.load(force_reload=True).local_confirmed_events]
+    assert any("Basic-Fit (Avenue Villars)" in t for t in remaining_titles)
