@@ -206,7 +206,10 @@
   }
 
   function setGroceriesSubtab(tabKey) {
-    const valid = { list: 1, drive: 1, appointments: 1 };
+    const showDriveTab = !(state.profileUi && state.profileUi.show_drive_auto_tab === false);
+    const valid = showDriveTab
+      ? { list: 1, drive: 1, appointments: 1 }
+      : { list: 1, appointments: 1 };
     const key = valid[tabKey] ? tabKey : "list";
     state.groceriesSubtab = key;
     saveSubtabSession("groceries", key);
@@ -216,7 +219,7 @@
       b.setAttribute("aria-selected", active ? "true" : "false");
     });
     applyExclusivePaneState($("groceries-pane-list"), key === "list");
-    applyExclusivePaneState($("groceries-pane-drive"), key === "drive");
+    applyExclusivePaneState($("groceries-pane-drive"), showDriveTab && key === "drive");
     applyExclusivePaneState($("view-appointments"), key === "appointments");
   }
 
@@ -2326,6 +2329,15 @@
     }
     if ($("quick-menu-recurring-item")) {
       $("quick-menu-recurring-item").classList.toggle("hidden", !showPermanent);
+    }
+    const showDriveTab = ui.show_drive_auto_tab !== false;
+    const driveTabBtn = document.querySelector('#groceries-subtabs .subtab-btn[data-groceries-subtab="drive"]');
+    if (driveTabBtn) {
+      driveTabBtn.classList.toggle("hidden", !showDriveTab);
+      driveTabBtn.hidden = !showDriveTab;
+    }
+    if (!showDriveTab && state.groceriesSubtab === "drive") {
+      setGroceriesSubtab("list");
     }
     if ($("transit-section-desc") && ui.transit_desc) {
       $("transit-section-desc").textContent = ui.transit_desc;
@@ -4858,7 +4870,10 @@
     const mobileItems = state.mobileInbox || [];
     const aiProps = state.proposals || [];
     const proactiveAppts = state.proactiveAppointments || [];
-    const driveRem = state.driveReminder && state.driveReminder.should_remind ? state.driveReminder : null;
+    const showDriveTab = !(state.profileUi && state.profileUi.show_drive_auto_tab === false);
+    const driveRem = showDriveTab && state.driveReminder && state.driveReminder.should_remind
+      ? state.driveReminder
+      : null;
 
     mobileItems.forEach((item) => {
       const kindLabel = MOBILE_KIND_LABELS[item.kind] || "Tâche";

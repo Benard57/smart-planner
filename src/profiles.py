@@ -113,6 +113,7 @@ def build_profile_config(profile_id: str | None = None) -> AppConfig:
             ),
             favorite_stores=default_matteo_stores(),
             last_drive_provider="E.Leclerc Drive",
+            recurring_grocery_reminder_enabled=False,
             dynamic_rules=[],
             recurring_dynamic_events=[],
             routines=[
@@ -144,6 +145,7 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
             "profile_id": "matteo",
             "profile_label": "Mattéo",
             "show_permanent_recurring_rules": False,
+            "show_drive_auto_tab": False,
             "task_placeholder": "Ex : Réviser le partiel 2h avant jeudi, séance gaming 1h30 ce soir ou session MOO entre potes",
             "task_examples": [
                 "Réviser le partiel 2h avant jeudi",
@@ -194,6 +196,7 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
         "profile_id": "default",
         "profile_label": "Chloé",
         "show_permanent_recurring_rules": True,
+        "show_drive_auto_tab": True,
         "task_placeholder": "Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain",
         "task_examples": [
             "Finir le compte-rendu de TP 1h30 avant jeudi",

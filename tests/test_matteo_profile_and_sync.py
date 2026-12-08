@@ -132,12 +132,15 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
     assert ui["minimal_appointments"] is True
     assert ui["show_estheticienne_preset"] is False
     assert ui["show_permanent_recurring_rules"] is False
+    assert ui["show_drive_auto_tab"] is False
+    assert cfg.recurring_grocery_reminder_enabled is False
 
-    # Profil Chloé conserve bien les cours permanents et la limite bruyante à 20:00
+    # Profil Chloé conserve bien les cours permanents, Drive auto et la limite bruyante à 20:00
     assert chloe_cfg.course_start_grace_minutes == 5
     assert chloe_cfg.constraints.noisy_task_end == "20:00"
     chloe_ui = get_profile_ui_metadata("default")
     assert chloe_ui["show_permanent_recurring_rules"] is True
+    assert chloe_ui["show_drive_auto_tab"] is True
     assert chloe_ui["profile_label"] == "Chloé"
 
 
