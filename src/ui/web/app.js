@@ -82,6 +82,10 @@
     driveReminder: null,
     isLaunchingDrive: false,
     editingDynamicRuleId: null,
+    settingsDirty: false,
+    isPopulatingSettings: false,
+    isSavingSettings: false,
+    settingsSaveQueued: false,
   };
 
   let _taskSeq = 1;
@@ -210,9 +214,6 @@
     applyExclusivePaneState($("groceries-pane-list"), key === "list");
     applyExclusivePaneState($("groceries-pane-drive"), key === "drive");
     applyExclusivePaneState($("view-appointments"), key === "appointments");
-    if ($("sel-grocery-departure")) {
-      $("sel-grocery-departure").classList.toggle("hidden", key !== "list");
-    }
   }
 
   function setSettingsSubtab(tabKey) {
@@ -805,6 +806,7 @@
     }
 
     container.innerHTML = parts.join("");
+    updateTaskActionButtons();
   }
 
   function renderProposalsList() {
@@ -943,6 +945,51 @@
       .join("");
   }
 
+  function updateTaskActionButtons() {
+    const genAiBtn = $("btn-generate-ai");
+    const genLocalBtn = $("btn-generate-local");
+    const clearBtn = $("btn-clear-tasks");
+    const inputVal = ($("task-input") && $("task-input").value || "").trim();
+    const hasWork = state.tasks.length > 0 || inputVal.length > 0;
+    const selectedProposals = state.proposals.filter((p) => p.selected).length;
+
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", state.tasks.length === 0);
+    }
+    if (genLocalBtn) {
+      genLocalBtn.disabled = state.isGenerating || !hasWork;
+      genLocalBtn.title = !hasWork
+        ? "Ajoute au moins une tâche"
+        : "Place tes tâches tout de suite sans passer par l'API";
+    }
+    if (genAiBtn) {
+      genAiBtn.disabled = state.isGenerating || !hasWork;
+      genAiBtn.title = !hasWork
+        ? "Ajoute au moins une tâche"
+        : "Proposer un planning optimisé";
+      genAiBtn.classList.toggle("btn-primary", selectedProposals === 0);
+      genAiBtn.classList.toggle("btn-secondary", selectedProposals > 0);
+    }
+  }
+
+  function updateIdeaAddButton() {
+    const btn = $("btn-add-idea-inline");
+    const inp = $("idea-quick-input");
+    if (!btn || !inp) return;
+    const hasText = inp.value.trim().length > 0;
+    btn.disabled = !hasText;
+    btn.title = hasText ? "Ajouter cette idée" : "Écris une idée d'abord";
+  }
+
+  function updateAppointmentAddButton() {
+    const btn = $("btn-add-appointment-req");
+    const inp = $("appt-title-input");
+    if (!btn || !inp) return;
+    const hasTitle = inp.value.trim().length > 0;
+    btn.disabled = !hasTitle;
+    btn.title = hasTitle ? "Enregistrer cette demande de rendez-vous" : "Indique un intitulé de rendez-vous";
+  }
+
   function updateConfirmButton() {
     const btn = $("btn-confirm-proposals");
     const label = $("confirm-btn-label");
@@ -966,6 +1013,7 @@
       if (!state.isConfirming) {
         hint.textContent = "Rien n'est envoyé sur Google Agenda tant que tu ne valides pas.";
       }
+      updateTaskActionButtons();
       return;
     }
 
@@ -978,6 +1026,7 @@
       label.textContent = `Valider et ajouter à mon Google Agenda (${selectedCount})`;
       hint.textContent = `${selectedCount} créneau(x) prêt(s) à être ajouté(s) dans ton Google Agenda.`;
     }
+    updateTaskActionButtons();
   }
 
   function _setGeneratingUi(active) {
@@ -2168,6 +2217,8 @@
 
   function populateSettingsForm(cfg) {
     if (!cfg) return;
+    state.isPopulatingSettings = true;
+    try {
     const c = cfg.constraints;
 
     $("input-ics-url").value = cfg.ics_url || "";
@@ -2246,6 +2297,10 @@
     renderAppointmentBanner();
     renderSettingsGoogleStatus();
     renderIcsCacheStatus();
+    } finally {
+      state.isPopulatingSettings = false;
+      setSettingsDirty(false);
+    }
   }
 
   // =========================================================================
@@ -2364,8 +2419,7 @@
     if (reqs.length === 0) {
       container.innerHTML = `
         <div class="empty-state">
-          <p>Aucune demande de rendez-vous enregistrée.</p>
-          <button class="btn btn-secondary btn-sm" type="button" data-empty-focus="appt-title-input">+ Nouveau rendez-vous</button>
+          <p>Aucune demande de rendez-vous pour le moment.</p>
         </div>
       `;
       return;
@@ -2457,6 +2511,7 @@
       const data = await callApi("save_appointment_requests", nextList);
       state.appointmentRequests = data.appointment_requests || [];
       $("appt-title-input").value = "";
+      updateAppointmentAddButton();
       renderAppointmentRequests();
       showToast(`Demande « ${title} » enregistrée !`, "success");
     } catch (err) {
@@ -2727,6 +2782,82 @@
     return "Autre";
   }
 
+  const GROCERY_HISTORY_KEY = "smartplanner_grocery_history_v1";
+
+  function loadGroceryHistory() {
+    try {
+      const raw = window.localStorage.getItem(GROCERY_HISTORY_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x) => x && x.name) : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  function recordGroceryHistory(name, store, quantity = "") {
+    const cleanName = String(name || "").trim();
+    const cleanStore = String(store || "").trim();
+    const cleanQty = String(quantity || "").trim();
+    if (!cleanName) return;
+    const key = `${cleanName.toLowerCase()}|${cleanStore.toLowerCase()}`;
+    const list = loadGroceryHistory();
+    const existing = list.find((it) => it.key === key);
+    if (existing) {
+      existing.count = Number(existing.count || 1) + 1;
+      existing.lastUsed = Date.now();
+      if (cleanQty) existing.quantity = cleanQty;
+    } else {
+      list.push({
+        key,
+        name: cleanName,
+        store: cleanStore,
+        quantity: cleanQty,
+        count: 1,
+        lastUsed: Date.now(),
+      });
+    }
+    const trimmed = list
+      .sort((a, b) => (Number(b.count || 0) - Number(a.count || 0)) || (Number(b.lastUsed || 0) - Number(a.lastUsed || 0)))
+      .slice(0, 20);
+    try {
+      window.localStorage.setItem(GROCERY_HISTORY_KEY, JSON.stringify(trimmed));
+    } catch (_e) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function renderGroceryQuickAdds() {
+    const bar = $("grocery-quick-adds-bar");
+    if (!bar) return;
+    const history = loadGroceryHistory()
+      .sort((a, b) => (Number(b.count || 0) - Number(a.count || 0)) || (Number(b.lastUsed || 0) - Number(a.lastUsed || 0)))
+      .slice(0, 5);
+    if (history.length === 0) {
+      bar.innerHTML = "";
+      bar.classList.add("hidden");
+      return;
+    }
+    const chipsHtml = history
+      .map((it) => {
+        const label = it.store ? `+ ${it.name} (${it.store})` : `+ ${it.name}`;
+        return `<button class="chip grocery-chip" type="button" data-item="${escapeHtml(it.name)}" data-store="${escapeHtml(it.store || "")}" data-qty="${escapeHtml(it.quantity || "")}">${escapeHtml(label)}</button>`;
+      })
+      .join("");
+    bar.innerHTML = `<span class="examples-label">Articles fréquents :</span>${chipsHtml}`;
+    bar.classList.remove("hidden");
+  }
+
+  function updateOptimizeGroceriesButton() {
+    const btn = $("btn-optimize-groceries");
+    if (!btn) return;
+    const isEmpty = state.groceryItems.length === 0;
+    btn.disabled = state.isOptimizingGroceries || isEmpty;
+    btn.title = isEmpty
+      ? "Ajoute au moins un article"
+      : (state.isOptimizingGroceries ? "Optimisation en cours…" : "Organiser l'ordre des magasins et rayons");
+  }
+
   function persistGroceryItemsAsync() {
     callApi("save_grocery_items", state.groceryItems).catch(() => {});
   }
@@ -2745,6 +2876,8 @@
       aisle: classifyGroceryAisle(cleanName, cleanStore),
       checked: false,
     });
+    recordGroceryHistory(cleanName, cleanStore, cleanQty);
+    renderGroceryQuickAdds();
     renderGroceryList();
     persistGroceryItemsAsync();
   }
@@ -2769,17 +2902,24 @@
     const titleEl = $("groceries-list-title");
     const container = $("groceries-list-container");
     const modeBtn = $("btn-grocery-group-mode");
+    const clearBtn = $("btn-clear-groceries");
     if (!titleEl || !container) return;
 
+    const isEmpty = state.groceryItems.length === 0;
     if (modeBtn) {
       modeBtn.textContent = state.groceryGroupMode === "store" ? "Par magasin" : "Par rayon";
+      modeBtn.classList.toggle("hidden", isEmpty);
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", isEmpty);
     }
     titleEl.textContent = `Liste d'articles (${state.groceryItems.length})`;
-    if (state.groceryItems.length === 0) {
+    updateOptimizeGroceriesButton();
+    updateDriveLaunchButton();
+    if (isEmpty) {
       container.innerHTML = `
         <div class="empty-state">
           <p>Ta liste de courses est vide.</p>
-          <button class="btn btn-secondary btn-sm" type="button" data-grocery-empty-focus>+ Ajouter un article</button>
         </div>
       `;
       return;
@@ -2858,8 +2998,7 @@
       if (badge) badge.classList.add("hidden");
       container.innerHTML = `
         <div class="empty-state">
-          <p>Aucun itinéraire optimisé pour l'instant.</p>
-          <button class="btn btn-secondary btn-sm" type="button" data-empty-click="btn-optimize-groceries">Optimiser mes courses</button>
+          <p>Aucun itinéraire calculé pour le moment.</p>
         </div>
       `;
       return;
@@ -2944,9 +3083,9 @@
       showToast(err.message, "error", 6000);
     } finally {
       state.isOptimizingGroceries = false;
-      $("btn-optimize-groceries").disabled = false;
       $("grocery-spinner").classList.add("hidden");
-      $("grocery-btn-label").textContent = "Optimiser mes courses avec l'IA";
+      $("grocery-btn-label").textContent = "Organiser ma tournée";
+      updateOptimizeGroceriesButton();
     }
   }
 
@@ -2993,7 +3132,7 @@
       disconnectBtn.classList.remove("hidden");
     } else {
       badge.className = "pill pill-commute";
-      badge.textContent = "Non connecté";
+      badge.textContent = "Google non connecté";
       connectBtn.classList.remove("hidden");
       disconnectBtn.classList.add("hidden");
     }
@@ -3037,7 +3176,7 @@
 
     if (!state.googleConnected) {
       badge.className = "pill pill-commute";
-      badge.textContent = "Non connecté";
+      badge.textContent = "Google non connecté";
       btn.classList.remove("hidden");
       btn.disabled = true;
       label.textContent = "Créer mon agenda vocal Android (SmartPlanner Inbox)";
@@ -3268,11 +3407,29 @@
     }
   }
 
-  async function handleSaveSettings() {
+  function setSettingsDirty(isDirty) {
+    state.settingsDirty = Boolean(isDirty);
+    const footer = $("settings-footer");
+    const btn = $("btn-save-settings");
+    if (footer) {
+      footer.classList.toggle("hidden", !state.settingsDirty);
+    }
+    if (btn) {
+      btn.disabled = !state.settingsDirty || state.isSavingSettings;
+    }
+  }
+
+  async function handleSaveSettings(opts = {}) {
+    if (state.isPopulatingSettings) return;
+    if (state.isSavingSettings) {
+      state.settingsSaveQueued = true;
+      return;
+    }
+    state.isSavingSettings = true;
     const btn = $("btn-save-settings");
     const spinner = $("save-spinner");
-    btn.disabled = true;
-    spinner.classList.remove("hidden");
+    if (btn) btn.disabled = true;
+    if (spinner && !opts.auto) spinner.classList.remove("hidden");
 
     try {
       const subcalBoxes = Array.from(document.querySelectorAll(".subcal-checkbox"));
@@ -3323,16 +3480,18 @@
       const data = await callApi("save_settings", payload);
       state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
-      populateSettingsForm(state.config);
-      setTasksSubtab(restoreSubtabSession("tasks", "todo"));
-      setGroceriesSubtab(restoreSubtabSession("groceries", "list"));
-      setSettingsSubtab(restoreSubtabSession("settings", "appearance"));
-      showToast("Préférences enregistrées avec succès !", "success");
+      setSettingsDirty(false);
+      showToast("Enregistré", "success", 1800);
     } catch (err) {
       showToast(err.message, "error", 6000);
     } finally {
-      btn.disabled = false;
-      spinner.classList.add("hidden");
+      state.isSavingSettings = false;
+      if (spinner) spinner.classList.add("hidden");
+      setSettingsDirty(state.settingsDirty);
+      if (state.settingsSaveQueued) {
+        state.settingsSaveQueued = false;
+        handleSaveSettings({ auto: true });
+      }
     }
   }
 
@@ -5120,7 +5279,7 @@
       badge.textContent = items.length > 0 ? `${items.length} créneau(x)` : "Aucune proposition";
     }
     if (items.length === 0) {
-      container.innerHTML = `<div class="hint-text">Ajoute une demande ci-dessous (ou clique sur « + Modèle esthéticienne ») pour repérer un créneau libre sans cours.</div>`;
+      container.innerHTML = `<div class="empty-state"><p>Aucun créneau repéré pour le moment.</p></div>`;
       return;
     }
     container.innerHTML = items
@@ -5189,9 +5348,23 @@
   // Courses récurrentes & automatisation panier Drive (Picnic / Leclerc Drive)
   // =========================================================================
 
+  function updateDriveLaunchButton() {
+    const btn = $("btn-launch-drive-cart");
+    if (!btn) return;
+    const enabledRecCount = (state.recurringGroceries || []).filter((g) => g.enabled !== false).length;
+    const includeWeekly = $("chk-drive-include-weekly") ? $("chk-drive-include-weekly").checked : true;
+    const weeklyCount = includeWeekly ? (state.groceryItems || []).length : 0;
+    const hasItems = (enabledRecCount + weeklyCount) > 0;
+    btn.disabled = state.isLaunchingDrive || !hasItems;
+    btn.title = !hasItems
+      ? "Ajoute au moins un article récurrent ou de la semaine"
+      : "Lancer le remplissage automatique du panier";
+  }
+
   function renderDriveReminder() {
     const banner = $("drive-reminder-banner");
     const textEl = $("drive-reminder-text");
+    updateDriveLaunchButton();
     if (!banner || !textEl) return;
 
     const enabledCount = (state.recurringGroceries || []).filter((g) => g.enabled !== false).length;
@@ -5213,7 +5386,7 @@
     if (!container) return;
     const list = state.recurringGroceries || [];
     if (list.length === 0) {
-      container.innerHTML = `<span class="hint-text">Aucun article récurrent configuré (ex : Lait demi-écrémé hebdomadaire chez Picnic ou E.Leclerc Drive).</span>`;
+      container.innerHTML = `<div class="empty-state"><p>Aucun article récurrent pour le moment.</p></div>`;
       renderDriveReminder();
       return;
     }
@@ -5311,9 +5484,9 @@
       showToast(err.message, "error", 6000);
     } finally {
       state.isLaunchingDrive = false;
-      if (btn) btn.disabled = false;
       if (spinner) spinner.classList.add("hidden");
       if (label) label.textContent = "Lancer le remplissage automatique du panier";
+      updateDriveLaunchButton();
     }
   }
 
@@ -5404,7 +5577,7 @@
       const data = await callApi("restore_default_gemini_key");
       $("input-gemini-key").value = data.gemini_api_key || "";
       if (data.gemini_api_key) {
-        showToast("Clé API Gemini par défaut restaurée.", "success");
+        await handleSaveSettings({ auto: true });
       } else {
         showToast("Aucune clé API par défaut embarquée dans cet environnement.", "warn");
       }
@@ -5454,11 +5627,13 @@
       inp.value = "";
       inp.focus();
     });
+    $("task-input").addEventListener("input", updateTaskActionButtons);
     $("task-input").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
         addTask(ev.target.value);
         ev.target.value = "";
+        updateTaskActionButtons();
       }
     });
     document.querySelectorAll("#task-duration-pills .dur-pill").forEach((pill) => {
@@ -5492,6 +5667,8 @@
       state.tasks = [];
       state.editingTaskId = null;
       renderTasksList();
+      renderOverviewPanel();
+      persistTodoTasks();
     });
 
     // Délégation clics/édition sur la liste des tâches
@@ -5858,7 +6035,59 @@
       $("btn-settings-quick-louanne").addEventListener("click", handleAddPresetLouanne);
     }
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
-    $("btn-save-settings").addEventListener("click", handleSaveSettings);
+    $("btn-save-settings").addEventListener("click", () => handleSaveSettings({ auto: false }));
+
+    // Enregistrement automatique des réglages (selects, toggles, cases à cocher, champs texte)
+    [
+      "sel-sleep-start",
+      "sel-sleep-end",
+      "sel-lunch-start",
+      "sel-lunch-end",
+      "sel-dinner-start",
+      "sel-dinner-end",
+      "sel-party-wake",
+      "toggle-party-enabled",
+      "toggle-tram-enabled",
+      "input-course-grace",
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener("change", () => handleSaveSettings({ auto: true }));
+      }
+    });
+    if ($("settings-subcalendars")) {
+      $("settings-subcalendars").addEventListener("change", (ev) => {
+        if (ev.target.classList.contains("subcal-checkbox")) {
+          handleSaveSettings({ auto: true });
+        }
+      });
+    }
+    [
+      "input-ics-url",
+      "input-gemini-key",
+      "input-party-keywords",
+      "input-id-firstname",
+      "input-id-lastname",
+      "input-id-phone",
+      "input-id-email",
+    ].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        if (!state.isPopulatingSettings) setSettingsDirty(true);
+      });
+      el.addEventListener("change", () => {
+        if (!state.isPopulatingSettings && state.settingsDirty) {
+          handleSaveSettings({ auto: true });
+        }
+      });
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          handleSaveSettings({ auto: true });
+        }
+      });
+    });
 
     // Règles récurrentes dynamiques
     $("dyn-weekdays-picker").addEventListener("click", (ev) => {
@@ -5960,11 +6189,13 @@
         submitGroceryInput();
       }
     });
-    document.querySelectorAll(".grocery-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
+    if ($("grocery-quick-adds-bar")) {
+      $("grocery-quick-adds-bar").addEventListener("click", (ev) => {
+        const chip = ev.target.closest(".grocery-chip");
+        if (!chip) return;
         addGroceryItem(chip.dataset.item, chip.dataset.store, chip.dataset.qty || "");
       });
-    });
+    }
     $("btn-clear-groceries").addEventListener("click", () => {
       state.groceryItems = [];
       state.groceryPlan = null;
@@ -6007,6 +6238,9 @@
       });
     }
     $("btn-add-appointment-req").addEventListener("click", handleAddAppointmentRequest);
+    if ($("appt-title-input")) {
+      $("appt-title-input").addEventListener("input", updateAppointmentAddButton);
+    }
 
     // Vue d'ensemble : À faire & Agenda 14 jours
     if ($("btn-overview-add-redirect")) {
@@ -6194,6 +6428,7 @@
           const data = await callApi("add_idea_note", text);
           state.ideaNotes = data.idea_notes || [];
           inp.value = "";
+          updateIdeaAddButton();
           renderIdeasBoard();
           renderOverviewPanel();
           showToast("Idée enregistrée !", "success", 2200);
@@ -6202,6 +6437,7 @@
         }
       };
       $("btn-add-idea-inline").addEventListener("click", submitInlineIdea);
+      $("idea-quick-input").addEventListener("input", updateIdeaAddButton);
       $("idea-quick-input").addEventListener("keydown", (ev) => {
         if (ev.key === "Enter") {
           ev.preventDefault();
@@ -6355,6 +6591,9 @@
     if ($("sel-drive-provider")) {
       $("sel-drive-provider").addEventListener("change", renderDriveReminder);
     }
+    if ($("chk-drive-include-weekly")) {
+      $("chk-drive-include-weekly").addEventListener("change", updateDriveLaunchButton);
+    }
     if ($("rec-groceries-list")) {
       $("rec-groceries-list").addEventListener("change", async (ev) => {
         const tgl = ev.target.closest(".rec-grocery-toggle");
@@ -6417,17 +6656,17 @@
           category_colors: state.categoryColors,
         });
         if (saved && saved.config) state.config = saved.config;
-        showToast(`Palette « ${preset.label} » appliquée et enregistrée !`, "success", 2400);
+        showToast("Enregistré", "success", 1800);
       } catch (err) {
         showToast(`Palette « ${preset.label} » appliquée (erreur de sauvegarde : ${err.message}).`, "warn", 3500);
       }
     });
-    $("btn-apply-theme-colors").addEventListener("click", () => {
+    $("btn-apply-theme-colors").addEventListener("click", async () => {
       const preset = state.themePresets && state.themePresets[state.uiTheme];
       if (!preset || !preset.category_colors) return;
       state.categoryColors = { ...preset.category_colors };
       applyThemeAndColors(state.uiTheme, state.categoryColors);
-      showToast(`Couleurs sémantiques du thème « ${preset.label} » restaurées.`, "info", 2400);
+      await handleSaveSettings({ auto: true });
     });
     $("category-colors-grid").addEventListener("input", (ev) => {
       const picker = ev.target.closest(".color-picker-input");
@@ -6435,6 +6674,11 @@
       const key = picker.dataset.catKey;
       state.categoryColors = { ...state.categoryColors, [key]: picker.value.toUpperCase() };
       applyThemeAndColors(state.uiTheme, state.categoryColors);
+    });
+    $("category-colors-grid").addEventListener("change", (ev) => {
+      const picker = ev.target.closest(".color-picker-input");
+      if (!picker) return;
+      handleSaveSettings({ auto: true });
     });
   }
 
@@ -6446,6 +6690,7 @@
     renderTasksFreeSlots();
     renderRoutinesPanel();
     renderMealsList();
+    renderGroceryQuickAdds();
     renderGroceryList();
     renderRecurringGroceriesList();
     renderDriveReminder();
@@ -6453,6 +6698,11 @@
     renderProactiveAppointments();
     renderAppointmentRequests();
     renderAppointmentMatches();
+    updateTaskActionButtons();
+    updateIdeaAddButton();
+    updateAppointmentAddButton();
+    updateOptimizeGroceriesButton();
+    updateDriveLaunchButton();
 
     try {
       // 1. Démarrage cache-first instantané (< 100 ms, zéro blocage réseau Google)
@@ -6488,7 +6738,6 @@
             if (freshAgenda) {
               applyAgendaPayload(freshAgenda);
               renderSettingsGoogleStatus();
-              renderSettingsSubcalendars();
             }
           })
           .catch(() => {

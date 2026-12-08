@@ -368,10 +368,10 @@
                   <button class="btn-link" id="btn-clear-tasks" type="button">Tout vider</button>
                 </div>
                 <div class="composer-generate-actions">
-                  <button class="btn btn-secondary btn-sm" id="btn-generate-local" type="button" title="Place tes tâches tout de suite sans passer par l'API">
+                  <button class="btn btn-secondary btn-sm" id="btn-generate-local" type="button" disabled title="Ajoute au moins une tâche">
                     Placer sans IA
                   </button>
-                  <button class="btn btn-primary btn-sm" id="btn-generate-ai" type="button">
+                  <button class="btn btn-primary btn-sm" id="btn-generate-ai" type="button" disabled title="Ajoute au moins une tâche">
                     <span class="btn-spinner hidden" id="generate-spinner"></span>
                     <span id="generate-btn-label">Proposer un planning</span>
                   </button>
@@ -420,7 +420,7 @@
                 placeholder="Noter une idée sans date ni durée..."
                 autocomplete="off"
               />
-              <button class="btn btn-primary btn-lg" id="btn-add-idea-inline" type="button">Ajouter</button>
+              <button class="btn btn-primary btn-lg" id="btn-add-idea-inline" type="button" disabled title="Écris une idée d'abord">Ajouter</button>
             </div>
           </div>
 
@@ -637,12 +637,6 @@
             <h1>Courses et rendez-vous</h1>
             <p class="page-subtitle">Tes courses de la semaine, ton panier Drive et tes rendez-vous.</p>
           </div>
-          <div class="header-right-cluster">
-            <select id="sel-grocery-departure" class="input" style="width: auto; min-width: 200px;">
-              <option value="auto">Départ auto (fin de cours ou domicile)</option>
-              <option value="home">Départ : 14 rue Jean Bernier</option>
-            </select>
-          </div>
         </header>
 
         <div class="subtab-bar view-subtab-bar" id="groceries-subtabs" role="tablist" aria-label="Sous-onglets Courses et RDV">
@@ -683,16 +677,9 @@
               <button class="btn btn-secondary grocery-add-btn" id="btn-add-grocery" type="button">Ajouter</button>
             </div>
 
-            <div class="composer-footer">
-              <div class="examples-bar">
-                <span class="examples-label">Ajouts rapides :</span>
-                <button class="chip grocery-chip" type="button" data-item="Poulet" data-store="Otera" data-qty="500 g">+ Poulet (Otera)</button>
-                <button class="chip grocery-chip" type="button" data-item="Steaks hachés" data-store="Picard" data-qty="4 pièces">+ Steaks hachés (Picard)</button>
-                <button class="chip grocery-chip" type="button" data-item="Lait demi-écrémé" data-store="E.Leclerc Express" data-qty="6 briques">+ Lait (E.Leclerc Express)</button>
-                <button class="chip grocery-chip" type="button" data-item="Beurre" data-store="Auchan" data-qty="250 g">+ Beurre (Auchan)</button>
-                <button class="chip grocery-chip" type="button" data-item="Pommes" data-store="Otera" data-qty="1 kg">+ Pommes (Otera)</button>
-              </div>
-              <button class="btn btn-primary" id="btn-optimize-groceries" type="button">
+            <div class="composer-footer" id="grocery-composer-footer">
+              <div class="examples-bar hidden" id="grocery-quick-adds-bar"></div>
+              <button class="btn btn-primary grocery-optimize-btn" id="btn-optimize-groceries" type="button" disabled title="Ajoute au moins un article">
                 <span class="btn-spinner hidden" id="grocery-spinner"></span>
                 <span id="grocery-btn-label">Organiser ma tournée</span>
               </button>
@@ -704,8 +691,8 @@
               <div class="panel-header">
                 <h2 id="groceries-list-title">Liste d'articles (0)</h2>
                 <div class="btn-group">
-                  <button class="btn btn-ghost btn-sm" id="btn-grocery-group-mode" type="button" title="Basculer entre regroupement par rayon et par magasin">Par rayon</button>
-                  <button class="btn-link" id="btn-clear-groceries" type="button">Tout vider</button>
+                  <button class="btn btn-ghost btn-sm hidden" id="btn-grocery-group-mode" type="button" title="Basculer entre regroupement par rayon et par magasin">Par rayon</button>
+                  <button class="btn-link hidden" id="btn-clear-groceries" type="button">Tout vider</button>
                 </div>
               </div>
               <div class="panel-scroll" id="groceries-list-container"></div>
@@ -715,6 +702,13 @@
               <div class="panel-header">
                 <h2>Ordre des magasins et rayons</h2>
                 <span class="pill pill-courses hidden" id="grocery-duration-badge"></span>
+              </div>
+              <div class="grocery-departure-row">
+                <label class="field-label" for="sel-grocery-departure">Point de départ</label>
+                <select id="sel-grocery-departure" class="input input-compact">
+                  <option value="auto">Départ auto (fin de cours ou domicile)</option>
+                  <option value="home">Départ : 14 rue Jean Bernier</option>
+                </select>
               </div>
               <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
               <div class="panel-scroll" id="groceries-plan-container"></div>
@@ -806,7 +800,7 @@
                   <option value="Picnic">Picnic</option>
                   <option value="E.Leclerc Drive">E.Leclerc Drive</option>
                 </select>
-                <button class="btn btn-primary btn-sm" id="btn-launch-drive-cart" type="button">
+                <button class="btn btn-primary btn-sm" id="btn-launch-drive-cart" type="button" disabled title="Ajoute au moins un article récurrent ou de la semaine">
                   <span class="btn-spinner hidden" id="drive-cart-spinner"></span>
                   <span id="drive-cart-btn-label">Lancer le remplissage automatique du panier</span>
                 </button>
@@ -872,7 +866,7 @@
                 <label for="appt-duration-input">Durée (min)</label>
                 <input type="number" id="appt-duration-input" class="input" min="15" max="240" step="5" value="45" />
               </div>
-              <button class="btn btn-primary" id="btn-add-appointment-req" type="button" style="align-self: end;">+ Enregistrer la demande</button>
+              <button class="btn btn-primary" id="btn-add-appointment-req" type="button" style="align-self: end;" disabled title="Indique un intitulé de rendez-vous">+ Enregistrer la demande</button>
             </div>
 
             <details class="advanced-options-details">
@@ -945,7 +939,7 @@
         <header class="page-header">
           <div>
             <h1>Réglages</h1>
-            <p class="page-subtitle">Thème, emploi du temps, horaires et transports.</p>
+            <p class="page-subtitle">Apparence, agenda, vie quotidienne, transports et IA.</p>
           </div>
         </header>
 
@@ -1116,7 +1110,7 @@
                   <h2>Compte Google Calendar</h2>
                   <p class="card-desc">Connecte ton compte Google pour lire ton agenda et y ajouter tes créneaux validés.</p>
                 </div>
-                <span class="pill pill-commute" id="settings-google-badge">Non connecté</span>
+                <span class="pill pill-commute" id="settings-google-badge">Google non connecté</span>
               </div>
 
               <div class="btn-group">
@@ -1137,7 +1131,7 @@
                   <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
                   <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone pour l'importer automatiquement dans tes tâches.</p>
                 </div>
-                <span class="pill pill-commute" id="settings-voice-inbox-badge">Non connecté</span>
+                <span class="pill pill-commute" id="settings-voice-inbox-badge">Google non connecté</span>
               </div>
 
               <div class="voice-guide-box">
@@ -1323,46 +1317,10 @@
                 <div class="settings-routines-list" id="settings-routines-list"></div>
               </div>
             </div>
-          </div>
-
-          <!-- Sous-onglet 4 : Transports -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-transport" role="tabpanel" hidden>
-            <div class="card settings-card" id="card-transit">
-              <div class="card-head-row">
-                <div>
-                  <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
-                  <p class="card-desc">Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.</p>
-                </div>
-                <label class="toggle-control">
-                  <input type="checkbox" id="toggle-tram-enabled" checked />
-                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                  <span class="toggle-label">Actif</span>
-                </label>
-              </div>
-
-              <div class="transit-route-box">
-                <span class="transit-step">14 rue Jean Bernier</span>
-                <span class="transit-arrow">→</span>
-                <span class="transit-step">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
-                <span class="transit-arrow">→</span>
-                <span class="transit-step transit-step-tram">Tram T1 / T2 <strong>(9 min)</strong></span>
-                <span class="transit-arrow">→</span>
-                <span class="transit-step">Campus Mont Houy INSA <strong>(4 min)</strong></span>
-              </div>
-
-              <div class="btn-group">
-                <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
-                  <span class="btn-spinner hidden" id="transvilles-spinner"></span>
-                  <span id="transvilles-btn-label">Mettre à jour les horaires Transvilles T1 / T2</span>
-                </button>
-                <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
-              </div>
-              <p class="hint-text" id="settings-transvilles-status">Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).</p>
-            </div>
 
             <div class="card settings-card" id="card-home-rules">
               <h2>Domicile et limites horaires</h2>
-              <p class="card-desc">Règles de trajet et horaires limites appliqués lors de la planification.</p>
+              <p class="card-desc">Règles de domicile, trajets et horaires limites appliqués lors de la planification.</p>
 
               <div class="form-grid-3">
                 <div class="field">
@@ -1399,6 +1357,42 @@
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Sous-onglet 4 : Transports -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-transport" role="tabpanel" hidden>
+            <div class="card settings-card" id="card-transit">
+              <div class="card-head-row">
+                <div>
+                  <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
+                  <p class="card-desc">Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.</p>
+                </div>
+                <label class="toggle-control">
+                  <input type="checkbox" id="toggle-tram-enabled" checked />
+                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                  <span class="toggle-label">Actif</span>
+                </label>
+              </div>
+
+              <div class="transit-route-box">
+                <span class="transit-step">14 rue Jean Bernier</span>
+                <span class="transit-arrow">→</span>
+                <span class="transit-step">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
+                <span class="transit-arrow">→</span>
+                <span class="transit-step transit-step-tram">Tram T1 / T2 <strong>(9 min)</strong></span>
+                <span class="transit-arrow">→</span>
+                <span class="transit-step">Campus Mont Houy INSA <strong>(4 min)</strong></span>
+              </div>
+
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
+                  <span class="btn-spinner hidden" id="transvilles-spinner"></span>
+                  <span id="transvilles-btn-label">Mettre à jour les horaires Transvilles T1 / T2</span>
+                </button>
+                <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
+              </div>
+              <p class="hint-text" id="settings-transvilles-status">Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).</p>
             </div>
           </div>
 
@@ -1445,11 +1439,11 @@
           </div>
         </div>
 
-        <footer class="settings-footer">
-          <span class="footer-hint" id="settings-save-hint">Sauvegarde dans %LOCALAPPDATA%\SmartPlanner\config.json</span>
-          <button class="btn btn-primary" id="btn-save-settings" type="button">
+        <footer class="settings-footer hidden" id="settings-footer">
+          <span class="footer-hint" id="settings-save-hint">Modifications non enregistrées</span>
+          <button class="btn btn-primary" id="btn-save-settings" type="button" disabled>
             <span class="btn-spinner hidden" id="save-spinner"></span>
-            <span>Enregistrer les préférences</span>
+            <span>Enregistrer</span>
           </button>
         </footer>
       </section>
