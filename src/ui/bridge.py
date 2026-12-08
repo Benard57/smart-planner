@@ -84,7 +84,8 @@ from src.services.gemini_service import (
     classify_mobile_capture_local,
     merge_grocery_items,
 )
-from src.profiles import get_profile_ui_metadata
+from src.paths import get_app_data_dir, normalize_profile_id
+from src.profiles import get_available_profiles, get_profile_ui_metadata
 from src.services.google_calendar import (
     GoogleCalendarService,
     ICS_SYNC_CALENDAR_DESCRIPTION,
@@ -185,6 +186,7 @@ class SmartPlannerBridge:
         *,
         data_dir: Path | None = None,
         profile: str | None = None,
+        prompt_profile_on_launch: bool = False,
         config_manager: ConfigManager | None = None,
         ics_service: ICSService | None = None,
         google_service: GoogleCalendarService | None = None,
@@ -197,35 +199,49 @@ class SmartPlannerBridge:
     ) -> None:
         self._lock = threading.RLock()
         self._window: Any | None = None
-        self._data_dir = data_dir
-        self._profile = profile
-        self._config_manager = config_manager or ConfigManager(data_dir=data_dir, profile=profile)
+        self._explicit_data_dir = Path(data_dir) if data_dir is not None else None
+        self._profile = normalize_profile_id(profile) if profile is not None else "default"
+        self._prompt_profile_on_launch = bool(prompt_profile_on_launch)
+        if self._explicit_data_dir is not None:
+            if (
+                config_manager is None
+                and self._profile != "default"
+                and self._explicit_data_dir.parent.name != "profiles"
+            ):
+                effective_data_dir: Path | None = self._explicit_data_dir / "profiles" / self._profile
+                effective_data_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                effective_data_dir = self._explicit_data_dir
+        else:
+            effective_data_dir = get_app_data_dir(profile=self._profile) if profile is not None else None
+        self._data_dir = effective_data_dir
+        self._config_manager = config_manager or ConfigManager(data_dir=effective_data_dir, profile=self._profile)
         self._config: AppConfig = self._config_manager.load()
 
         self._ics_service = ics_service or ICSService(
-            data_dir=data_dir,
+            data_dir=effective_data_dir,
             timezone=self._config.timezone,
             known_campuses=self._config.known_campuses,
         )
         self._google_service = google_service or GoogleCalendarService(
-            data_dir=data_dir,
+            data_dir=effective_data_dir,
             timezone=self._config.timezone,
             known_campuses=self._config.known_campuses,
         )
         self._transvilles_service = transvilles_service or TransvillesT1Service(
-            data_dir=data_dir,
+            data_dir=effective_data_dir,
             timezone=self._config.timezone,
         )
         self._appointment_service = appointment_service or AppointmentService(
-            data_dir=data_dir,
+            data_dir=effective_data_dir,
             timezone=self._config.timezone,
         )
         self._booking_automation = booking_automation or BookingAutomationService(
-            data_dir=data_dir,
+            data_dir=effective_data_dir,
             timezone=self._config.timezone,
         )
         self._drive_automation = drive_automation or DriveAutomationService(
-            data_dir=data_dir,
+            data_dir=effective_data_dir,
         )
         self._tasks_sync = tasks_sync
         self._custom_gemini_service = gemini_service
@@ -1046,6 +1062,8 @@ class SmartPlannerBridge:
                         "version": __version__,
                         "profile_id": self._config.profile_id,
                         "profile_ui": get_profile_ui_metadata(self._config.profile_id),
+                        "available_profiles": get_available_profiles(),
+                        "prompt_profile_on_launch": self._prompt_profile_on_launch,
                         "config": self._config.model_dump(mode="json"),
                         "theme_presets": THEME_PRESETS,
                         "store_presets": [s.model_dump(mode="json") for s in STORE_PRESETS],
@@ -1074,6 +1092,74 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de get_initial_state")
             return _err(f"Impossible de charger l'état initial : {exc}")
+
+    def switch_profile(self, profile_id: str) -> dict[str, Any]:
+        """Bascule à chaud vers un profil isolé (`matteo` ou `default` pour Chloé) avec ses propres données."""
+        try:
+            norm = normalize_profile_id(profile_id)
+            with self._lock:
+                if self._explicit_data_dir is not None:
+                    base_root = self._explicit_data_dir
+                    if base_root.parent.name == "profiles":
+                        base_root = base_root.parent.parent
+                    target_dir = base_root if norm == "default" else (base_root / "profiles" / norm)
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                else:
+                    target_dir = get_app_data_dir(profile=norm)
+
+                self._profile = norm
+                self._data_dir = target_dir
+                self._prompt_profile_on_launch = False
+                self._config_manager = ConfigManager(data_dir=target_dir, profile=norm)
+                self._config = self._config_manager.load()
+
+                self._ics_service = ICSService(
+                    data_dir=target_dir,
+                    timezone=self._config.timezone,
+                    known_campuses=self._config.known_campuses,
+                )
+                self._google_service = GoogleCalendarService(
+                    data_dir=target_dir,
+                    timezone=self._config.timezone,
+                    known_campuses=self._config.known_campuses,
+                )
+                self._transvilles_service = TransvillesT1Service(
+                    data_dir=target_dir,
+                    timezone=self._config.timezone,
+                )
+                self._appointment_service = AppointmentService(
+                    data_dir=target_dir,
+                    timezone=self._config.timezone,
+                )
+                self._booking_automation = BookingAutomationService(
+                    data_dir=target_dir,
+                    timezone=self._config.timezone,
+                )
+                self._drive_automation = DriveAutomationService(
+                    data_dir=target_dir,
+                )
+                self._tasks_sync = None
+
+                self._events = []
+                self._raw_events = []
+                self._dynamic_events = []
+                self._constraints = []
+                self._proposals = []
+                self._google_connected = False
+                self._google_email = None
+                self._google_calendars = []
+                self._voice_inbox_calendar_id = None
+                self._voice_inbox_tasks = []
+                self._proposal_inbox_event_ids = {}
+                self._has_synced_once = False
+                self._week_offset = 0
+                self._last_auto_imported_ics = None
+
+                logger.info("Changement de profil vers '%s' (%s).", norm, target_dir)
+                return self.get_initial_state(fast_boot=True)
+        except Exception as exc:
+            logger.exception("Erreur lors de switch_profile")
+            return _err(f"Impossible de changer de profil : {exc}")
 
     def refresh_agenda(self, week_offset: int | None = None) -> dict[str, Any]:
         """Recharge le `.ics` (auto-import `EDT/` + URL/cache) + Google Calendar et retourne le planning."""
@@ -4302,7 +4388,7 @@ class SmartPlannerBridge:
                 updated_cfg = self._config.model_copy(update=updated_fields)
                 self._config = self._config_manager.save(updated_cfg)
 
-                if match.inbox_event_id and self._google_connected and self._voice_inbox_calendar_id:
+                if match.inbox_event_id and self._google_service.is_authenticated() and self._voice_inbox_calendar_id:
                     try:
                         self._google_service.delete_event(self._voice_inbox_calendar_id, match.inbox_event_id)
                         self._voice_inbox_tasks = [
@@ -4358,7 +4444,7 @@ class SmartPlannerBridge:
                 remaining = [m for m in self._config.mobile_inbox if m.id != target]
                 updated_cfg = self._config.model_copy(update={"mobile_inbox": remaining})
                 self._config = self._config_manager.save(updated_cfg)
-                if match and match.inbox_event_id and self._google_connected and self._voice_inbox_calendar_id:
+                if match and match.inbox_event_id and self._google_service.is_authenticated() and self._voice_inbox_calendar_id:
                     try:
                         self._google_service.delete_event(self._voice_inbox_calendar_id, match.inbox_event_id)
                         self._voice_inbox_tasks = [
@@ -4401,18 +4487,37 @@ class SmartPlannerBridge:
                 if proposed is None:
                     return _err(msg)
 
+                tz = self._config.get_zoneinfo()
                 pushed_to_google = False
+                google_event_id: str | None = None
                 if self._google_service.is_authenticated():
-                    self._google_service.create_event(
+                    created = self._google_service.create_event(
                         proposed,
                         calendar_id=self._config.google_target_calendar_id,
                     )
                     pushed_to_google = True
-                    self._sync_events_internal()
-                else:
-                    # Ajout immédiat sur la grille locale si Google Calendar n'est pas connecté
-                    local_ev = proposed.to_calendar_event()
-                    self._events.append(local_ev)
+                    if isinstance(created, dict):
+                        google_event_id = str(created.get("id") or "").strip() or None
+
+                # Persister dans local_confirmed_events (en ligne ET hors-ligne) pour survivre au redémarrage
+                loc_now = LocalConfirmedEvent(
+                    title=proposed.title,
+                    start_iso=proposed.start.astimezone(tz).isoformat(),
+                    end_iso=proposed.end.astimezone(tz).isoformat(),
+                    description=proposed.description or proposed.rationale or "",
+                    category=proposed.category or "personnel",
+                    status="confirmed",
+                    synced_google=pushed_to_google,
+                    google_event_id=google_event_id,
+                    google_calendar_id=self._config.google_target_calendar_id if pushed_to_google else None,
+                    task_id=task.id,
+                    original_task_text=task.raw_text,
+                    original_duration_minutes=task.duration_minutes or proposed.duration_minutes,
+                    original_due_date=task.due_date,
+                    original_importance=task.importance,
+                    placed_minutes=proposed.duration_minutes,
+                )
+                updated_locals = [*list(self._config.local_confirmed_events), loc_now]
 
                 # Marquer la tâche comme terminée dans `todo_tasks` si elle y figure
                 updated_todos = [
@@ -4422,9 +4527,18 @@ class SmartPlannerBridge:
                     for t in self._config.todo_tasks
                 ]
                 self._config = self._config_manager.save(
-                    self._config.model_copy(update={"todo_tasks": updated_todos})
+                    self._config.model_copy(
+                        update={
+                            "local_confirmed_events": updated_locals,
+                            "todo_tasks": updated_todos,
+                        }
+                    )
                 )
-                agenda = self._build_agenda_payload()
+                if pushed_to_google:
+                    agenda = self._sync_events_internal()
+                else:
+                    self._events = self._merge_local_confirmed_events(self._events, tz)
+                    agenda = self._build_agenda_payload()
 
                 return _ok(
                     {

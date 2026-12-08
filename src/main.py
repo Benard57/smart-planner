@@ -47,11 +47,16 @@ def _parse_cli_profile(argv: list[str] | None = None) -> str | None:
 
 def main() -> None:
     """Initialise les journaux et lance l'interface desktop SmartPlanner."""
-    profile_id = _parse_cli_profile() or resolve_local_profile_id()
+    cli_profile = _parse_cli_profile()
+    profile_id = cli_profile or resolve_local_profile_id()
     data_dir = get_app_data_dir(profile=profile_id)
     logger = setup_logging(level=logging.INFO, data_dir=data_dir)
     logger.info("Démarrage de SmartPlanner (pywebview, profil=%s, data_dir=%s).", profile_id, data_dir)
-    launch_app(data_dir=data_dir, profile=profile_id)
+    launch_app(
+        data_dir=None,
+        profile=profile_id,
+        prompt_profile_on_launch=(cli_profile is None),
+    )
 
 
 if __name__ == "__main__":

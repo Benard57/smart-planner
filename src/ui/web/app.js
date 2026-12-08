@@ -25,6 +25,8 @@
     settingsSubtab: "appearance",
     weekDrawerUserToggled: false,
     profileUi: null,
+    availableProfiles: [],
+    isSwitchingProfile: false,
     config: null,
     googleConnected: false,
     googleEmail: null,
@@ -2220,24 +2222,38 @@
 
   function renderTransportSummary() {
     const t = (state.config && state.config.transport) || {};
+    const c = (state.config && state.config.constraints) || {};
+    const ui = state.profileUi || {};
+    const isMatteo = ui.profile_id === "matteo";
     const homeAddr = t.home_address || "14 rue Jean Bernier, Valenciennes";
     const stopName = t.nearest_tram_stop || "Nungesser";
     const walkToStop = t.walk_to_tram_minutes ?? 9;
     const rideMin = t.tram_ride_minutes ?? 9;
     const campusWalk = t.campus_walk_minutes ?? 4;
     const commuteMode = t.commute_mode || "tram";
+    const walkByDest = t.walk_minutes_by_destination || {};
+    const walkCarpeaux = walkByDest.carpeaux ?? 8;
+    const walkClaudin = walkByDest.claudin_lejeune ?? 15;
     const totalDoor = walkToStop + rideMin + campusWalk;
 
     const shortHome = homeAddr.split(",")[0].trim() || homeAddr;
     if ($("home-address-pill")) $("home-address-pill").textContent = homeAddr;
     if ($("home-commute-pill")) {
-      if (commuteMode === "walk") {
-        $("home-commute-pill").textContent = "Trajet à pied (Carpeaux / Claudin Le Jeune)";
-      } else if (commuteMode === "auto") {
-        $("home-commute-pill").textContent = `Tram ${stopName} (${totalDoor} min) ou à pied selon le bâtiment`;
+      if (isMatteo || commuteMode === "auto") {
+        $("home-commute-pill").textContent =
+          `Carpeaux : ${walkCarpeaux} min à pied · Claudin Lejeune : ${walkClaudin} min à pied · Tram ${stopName} à ${walkToStop} min`;
+      } else if (commuteMode === "walk") {
+        $("home-commute-pill").textContent =
+          `À pied : Carpeaux (${walkCarpeaux} min) · Claudin Lejeune (${walkClaudin} min)`;
       } else {
         $("home-commute-pill").textContent = `${totalDoor} min porte-à-porte (${walkToStop}m + ${rideMin}m tram + ${campusWalk}m)`;
       }
+    }
+    if ($("home-noisy-rule-desc")) {
+      const noisyStart = c.noisy_task_start || "09:00";
+      const noisyEnd = c.noisy_task_end || "20:00";
+      $("home-noisy-rule-desc").innerHTML =
+        `Autorisées entre <strong>${escapeHtml(noisyStart)}</strong> et <strong>${escapeHtml(noisyEnd)}</strong> (aspirateur, bricolage, appels).`;
     }
     if ($("opt-grocery-departure-home")) {
       $("opt-grocery-departure-home").textContent = `Départ : ${shortHome}`;
@@ -2247,12 +2263,28 @@
       $("transit-step-stop").innerHTML = `Arrêt ${escapeHtml(stopName)} <strong>(${escapeHtml(walkToStop)} min à pied)</strong>`;
     }
     if ($("transit-step-ride")) {
-      $("transit-step-ride").innerHTML = commuteMode === "walk"
-        ? `À pied <strong>(selon bâtiment)</strong>`
+      $("transit-step-ride").innerHTML = (isMatteo || commuteMode === "auto" || commuteMode === "walk")
+        ? `À pied : Carpeaux <strong>(${escapeHtml(walkCarpeaux)} min)</strong> · Claudin Lejeune <strong>(${escapeHtml(walkClaudin)} min)</strong>`
         : `Tram T1 / T2 <strong>(${escapeHtml(rideMin)} min)</strong>`;
     }
     if ($("transit-step-campus")) {
-      $("transit-step-campus").innerHTML = `Campus Mont Houy INSA <strong>(${escapeHtml(campusWalk)} min)</strong>`;
+      $("transit-step-campus").innerHTML = (isMatteo || commuteMode === "auto" || commuteMode === "walk")
+        ? `ou Tram T1 / T2 depuis ${escapeHtml(stopName)} <strong>(${escapeHtml(rideMin)} min)</strong>`
+        : `Campus Mont Houy INSA <strong>(${escapeHtml(campusWalk)} min)</strong>`;
+    }
+    const selClaudin = $("sel-mode-claudin");
+    if (selClaudin) {
+      const walkOpt = selClaudin.querySelector('option[value="walk"]');
+      const tramOpt = selClaudin.querySelector('option[value="tram"]');
+      if (walkOpt) walkOpt.textContent = `À pied (${walkClaudin} min)`;
+      if (tramOpt) tramOpt.textContent = `En tram depuis ${stopName} (T1 / T2)`;
+    }
+    const selCarpeaux = $("sel-mode-carpeaux");
+    if (selCarpeaux) {
+      const walkOpt = selCarpeaux.querySelector('option[value="walk"]');
+      const tramOpt = selCarpeaux.querySelector('option[value="tram"]');
+      if (walkOpt) walkOpt.textContent = `À pied (${walkCarpeaux} min)`;
+      if (tramOpt) tramOpt.textContent = `En tram depuis ${stopName} (T1 / T2)`;
     }
     if ($("transport-dest-modes-row")) {
       $("transport-dest-modes-row").classList.toggle("hidden", commuteMode !== "auto");
@@ -2265,9 +2297,38 @@
 
     const brandSub = document.querySelector(".brand-sub");
     if (brandSub) {
-      brandSub.textContent = ui.profile_id && ui.profile_id !== "default" && ui.profile_label
+      brandSub.textContent = ui.profile_label
         ? `Assistant planning · ${ui.profile_label}`
         : "Assistant planning";
+    }
+    if ($("sidebar-profile-label")) {
+      $("sidebar-profile-label").textContent = `Profil : ${ui.profile_label || "Chloé"}`;
+    }
+
+    const showPermanent = ui.show_permanent_recurring_rules !== false;
+    if ($("settings-permanent-rules-block")) {
+      $("settings-permanent-rules-block").classList.toggle("hidden", !showPermanent);
+    }
+    if ($("settings-habits-subblock")) {
+      $("settings-habits-subblock").classList.toggle("recurring-subblock-divider", showPermanent);
+    }
+    if ($("settings-recurring-card-title") && ui.recurring_card_title) {
+      $("settings-recurring-card-title").textContent = ui.recurring_card_title;
+    }
+    if ($("btn-sync-dynamic-rules")) {
+      $("btn-sync-dynamic-rules").classList.toggle("hidden", !showPermanent);
+    }
+    if ($("btn-planning-permanent-rules")) {
+      $("btn-planning-permanent-rules").classList.toggle("hidden", !showPermanent);
+    }
+    if ($("btn-planning-sync-dynamic")) {
+      $("btn-planning-sync-dynamic").classList.toggle("hidden", !showPermanent);
+    }
+    if ($("quick-menu-recurring-item")) {
+      $("quick-menu-recurring-item").classList.toggle("hidden", !showPermanent);
+    }
+    if ($("transit-section-desc") && ui.transit_desc) {
+      $("transit-section-desc").textContent = ui.transit_desc;
     }
 
     if ($("task-input") && ui.task_placeholder) {
@@ -2347,6 +2408,128 @@
     }
     renderTransportSummary();
     renderProactiveAppointments();
+    renderProfilePickerModal();
+  }
+
+  function renderProfilePickerModal() {
+    const grid = $("profile-picker-grid");
+    if (!grid) return;
+    const currentId = (state.profileUi && state.profileUi.profile_id) || "default";
+    const profiles = (Array.isArray(state.availableProfiles) && state.availableProfiles.length > 0)
+      ? state.availableProfiles
+      : [
+          { id: "matteo", label: "Mattéo", subtitle: "14 Rue Michel Moriamez · Aulnoy-lez-Valenciennes" },
+          { id: "default", label: "Chloé", subtitle: "14 rue Jean Bernier · Valenciennes" },
+        ];
+    grid.innerHTML = profiles
+      .map((p) => {
+        const isCurrent = p.id === currentId;
+        const btnCls = isCurrent ? "btn btn-primary profile-choice-btn active" : "btn btn-secondary profile-choice-btn";
+        const badge = isCurrent ? " · Actif" : "";
+        return `
+          <button
+            class="${btnCls}"
+            type="button"
+            data-profile-id="${escapeHtml(p.id)}"
+            ${state.isSwitchingProfile ? "disabled" : ""}
+          >
+            <span class="profile-choice-name">${escapeHtml(p.label)}${badge}</span>
+            <span class="profile-choice-sub">${escapeHtml(p.subtitle || "")}</span>
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  function openProfilePickerModal(allowClose = true) {
+    const bd = $("profile-launch-backdrop");
+    if (!bd) return;
+    renderProfilePickerModal();
+    const closeBtn = $("btn-profile-modal-close");
+    if (closeBtn) closeBtn.classList.toggle("hidden", !allowClose);
+    bd.classList.remove("hidden");
+  }
+
+  function closeProfilePickerModal() {
+    const bd = $("profile-launch-backdrop");
+    if (bd) bd.classList.add("hidden");
+  }
+
+  async function handleSwitchProfile(profileId) {
+    if (state.isSwitchingProfile) return;
+    const currentId = (state.profileUi && state.profileUi.profile_id) || "default";
+    if (profileId === currentId) {
+      closeProfilePickerModal();
+      return;
+    }
+    state.isSwitchingProfile = true;
+    renderProfilePickerModal();
+    try {
+      const initData = await callApi("switch_profile", profileId);
+      state.weekOffset = 0;
+      state.tasks = [];
+      state.ideaNotes = [];
+      state.mobileInbox = [];
+      state.editingTaskId = null;
+      state.proposals = [];
+      state.unscheduledTasks = [];
+      state.partyNotes = [];
+      state.assistantSummary = "";
+      state.fallbackUsed = false;
+      state.fallbackReason = "";
+      state.groceryPlan = null;
+      state.mealPreviewItems = [];
+      state.mealPreviewSummary = "";
+      state.appointmentMatches = [];
+      state.bannerAppointmentMatch = null;
+      state.voiceInboxTasks = [];
+      state.dismissedInboxIds = new Set();
+      state.proactiveAppointments = [];
+      state.routines = [];
+
+      state.config = initData.config;
+      state.profileUi = initData.profile_ui || null;
+      state.availableProfiles = initData.available_profiles || state.availableProfiles;
+      state.themePresets = initData.theme_presets || state.themePresets;
+      state.googleConnected = Boolean(initData.google_connected);
+      state.googleEmail = initData.google_email || null;
+      state.calendars = initData.calendars || [];
+
+      populateSettingsForm(state.config);
+      if (initData.agenda) {
+        applyAgendaPayload(initData.agenda);
+      }
+      applyProfileUi();
+      renderTasksList();
+      renderProposalsList();
+      renderGroceryQuickAdds();
+      renderGroceryPlan();
+      renderRoutinesPanel();
+      renderOverviewPanel();
+      renderSidebarStatus();
+      closeProfilePickerModal();
+
+      const lbl = (state.profileUi && state.profileUi.profile_label) || profileId;
+      showToast(`Profil « ${lbl} » chargé (données isolées).`, "success", 3200);
+
+      if (initData.sync_pending) {
+        callApi("refresh_agenda", state.weekOffset)
+          .then((freshAgenda) => {
+            if (freshAgenda) {
+              applyAgendaPayload(freshAgenda);
+              renderSettingsGoogleStatus();
+            }
+          })
+          .catch(() => {
+            renderSidebarStatus();
+          });
+      }
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isSwitchingProfile = false;
+      renderProfilePickerModal();
+    }
   }
 
   function handlePickFlexibleActivity(flexId) {
@@ -3133,9 +3316,14 @@
 
   const GROCERY_HISTORY_KEY = "smartplanner_grocery_history_v1";
 
+  function getGroceryHistoryKey() {
+    const pid = state.profileUi && state.profileUi.profile_id;
+    return pid && pid !== "default" ? `${GROCERY_HISTORY_KEY}_${pid}` : GROCERY_HISTORY_KEY;
+  }
+
   function loadGroceryHistory() {
     try {
-      const raw = window.localStorage.getItem(GROCERY_HISTORY_KEY);
+      const raw = window.localStorage.getItem(getGroceryHistoryKey());
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed.filter((x) => x && x.name) : [];
@@ -3170,7 +3358,7 @@
       .sort((a, b) => (Number(b.count || 0) - Number(a.count || 0)) || (Number(b.lastUsed || 0) - Number(a.lastUsed || 0)))
       .slice(0, 20);
     try {
-      window.localStorage.setItem(GROCERY_HISTORY_KEY, JSON.stringify(trimmed));
+      window.localStorage.setItem(getGroceryHistoryKey(), JSON.stringify(trimmed));
     } catch (_e) {
       // Ignore storage quota errors
     }
@@ -4157,7 +4345,7 @@
     if (ev.category === "commute") return true;
     const t = String(ev.display_title || ev.title || "");
     if (/\b(sncf|tgv|inoui|ouigo|ter|train|lorraine\s+tgv|lille\s+europe)\b/i.test(t)) return false;
-    return /\b(tram|trajet|marche|nungesser|transvilles)\b/i.test(t);
+    return /\b(tram|trajet|marche|nungesser|chemin\s+vert|transvilles)\b/i.test(t);
   }
 
   function extractEventRoomAndIcs(ev) {
@@ -5275,7 +5463,7 @@
           </div>
           <div class="field">
             <label for="qm-mob-store">Magasin (courses)</label>
-            <input type="text" id="qm-mob-store" class="input" value="${escapeHtml(item.store || "E.Leclerc Express")}" />
+            <input type="text" id="qm-mob-store" class="input" value="${escapeHtml(item.store || (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name) || (state.profileUi && state.profileUi.grocery_default_store) || "E.Leclerc Express")}" />
           </div>
         </div>
         <div class="quick-modal-footer">
@@ -5291,6 +5479,10 @@
       q("#qm-mob-validate").addEventListener("click", async () => {
         const chosenKind = q("#qm-mob-kind").value;
         const chosenDate = q("#qm-mob-date").value || null;
+        const defaultMobStore =
+          (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name)
+            || (state.profileUi && state.profileUi.grocery_default_store)
+            || "E.Leclerc Express";
         const overrides = {
           kind: chosenKind,
           title: (q("#qm-mob-title").value || "").trim() || item.title,
@@ -5299,7 +5491,7 @@
           start_time: q("#qm-mob-time").value || null,
           duration_minutes: q("#qm-mob-dur").value ? parseInt(q("#qm-mob-dur").value, 10) : null,
           quantity: (q("#qm-mob-qty").value || "").trim(),
-          store: (q("#qm-mob-store").value || "").trim() || "E.Leclerc Express",
+          store: (q("#qm-mob-store").value || "").trim() || defaultMobStore,
         };
         await handleValidateMobileCapture(item.id, overrides);
         closeQuickModal();
@@ -6208,6 +6400,27 @@
       btn.addEventListener("click", () => navigate(btn.dataset.view));
     });
     $("sidebar-status-card").addEventListener("click", () => navigate("settings", "agenda"));
+    if ($("btn-switch-profile")) {
+      $("btn-switch-profile").addEventListener("click", () => openProfilePickerModal(true));
+    }
+    if ($("btn-profile-modal-close")) {
+      $("btn-profile-modal-close").addEventListener("click", closeProfilePickerModal);
+    }
+    if ($("profile-launch-backdrop")) {
+      $("profile-launch-backdrop").addEventListener("click", (ev) => {
+        if (ev.target === $("profile-launch-backdrop")) {
+          closeProfilePickerModal();
+        }
+      });
+    }
+    if ($("profile-picker-grid")) {
+      $("profile-picker-grid").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-profile-id]");
+        if (btn && btn.dataset.profileId) {
+          handleSwitchProfile(btn.dataset.profileId);
+        }
+      });
+    }
     $("btn-planning-open-settings").addEventListener("click", () => navigate("settings", "agenda"));
     $("btn-refresh-agenda").addEventListener("click", () => refreshAgenda(false));
 
@@ -7281,6 +7494,7 @@
       if (ev.key === "Escape") {
         closeGlobalQuickMenu();
         closeQuickModal();
+        closeProfilePickerModal();
         closeAllEventMenus();
         const dlPop = $("task-deadline-popover");
         if (dlPop) dlPop.classList.add("hidden");
@@ -7418,6 +7632,7 @@
       const initData = await callApi("get_initial_state", true);
       state.config = initData.config;
       state.profileUi = initData.profile_ui || null;
+      state.availableProfiles = initData.available_profiles || [];
       state.themePresets = initData.theme_presets || {};
       state.googleConnected = Boolean(initData.google_connected);
       state.googleEmail = initData.google_email || null;
@@ -7427,9 +7642,13 @@
       }
       populateSettingsForm(state.config);
       applyProfileUi();
+      renderGroceryQuickAdds();
       setTasksSubtab(restoreSubtabSession("tasks", "todo"));
       setGroceriesSubtab(restoreSubtabSession("groceries", "list"));
       setSettingsSubtab(restoreSubtabSession("settings", "appearance"));
+      if (initData.prompt_profile_on_launch) {
+        openProfilePickerModal(true);
+      }
       if (initData.auto_imported_ics && initData.auto_imported_ics.file_name) {
         showToast(
           `Emploi du temps importé automatiquement (${initData.auto_imported_ics.file_name})`,

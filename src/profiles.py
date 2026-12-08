@@ -20,13 +20,33 @@ from src.models import (
 )
 from src.paths import normalize_profile_id
 
+MATTEO_HOME_ADDRESS = "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+MATTEO_PARENTS_ADDRESS = "4 rue Saint-Rémy, 54700 Maidières"
+MATTEO_TRAIN_ROUTE = "Lille Europe – Lorraine TGV"
+
+
+def get_available_profiles() -> list[dict[str, str]]:
+    """Retourne les profils sélectionnables au lancement et depuis la barre latérale."""
+    return [
+        {
+            "id": "matteo",
+            "label": "Mattéo",
+            "subtitle": "14 Rue Michel Moriamez · Chemin Vert (tram ou à pied)",
+        },
+        {
+            "id": "default",
+            "label": "Chloé",
+            "subtitle": "14 rue Jean Bernier · Nungesser (Tram T1/T2)",
+        },
+    ]
+
 
 def default_matteo_stores() -> list[GroceryStore]:
-    """Magasins prioritaires pour Mattéo : E.Leclerc (12 rue Michel Moriamé, en bas de chez lui), Auchan, Picard."""
+    """Magasins correspondant uniquement à l'usage de Mattéo : E.Leclerc, Auchan, Picard."""
     return [
         GroceryStore(
             name="E.Leclerc",
-            area="12 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes (Auto-clé / Drive, en bas de chez moi)",
+            area="12 Rue Michel Moriamez, Aulnoy-lez-Valenciennes (Auto-clé / Drive, en bas de chez moi)",
             lat=50.334,
             lon=3.520,
             avg_shop_minutes=12,
@@ -45,27 +65,6 @@ def default_matteo_stores() -> list[GroceryStore]:
             lon=3.518,
             avg_shop_minutes=10,
         ),
-        GroceryStore(
-            name="Otera",
-            area="Aulnoy-lez-Valenciennes (Zone Mont Houy)",
-            lat=50.324,
-            lon=3.516,
-            avg_shop_minutes=15,
-        ),
-        GroceryStore(
-            name="Carrefour City",
-            area="Valenciennes Centre (Place d'Armes)",
-            lat=50.357,
-            lon=3.523,
-            avg_shop_minutes=12,
-        ),
-        GroceryStore(
-            name="Lidl",
-            area="Valenciennes / Saint-Waast (Rue Ernest Macarez)",
-            lat=50.359,
-            lon=3.503,
-            avg_shop_minutes=15,
-        ),
     ]
 
 
@@ -81,16 +80,21 @@ def build_profile_config(profile_id: str | None = None) -> AppConfig:
             auto_sync_to_google=True,
             auto_sync_ics_to_google=True,
             google_ics_sync_calendar_id="primary",
+            course_start_grace_minutes=8,
             show_dismissed_courses=True,
-            constraints=ConstraintsConfig(commute_minutes=11),
+            constraints=ConstraintsConfig(
+                commute_minutes=8,
+                noisy_task_start="09:00",
+                noisy_task_end="23:00",
+            ),
             transport=TransportConfig(
                 enabled=True,
-                home_address="14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes",
+                home_address=MATTEO_HOME_ADDRESS,
                 tram_line="T1",
                 nearest_tram_stop="Chemin Vert",
                 campus_stop="Campus Mont Houy",
-                walk_to_tram_minutes=3,
-                campus_walk_minutes=4,
+                walk_to_tram_minutes=2,
+                campus_walk_minutes=3,
                 tram_ride_minutes=2,
                 commute_mode="auto",
                 destination_modes={
@@ -98,17 +102,19 @@ def build_profile_config(profile_id: str | None = None) -> AppConfig:
                     "claudin_lejeune": "tram",
                 },
                 walk_minutes_by_destination={
-                    "carpeaux": 11,
-                    "claudin_lejeune": 16,
-                    "default": 12,
+                    "carpeaux": 8,
+                    "claudin_lejeune": 15,
+                    "default": 10,
                 },
-                parents_home_address="4 rue Saint-Rémy, 54700 Maidières",
-                main_train_route="Lille Europe – Lorraine TGV",
+                parents_home_address=MATTEO_PARENTS_ADDRESS,
+                main_train_route=MATTEO_TRAIN_ROUTE,
                 home_lat=50.334,
                 home_lon=3.520,
             ),
             favorite_stores=default_matteo_stores(),
             last_drive_provider="E.Leclerc Drive",
+            dynamic_rules=[],
+            recurring_dynamic_events=[],
             routines=[
                 RoutineHabit(
                     id="matteo-clarinette",
@@ -137,6 +143,7 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
         return {
             "profile_id": "matteo",
             "profile_label": "Mattéo",
+            "show_permanent_recurring_rules": False,
             "task_placeholder": "Ex : Réviser le partiel 2h avant jeudi, séance gaming 1h30 ce soir ou session MOO entre potes",
             "task_examples": [
                 "Réviser le partiel 2h avant jeudi",
@@ -169,21 +176,8 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
                     "hint": "À placer sur un créneau libre",
                 },
             ],
-            "recurring_preset": {
-                "button_label": "+ Clarinette / Répétition banda",
-                "title": "Clarinette (répétition banda)",
-                "days_of_week": [4],
-                "duration_minutes": 120,
-                "anchor_mode": "fixed_time",
-                "offset_minutes": 0,
-                "fallback_start_time": "19:30",
-                "location": "Banda",
-                "description": "Répétition banda à garder sous la main",
-            },
-            "recurring_desc": "Créneaux permanents ancrés sur ton EDT ou à heure fixe (ex. répétition banda / clarinette) et habitudes.",
-            "recurring_title_placeholder": "Ex : Clarinette (répétition banda)",
-            "quick_recurring_sub": "Créneau permanent (ex. Clarinette / banda)",
-            "planning_permanent_btn_label": "Créneaux permanents (ex. Clarinette / banda)",
+            "recurring_card_title": "Habitudes récurrentes",
+            "recurring_desc": "Suivi quotidien de tes habitudes (ex. Clarinette / banda), sans créneaux permanents imposés.",
             "routine_placeholder": "Ex : Clarinette (banda), Lire 15 min...",
             "grocery_default_store": "E.Leclerc",
             "grocery_placeholder": "Article ou action (ex : Poulet, Pâtes, Drive E.Leclerc en bas…)",
@@ -193,11 +187,13 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
             "appointment_provider_placeholder": "Ex : Cabinet / Coiffeur Valenciennes",
             "default_drive_provider": "E.Leclerc Drive",
             "apple_calendar_hint": "Les événements et cours synchronisés sur ton Google Calendar remontent automatiquement sur ton iPhone / Calendrier Apple.",
+            "transit_desc": "Trajets depuis le 14 Rue Michel Moriamez : arrêt Chemin Vert à 2 min à pied (Tram T1/T2), ou à pied (8 min Carpeaux, 15 min Claudin Lejeune).",
         }
 
     return {
         "profile_id": "default",
-        "profile_label": "Défaut",
+        "profile_label": "Chloé",
+        "show_permanent_recurring_rules": True,
         "task_placeholder": "Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain",
         "task_examples": [
             "Finir le compte-rendu de TP 1h30 avant jeudi",
@@ -205,6 +201,7 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
             "Préparer ma présentation 2h avant vendredi",
         ],
         "flexible_activities": [],
+        "recurring_card_title": "Récurrents",
         "recurring_preset": {
             "button_label": "+ Cours Complétude avec Louanne (Lun +30m)",
             "title": "Cours Complétude avec Louanne",
@@ -229,4 +226,5 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
         "appointment_provider_placeholder": "Ex : Institut Valenciennes",
         "default_drive_provider": "Picnic",
         "apple_calendar_hint": "",
+        "transit_desc": "Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.",
     }

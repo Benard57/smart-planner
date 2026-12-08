@@ -4857,3 +4857,42 @@ select.input {
   align-items: center;
   gap: 6px;
 }
+
+/* Sélecteur de profil (lancement + barre latérale) : variables de thème uniquement */
+.sidebar-profile-btn {
+  margin-bottom: 8px;
+  justify-content: center;
+}
+
+.profile-launch-modal {
+  max-width: 480px;
+}
+
+.profile-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.profile-choice-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  text-align: left;
+  height: auto;
+  white-space: normal;
+}
+
+.profile-choice-name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.profile-choice-sub {
+  font-size: 12px;
+  opacity: 0.85;
+  line-height: 1.35;
+}

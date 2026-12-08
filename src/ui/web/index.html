@@ -95,6 +95,10 @@
 
       <div class="sidebar-spacer"></div>
 
+      <button class="btn btn-ghost btn-full sidebar-profile-btn" id="btn-switch-profile" type="button" title="Changer de profil (Mattéo / Chloé)">
+        <span id="sidebar-profile-label">Profil : Chloé</span>
+      </button>
+
       <button class="btn btn-secondary btn-full" id="btn-refresh-agenda" type="button">
         <svg class="icon spin-target" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
@@ -156,7 +160,7 @@
             <span class="quick-menu-title">Article de courses</span>
             <span class="quick-menu-sub">Nom de l'article et rayon</span>
           </button>
-          <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="recurring">
+          <button class="quick-menu-item" id="quick-menu-recurring-item" type="button" role="menuitem" data-quick-action="recurring">
             <span class="quick-menu-title">Récurrent</span>
             <span class="quick-menu-sub" id="quick-menu-recurring-sub">Créneau permanent (ex. Louanne le lundi)</span>
           </button>
@@ -1254,7 +1258,7 @@
             <div class="card settings-card" id="card-dynamic-rules">
               <div class="card-head-row">
                 <div>
-                  <h2>Récurrents</h2>
+                  <h2 id="settings-recurring-card-title">Récurrents</h2>
                   <p class="card-desc" id="settings-recurring-desc">
                     Cours permanents ancrés sur ton EDT (ex. <strong>Cours Complétude avec Louanne</strong> chaque lundi après le dernier cours) et habitudes récurrentes.
                   </p>
@@ -1264,7 +1268,7 @@
                 </button>
               </div>
 
-              <div class="recurring-subblock">
+              <div class="recurring-subblock" id="settings-permanent-rules-block">
                 <div class="recurring-subblock-head">
                   <h3>Cours &amp; créneaux permanents</h3>
                   <button class="btn btn-dynamic-soft btn-sm" id="btn-settings-quick-louanne" type="button">
@@ -1323,7 +1327,7 @@
                 <p class="hint-text" id="dynamic-occurrences-summary"></p>
               </div>
 
-              <div class="recurring-subblock recurring-subblock-divider">
+              <div class="recurring-subblock recurring-subblock-divider" id="settings-habits-subblock">
                 <div class="recurring-subblock-head">
                   <h3>Habitudes récurrentes</h3>
                   <button class="btn btn-ghost btn-sm" id="btn-settings-open-routines-week" type="button">
@@ -1377,7 +1381,7 @@
                 </div>
                 <div class="field">
                   <label>Temps de trajet campus</label>
-                  <div class="readonly-info-pill" id="home-commute-pill">22 min porte-à-porte (9m + 9m tram + 4m)</div>
+                  <div class="readonly-info-pill" id="home-commute-pill">Trajet domicile → campus selon le profil</div>
                 </div>
                 <div class="field">
                   <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
@@ -1395,7 +1399,7 @@
                 <div class="transport-rule-row">
                   <div class="transport-rule-body">
                     <div class="transport-rule-title">Tâches bruyantes</div>
-                    <div class="transport-rule-desc">Autorisées entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
+                    <div class="transport-rule-desc" id="home-noisy-rule-desc">Autorisées entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
                   </div>
                 </div>
                 <div class="transport-rule-row">
@@ -1414,7 +1418,7 @@
               <div class="card-head-row">
                 <div>
                   <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
-                  <p class="card-desc">Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.</p>
+                  <p class="card-desc" id="transit-section-desc">Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.</p>
                 </div>
                 <label class="toggle-control">
                   <input type="checkbox" id="toggle-tram-enabled" checked />
@@ -1436,7 +1440,7 @@
               <div class="form-grid-3 transport-options-grid">
                 <div class="field">
                   <label for="input-transport-home-address">Domicile semaine</label>
-                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes" />
+                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes" />
                 </div>
                 <div class="field">
                   <label for="sel-transport-commute-mode">Mode de trajet campus</label>
@@ -1564,6 +1568,20 @@
       <button class="icon-btn" id="btn-close-free-slot-popover" type="button" title="Fermer">✕</button>
     </div>
     <div class="free-slot-popover-list" id="free-slot-popover-list"></div>
+  </div>
+
+  <!-- Modale de choix de profil au lancement / changement rapide (Mattéo / Chloé) -->
+  <div class="quick-modal-backdrop hidden" id="profile-launch-backdrop" role="dialog" aria-modal="true" aria-labelledby="profile-launch-title">
+    <div class="card quick-modal profile-launch-modal" id="profile-launch-modal">
+      <div class="quick-modal-header">
+        <div>
+          <h2 id="profile-launch-title">Choisir un profil</h2>
+          <p class="card-desc" style="margin: 4px 0 0;">Chaque profil dispose de sa propre configuration, de son agenda Google et de son EDT.</p>
+        </div>
+        <button class="icon-btn" id="btn-profile-modal-close" type="button" title="Fermer">✕</button>
+      </div>
+      <div class="profile-picker-grid" id="profile-picker-grid"></div>
+    </div>
   </div>
 
   <!-- Toast notification flottant -->

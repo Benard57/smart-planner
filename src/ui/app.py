@@ -109,13 +109,18 @@ def launch_app(
     debug: bool = False,
     data_dir: Path | None = None,
     profile: str | None = None,
+    prompt_profile_on_launch: bool = False,
 ) -> None:
     """Initialise le pont Python/JS et ouvre la fenêtre native Edge WebView2 sans flash de thème."""
     index_path = get_web_index_path()
     if not index_path.is_file():
         raise FileNotFoundError(f"Interface web introuvable : {index_path}")
 
-    bridge = SmartPlannerBridge(data_dir=data_dir, profile=profile)
+    bridge = SmartPlannerBridge(
+        data_dir=data_dir,
+        profile=profile,
+        prompt_profile_on_launch=prompt_profile_on_launch,
+    )
     theme_key, bg_color, is_dark = get_theme_window_appearance(
         getattr(bridge._config, "ui_theme", DEFAULT_UI_THEME)
     )

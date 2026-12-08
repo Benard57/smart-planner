@@ -561,10 +561,10 @@ def _resolve_walk_minutes(transport: TransportConfig | None, dest_key: str) -> i
         if "default" in transport.walk_minutes_by_destination:
             return max(1, int(transport.walk_minutes_by_destination["default"]))
     if dest_key == "carpeaux":
-        return 11
+        return 8
     if dest_key == "claudin_lejeune":
-        return 16
-    return 12
+        return 15
+    return 10
 
 
 def _build_commute_blocks(
@@ -2084,6 +2084,8 @@ def _is_interval_allowed_for_task(
     task_text_override: str = "",
     weekend_tracker: _WeekendBudgetTracker | None = None,
     pre_course_deadlines: Sequence[datetime] = (),
+    noisy_earliest: time = NOISY_TASK_EARLIEST_START,
+    noisy_latest: time = NOISY_TASK_LATEST_END,
 ) -> tuple[bool, str | None]:
     """Vérifie les contraintes explicites de `task`, les horaires commerces/bruit/21h30, le domicile et la marge avant cours."""
     check_text = task.raw_text if task is not None else task_text_override
@@ -2093,15 +2095,19 @@ def _is_interval_allowed_for_task(
     needs_home = is_home_required_task(check_text, task=task)
     explicit_weekday = task.preferred_weekday if task is not None else None
 
-    # Plafond horaire strict à 21h30 pour toute tâche planifiée (hors soirées/événements festifs)
+    # Plafond horaire strict à 21h30 pour toute tâche planifiée (hors soirées, et étendu si plage bruit > 21h30)
+    latest_end_cap = max(DEFAULT_LATEST_TASK_END, noisy_latest) if is_noisy else DEFAULT_LATEST_TASK_END
     if not is_party:
-        if end.date() > start.date() or end.time() > DEFAULT_LATEST_TASK_END:
-            return False, "les tâches planifiées doivent se terminer au plus tard à 21h30"
+        if end.date() > start.date() or end.time() > latest_end_cap:
+            return False, f"les tâches planifiées doivent se terminer au plus tard à {latest_end_cap.strftime('%Hh%M')}"
 
-    # Tâches bruyantes / bricolage : strictement entre 09h00 et 20h00
+    # Tâches bruyantes / bricolage : strictement dans [noisy_earliest, noisy_latest]
     if is_noisy:
-        if start.time() < NOISY_TASK_EARLIEST_START or end.time() > NOISY_TASK_LATEST_END:
-            return False, "les tâches bruyantes ou de bricolage sont limitées à 09h00–20h00"
+        if start.time() < noisy_earliest or end.time() > noisy_latest:
+            return (
+                False,
+                f"les tâches bruyantes ou de bricolage sont limitées à {noisy_earliest.strftime('%Hh%M')}–{noisy_latest.strftime('%Hh%M')}",
+            )
 
     if is_shop:
         if start.weekday() == 6:
@@ -2184,6 +2190,8 @@ def _find_nearest_relocation(
     min_start: datetime | None = None,
     use_smart_preferences: bool = False,
     pre_course_deadlines: Sequence[datetime] = (),
+    noisy_earliest: time = NOISY_TASK_EARLIEST_START,
+    noisy_latest: time = NOISY_TASK_LATEST_END,
 ) -> tuple[str, datetime, datetime] | None:
     """Trouve le créneau libre valide le plus proche pouvant accueillir `duration` en respectant toutes les contraintes."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -2223,15 +2231,16 @@ def _find_nearest_relocation(
         tz_local = effective_sub_s.tzinfo
         day_d = effective_sub_s.date()
 
-        # Plafond horaire strict à 21h30 (hors soirées)
+        # Plafond horaire strict (21h30 par défaut, ou étendu si plage bruit > 21h30)
         if not is_party:
-            day_latest = datetime.combine(day_d, DEFAULT_LATEST_TASK_END, tzinfo=tz_local)
+            day_latest_t = max(DEFAULT_LATEST_TASK_END, noisy_latest) if is_noisy else DEFAULT_LATEST_TASK_END
+            day_latest = datetime.combine(day_d, day_latest_t, tzinfo=tz_local)
             effective_sub_e = min(effective_sub_e, day_latest)
 
-        # Tâches bruyantes / bricolage : 09h00–20h00
+        # Tâches bruyantes / bricolage : plage configurée (09h00–20h00 par défaut, 09h00–23h00 pour Mattéo)
         if is_noisy:
-            noisy_open = datetime.combine(day_d, NOISY_TASK_EARLIEST_START, tzinfo=tz_local)
-            noisy_close = datetime.combine(day_d, NOISY_TASK_LATEST_END, tzinfo=tz_local)
+            noisy_open = datetime.combine(day_d, noisy_earliest, tzinfo=tz_local)
+            noisy_close = datetime.combine(day_d, noisy_latest, tzinfo=tz_local)
             effective_sub_s = max(effective_sub_s, noisy_open)
             effective_sub_e = min(effective_sub_e, noisy_close)
 
@@ -2313,6 +2322,8 @@ def _find_nearest_relocation(
                 task_text_override=task_text_override,
                 weekend_tracker=weekend_tracker,
                 pre_course_deadlines=pre_course_deadlines,
+                noisy_earliest=noisy_earliest,
+                noisy_latest=noisy_latest,
             )
             if not allowed:
                 continue
@@ -2376,6 +2387,8 @@ def validate_and_repair_proposal(
     existing_events: Sequence[CalendarEvent] = (),
     constraint_blocks: Sequence[CalendarEvent] = (),
     work_intensity: str = "balanced",
+    noisy_earliest: time = NOISY_TASK_EARLIEST_START,
+    noisy_latest: time = NOISY_TASK_LATEST_END,
 ) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str]]:
     """Vérifie et corrige de manière déterministe chaque proposition renvoyée par Gemini.
 
@@ -2498,6 +2511,8 @@ def validate_and_repair_proposal(
                 task_text_override=task_text,
                 weekend_tracker=weekend_tracker,
                 pre_course_deadlines=pre_course_deadlines,
+                noisy_earliest=noisy_earliest,
+                noisy_latest=noisy_latest,
             )
             if allowed and task_deadline_dt is not None and chunk_end > task_deadline_dt:
                 allowed = False
@@ -2554,6 +2569,8 @@ def validate_and_repair_proposal(
                 weekend_tracker=weekend_tracker,
                 pre_course_deadlines=pre_course_deadlines,
                 use_smart_preferences=bool(not allowed),
+                noisy_earliest=noisy_earliest,
+                noisy_latest=noisy_latest,
             )
             if relocated is not None:
                 new_sid, new_start, new_end = relocated
@@ -2825,6 +2842,8 @@ def _fallback_deterministic_schedule(
     constraint_blocks: Sequence[CalendarEvent] = (),
     error_reason: str = "",
     work_intensity: str = "balanced",
+    noisy_earliest: time = NOISY_TASK_EARLIEST_START,
+    noisy_latest: time = NOISY_TASK_LATEST_END,
 ) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str], str]:
     """Place les tâches de manière 100 % déterministe dans les créneaux libres si Gemini est indisponible.
 
@@ -2954,6 +2973,8 @@ def _fallback_deterministic_schedule(
                 pre_course_deadlines=pre_course_deadlines,
                 min_start=desc_min_start,
                 use_smart_preferences=True,
+                noisy_earliest=noisy_earliest,
+                noisy_latest=noisy_latest,
             )
             if relocated is not None:
                 sid, new_start, new_end = relocated
@@ -3249,6 +3270,8 @@ def add_impromptu_event_and_reschedule(
     unscheduled: list[UnscheduledTask] = []
     final_proposals = list(kept)
 
+    noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
+    noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
     for prop in conflicting:
         dur = prop.end - prop.start
         min_after = max(round_up_15_minutes(current_now, tz), prop.start.astimezone(tz))
@@ -3265,6 +3288,8 @@ def add_impromptu_event_and_reschedule(
             weekend_tracker=weekend_tracker,
             pre_course_deadlines=pre_course_deadlines,
             min_start=round_up_15_minutes(current_now, tz),
+            noisy_earliest=noisy_earliest,
+            noisy_latest=noisy_latest,
         )
         if relocated is not None:
             new_sid, new_s, new_e = relocated
@@ -3429,6 +3454,8 @@ def postpone_proposed_event(
         raw_busy.append((blk.start.astimezone(tz), blk.end.astimezone(tz)))
     busy_intervals = sorted(raw_busy, key=lambda pair: (pair[0], pair[1]))
 
+    noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
+    noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
     relocated = _find_nearest_relocation(
         remaining,
         search_after,
@@ -3443,6 +3470,8 @@ def postpone_proposed_event(
         weekend_tracker=weekend_tracker,
         pre_course_deadlines=pre_course_deadlines,
         min_start=search_after,
+        noisy_earliest=noisy_earliest,
+        noisy_latest=noisy_latest,
     )
     if relocated is None:
         if eff_deadline is not None:
@@ -3496,6 +3525,8 @@ def _find_earliest_slot_before(
     busy_intervals: Sequence[tuple[datetime, datetime]],
     weekend_tracker: _WeekendBudgetTracker,
     pre_course_deadlines: Sequence[datetime] = (),
+    noisy_earliest: time = NOISY_TASK_EARLIEST_START,
+    noisy_latest: time = NOISY_TASK_LATEST_END,
 ) -> tuple[str, datetime, datetime] | None:
     """Cherche le créneau libre compatible le plus tôt possible strictement avant `before_start`."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -3544,6 +3575,8 @@ def _find_earliest_slot_before(
             task_text_override=task_text_override,
             weekend_tracker=weekend_tracker,
             pre_course_deadlines=pre_course_deadlines,
+            noisy_earliest=noisy_earliest,
+            noisy_latest=noisy_latest,
         )
         if allowed:
             return sid, cand_start, cand_end
@@ -3673,6 +3706,8 @@ def advance_proposed_event(
     if config.work_intensity != "productive":
         intensities_to_try.append("productive")
 
+    noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
+    noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
     for idx_tier, intensity_mode in enumerate(intensities_to_try):
         tracker = _WeekendBudgetTracker(intensity_mode)
         for prop in other_proposals:
@@ -3691,6 +3726,8 @@ def advance_proposed_event(
             busy_intervals=busy_intervals,
             weekend_tracker=tracker,
             pre_course_deadlines=pre_course_deadlines,
+            noisy_earliest=noisy_earliest,
+            noisy_latest=noisy_latest,
         )
         if found is not None:
             sid, new_s, new_e = found
@@ -3759,6 +3796,8 @@ def advance_proposed_event(
             busy_intervals=busy_intervals,
             weekend_tracker=relaxed_tracker,
             pre_course_deadlines=pre_course_deadlines,
+            noisy_earliest=noisy_earliest,
+            noisy_latest=noisy_latest,
         )
         if found_swap is None:
             continue
@@ -3781,6 +3820,8 @@ def advance_proposed_event(
             busy_intervals=busy_intervals,
             weekend_tracker=_WeekendBudgetTracker(config.work_intensity),
             min_start=max(new_e, search_start),
+            noisy_earliest=noisy_earliest,
+            noisy_latest=noisy_latest,
         )
         if victim_reloc is None:
             continue
@@ -4052,6 +4093,8 @@ def generate_schedule_proposal(
     fallback_used = False
     fallback_reason = ""
 
+    noisy_earliest_t = parse_hhmm(config.constraints.noisy_task_start)
+    noisy_latest_t = parse_hhmm(config.constraints.noisy_task_end)
     if not regular_tasks and pre_fixed_proposals:
         validated = sorted(pre_fixed_proposals, key=lambda e: (e.start, e.end, e.title))
         unscheduled: list[UnscheduledTask] = []
@@ -4073,6 +4116,8 @@ def generate_schedule_proposal(
             constraint_blocks=constraint_blocks,
             error_reason=reason_tag,
             work_intensity=config.work_intensity,
+            noisy_earliest=noisy_earliest_t,
+            noisy_latest=noisy_latest_t,
         )
         if pre_fixed_proposals:
             validated = sorted(
@@ -4100,6 +4145,8 @@ def generate_schedule_proposal(
                 existing_events=events_with_routines,
                 constraint_blocks=constraint_blocks,
                 work_intensity=config.work_intensity,
+                noisy_earliest=noisy_earliest_t,
+                noisy_latest=noisy_latest_t,
             )
             assistant_summary = sanitize_natural_text(raw_proposal.assistant_summary)
         except GeminiServiceError as exc:
@@ -4118,6 +4165,8 @@ def generate_schedule_proposal(
                 constraint_blocks=constraint_blocks,
                 error_reason=str(exc),
                 work_intensity=config.work_intensity,
+                noisy_earliest=noisy_earliest_t,
+                noisy_latest=noisy_latest_t,
             )
 
         if pre_fixed_proposals:

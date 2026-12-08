@@ -123,9 +123,13 @@ def detect_proactive_appointment_proposals(
     appointment_service: AppointmentService | None = None,
     transvilles_service: TransvillesT1Service | None = None,
     now: datetime | None = None,
+    fetch_external: bool = False,
 ) -> list[dict[str, Any]]:
     """Croise les créneaux libres en journée sans cours avec les demandes de RDV (esthéticienne, etc.)
     pour afficher des propositions proactives (« Créneau idéal trouvé : Mercredi 14h30 »).
+
+    Par défaut (`fetch_external=False`), n'exécute aucun appel Playwright synchrone lors du
+    rafraîchissement de l'agenda afin de ne jamais bloquer l'interface.
     """
     appt_svc = appointment_service or AppointmentService(timezone=config.timezone)
     proposals: list[dict[str, Any]] = []
@@ -136,7 +140,7 @@ def detect_proactive_appointment_proposals(
 
         ext_slots: list[ExternalAppointmentSlot] = []
         source_mode = "proactive_free_day"
-        if req.booking_url:
+        if fetch_external and req.booking_url:
             fetched, mode = appt_svc.fetch_available_slots(req, now=now)
             if fetched:
                 ext_slots = fetched

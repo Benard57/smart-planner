@@ -866,6 +866,8 @@ class ConstraintsConfig(BaseModel):
     dinner_start: str = "19:30"
     dinner_end: str = "20:30"
     commute_minutes: Annotated[int, Field(ge=0, le=180)] = 22
+    noisy_task_start: str = "09:00"
+    noisy_task_end: str = "20:00"
     party_buffer: PartyBufferConfig = Field(default_factory=PartyBufferConfig)
 
     @field_validator(
@@ -875,6 +877,8 @@ class ConstraintsConfig(BaseModel):
         "lunch_end",
         "dinner_start",
         "dinner_end",
+        "noisy_task_start",
+        "noisy_task_end",
     )
     @classmethod
     def _validate_times(cls, value: str) -> str:
@@ -886,6 +890,8 @@ class ConstraintsConfig(BaseModel):
             raise ValueError("L'heure de fin du déjeuner doit être postérieure à l'heure de début.")
         if parse_hhmm(self.dinner_end) <= parse_hhmm(self.dinner_start):
             raise ValueError("L'heure de fin du dîner doit être postérieure à l'heure de début.")
+        if parse_hhmm(self.noisy_task_end) <= parse_hhmm(self.noisy_task_start):
+            raise ValueError("L'heure de fin des tâches bruyantes doit être postérieure à l'heure de début.")
         return self
 
 

@@ -11,22 +11,29 @@ import pytest
 
 from src.config_manager import ConfigManager
 from src.core.scheduler import (
+    _is_interval_allowed_for_task,
     build_constraint_blocks,
     compute_ics_dismissal_key,
     is_train_event,
     merge_events,
+    parse_hhmm,
 )
 from src.models import (
     AppConfig,
+    AppointmentRequest,
     CalendarEvent,
     CourseType,
     DEFAULT_UI_THEME,
     EventSource,
     GoogleCalendarInfo,
+    GroceryStore,
+    MobileInboxItem,
+    TaskInput,
     TransportConfig,
 )
 from src.paths import APP_NAME, get_app_data_dir, resolve_local_profile_id
-from src.profiles import build_profile_config, get_profile_ui_metadata
+from src.profiles import build_profile_config, get_available_profiles, get_profile_ui_metadata
+from src.services.booking_automation import detect_proactive_appointment_proposals
 from src.services.gemini_service import GeminiSchedulerService
 from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
@@ -84,30 +91,39 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
     assert cfg.ui_theme == DEFAULT_UI_THEME
     assert cfg.auto_sync_to_google is True
     assert cfg.auto_sync_ics_to_google is True
-    assert cfg.transport.home_address == "14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes"
+    assert cfg.course_start_grace_minutes == 8
+    assert cfg.constraints.noisy_task_start == "09:00"
+    assert cfg.constraints.noisy_task_end == "23:00"
+    assert cfg.transport.home_address == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
     assert cfg.transport.nearest_tram_stop == "Chemin Vert"
+    assert cfg.transport.walk_to_tram_minutes == 2
+    assert cfg.transport.walk_minutes_by_destination["carpeaux"] == 8
+    assert cfg.transport.walk_minutes_by_destination["claudin_lejeune"] == 15
     assert cfg.transport.commute_mode == "auto"
     assert cfg.transport.destination_modes["carpeaux"] == "walk"
     assert cfg.transport.destination_modes["claudin_lejeune"] == "tram"
     assert cfg.transport.parents_home_address == "4 rue Saint-Rémy, 54700 Maidières"
     assert cfg.transport.main_train_route == "Lille Europe – Lorraine TGV"
 
-    # Magasins prioritaires : E.Leclerc (12 rue Michel Moriamé), Auchan, Picard
-    assert [s.name for s in cfg.favorite_stores[:3]] == ["E.Leclerc", "Auchan", "Picard"]
-    assert "12 rue Michel Moriamé" in cfg.favorite_stores[0].area
+    # Magasins nettoyés : uniquement E.Leclerc (12 Rue Michel Moriamez), Auchan, Picard
+    assert [s.name for s in cfg.favorite_stores] == ["E.Leclerc", "Auchan", "Picard"]
+    assert "12 Rue Michel Moriamez" in cfg.favorite_stores[0].area
     assert cfg.last_drive_provider == "E.Leclerc Drive"
 
-    # Clarinette (banda) disponible en routine souple ; pas d'automatisation rigide pour le sport
+    # Clarinette (banda) disponible en routine souple ; pas d'automatisation rigide pour le sport ni de créneaux permanents
     assert any("clarinette" in r.title.lower() and r.auto_schedule is False for r in cfg.routines)
     assert cfg.dynamic_rules == []
 
     # Rechargement : les migrations Chloé ne doivent jamais écraser le profil Mattéo
     reloaded = mgr.load(force_reload=True)
-    assert reloaded.transport.home_address == "14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes"
+    assert reloaded.transport.home_address == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
     assert reloaded.transport.nearest_tram_stop == "Chemin Vert"
-    assert reloaded.favorite_stores[0].name == "E.Leclerc"
+    assert reloaded.transport.walk_to_tram_minutes == 2
+    assert reloaded.course_start_grace_minutes == 8
+    assert reloaded.constraints.noisy_task_end == "23:00"
+    assert [s.name for s in reloaded.favorite_stores] == ["E.Leclerc", "Auchan", "Picard"]
 
-    # Métadonnées UI : exemples révisions/gaming/MOO, raccourci souple Basic-Fit, RDV minimal
+    # Métadonnées UI : exemples révisions/gaming/MOO, raccourci souple Basic-Fit, RDV minimal, pas de cours permanents
     ui = get_profile_ui_metadata("matteo")
     assert any("gaming" in ex.lower() for ex in ui["task_examples"])
     assert any("moo" in ex.lower() for ex in ui["task_examples"])
@@ -115,6 +131,14 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
     assert any("basic-fit" in act["label"].lower() for act in ui["flexible_activities"])
     assert ui["minimal_appointments"] is True
     assert ui["show_estheticienne_preset"] is False
+    assert ui["show_permanent_recurring_rules"] is False
+
+    # Profil Chloé conserve bien les cours permanents et la limite bruyante à 20:00
+    assert chloe_cfg.course_start_grace_minutes == 5
+    assert chloe_cfg.constraints.noisy_task_end == "20:00"
+    chloe_ui = get_profile_ui_metadata("default")
+    assert chloe_ui["show_permanent_recurring_rules"] is True
+    assert chloe_ui["profile_label"] == "Chloé"
 
 
 # ---------------------------------------------------------------------------
@@ -163,15 +187,34 @@ def test_chemin_vert_tram_and_walk_by_destination() -> None:
     aller = next(b for b in commutes if "aller" in b.id)
     retour = next(b for b in commutes if "retour" in b.id)
 
-    # Aller vers Carpeaux -> à pied (11 min)
+    # Aller vers Carpeaux -> à pied (8 min)
     assert "À pied" in aller.title
     assert "Carpeaux" in aller.title
-    assert aller.duration_minutes == 11
+    assert aller.duration_minutes == 8
 
-    # Retour depuis Claudin Le Jeune -> Tram T1/T2 depuis Moriamez Recherche vers Chemin Vert (4 min de rame)
+    # Retour depuis Claudin Le Jeune -> Tram T1/T2 depuis Moriamez Recherche vers Chemin Vert (marche 2 min)
     assert "Tram" in retour.title
     assert "Moriamez Recherche →" in retour.title
     assert "Chemin Vert" in retour.title
+
+    # Si Claudin Lejeune est basculé à pied -> 15 min
+    cfg_walk_claudin = cfg.model_copy(
+        update={
+            "transport": cfg.transport.model_copy(
+                update={"destination_modes": {"carpeaux": "walk", "claudin_lejeune": "walk"}}
+            )
+        }
+    )
+    blocks_walk = build_constraint_blocks(
+        events=events,
+        window_start=_dt(2026, 12, 7, 0, 0),
+        window_end=_dt(2026, 12, 8, 0, 0),
+        config=cfg_walk_claudin,
+        transvilles_service=t1_svc,
+    )
+    retour_walk = next(b for b in blocks_walk if b.id.startswith("constraint-commute-") and "retour" in b.id)
+    assert "À pied" in retour_walk.title
+    assert retour_walk.duration_minutes == 15
 
 
 # ---------------------------------------------------------------------------
@@ -408,3 +451,232 @@ END:VCALENDAR
     pref_resp = bridge.set_show_dismissed_courses(False)
     assert pref_resp["ok"] is True
     assert cfg_mgr.load(force_reload=True).show_dismissed_courses is False
+
+
+# ---------------------------------------------------------------------------
+# 5. Sélecteur de profil au lancement, bascule isolée, migration & horaires bruyants
+# ---------------------------------------------------------------------------
+
+
+def test_profile_launch_picker_and_isolated_hot_switch(tmp_path: Path) -> None:
+    profiles = get_available_profiles()
+    assert [p["id"] for p in profiles] == ["matteo", "default"]
+    assert [p["label"] for p in profiles] == ["Mattéo", "Chloé"]
+
+    root_data = tmp_path / "appdata"
+    bridge = SmartPlannerBridge(
+        data_dir=root_data,
+        profile="matteo",
+        prompt_profile_on_launch=True,
+    )
+    init_matteo = bridge.get_initial_state(fast_boot=True)
+    assert init_matteo["ok"] is True
+    assert init_matteo["data"]["prompt_profile_on_launch"] is True
+    assert init_matteo["data"]["profile_id"] == "matteo"
+    assert len(init_matteo["data"]["available_profiles"]) == 2
+
+    # Enregistre une tâche sur le profil Mattéo
+    bridge.save_todo_tasks([{"id": "t-m1", "raw_text": "Session MOO"}])
+
+    # Bascule à chaud sur le profil Chloé : données strictement isolées
+    sw_chloe = bridge.switch_profile("default")
+    assert sw_chloe["ok"] is True
+    assert sw_chloe["data"]["profile_id"] == "default"
+    assert sw_chloe["data"]["config"]["transport"]["home_address"] == "14 rue Jean Bernier, Valenciennes"
+    assert sw_chloe["data"]["config"]["todo_tasks"] == []
+
+    # Enregistre une tâche côté Chloé et rebascule sur Mattéo
+    bridge.save_todo_tasks([{"id": "t-c1", "raw_text": "TP Chloé"}])
+    sw_back = bridge.switch_profile("matteo")
+    assert sw_back["ok"] is True
+    assert sw_back["data"]["profile_id"] == "matteo"
+    assert sw_back["data"]["config"]["transport"]["home_address"] == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+    assert [t["raw_text"] for t in sw_back["data"]["config"]["todo_tasks"]] == ["Session MOO"]
+
+
+def test_matteo_legacy_config_migration(tmp_path: Path) -> None:
+    matteo_dir = tmp_path / "matteo_old"
+    mgr = ConfigManager(data_dir=matteo_dir, env_path=tmp_path / "missing.env", profile="matteo")
+    legacy = build_profile_config("matteo")
+    legacy.course_start_grace_minutes = 5
+    legacy.constraints.noisy_task_end = "20:00"
+    legacy.transport.home_address = "14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes"
+    legacy.transport.walk_to_tram_minutes = 4
+    legacy.transport.walk_minutes_by_destination = {"carpeaux": 11, "claudin_lejeune": 16, "default": 12}
+    legacy.favorite_stores = [
+        GroceryStore(name="E.Leclerc", area="12 rue Michel Moriamé", priority=1),
+        GroceryStore(name="Carrefour City", area="Valenciennes Centre", priority=2),
+        GroceryStore(name="Otera", area="Zone Mont Houy", priority=3),
+    ]
+    mgr.save(legacy)
+
+    migrated = mgr.load(force_reload=True)
+    assert migrated.transport.home_address == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+    assert migrated.transport.walk_to_tram_minutes == 2
+    assert migrated.transport.walk_minutes_by_destination["carpeaux"] == 8
+    assert migrated.transport.walk_minutes_by_destination["claudin_lejeune"] == 15
+    assert migrated.course_start_grace_minutes == 8
+    assert migrated.constraints.noisy_task_start == "09:00"
+    assert migrated.constraints.noisy_task_end == "23:00"
+    assert [s.name for s in migrated.favorite_stores] == ["E.Leclerc", "Auchan", "Picard"]
+
+
+def test_noisy_task_hours_matteo_until_23h_vs_chloe_until_20h() -> None:
+    matteo_cfg = build_profile_config("matteo")
+    chloe_cfg = AppConfig()
+    noisy_task = TaskInput(raw_text="Passer l'aspirateur dans l'appartement", duration_minutes=30)
+
+    # 21:00 -> 21:30 : autorisé pour Mattéo (09:00–23:00), interdit pour Chloé (09:00–20:00)
+    s_late = _dt(2026, 12, 9, 21, 0)
+    e_late = _dt(2026, 12, 9, 21, 30)
+    ok_matteo, _ = _is_interval_allowed_for_task(
+        s_late,
+        e_late,
+        noisy_task,
+        {},
+        [],
+        noisy_earliest=parse_hhmm(matteo_cfg.constraints.noisy_task_start),
+        noisy_latest=parse_hhmm(matteo_cfg.constraints.noisy_task_end),
+    )
+    ok_chloe, reason_chloe = _is_interval_allowed_for_task(
+        s_late,
+        e_late,
+        noisy_task,
+        {},
+        [],
+        noisy_earliest=parse_hhmm(chloe_cfg.constraints.noisy_task_start),
+        noisy_latest=parse_hhmm(chloe_cfg.constraints.noisy_task_end),
+    )
+    assert ok_matteo is True
+    assert ok_chloe is False
+    assert "bruyante" in (reason_chloe or "").lower()
+
+    # 22:15 -> 22:45 : toujours autorisé pour Mattéo (< 23:00)
+    ok_matteo_2245, _ = _is_interval_allowed_for_task(
+        _dt(2026, 12, 9, 22, 15),
+        _dt(2026, 12, 9, 22, 45),
+        noisy_task,
+        {},
+        [],
+        noisy_earliest=parse_hhmm(matteo_cfg.constraints.noisy_task_start),
+        noisy_latest=parse_hhmm(matteo_cfg.constraints.noisy_task_end),
+    )
+    assert ok_matteo_2245 is True
+
+
+# ---------------------------------------------------------------------------
+# 6. Correctifs des 3 bugs signalés
+# ---------------------------------------------------------------------------
+
+
+def test_bugfix1_proactive_appointments_never_blocks_with_playwright(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = {"playwright": False}
+
+    def _boom(*args, **kwargs):
+        called["playwright"] = True
+        raise AssertionError("Playwright ne doit pas être appelé pendant le rafraîchissement agenda")
+
+    monkeypatch.setattr(
+        "src.services.appointment_service.AppointmentService.fetch_available_slots",
+        _boom,
+    )
+
+    cfg = AppConfig()
+    cfg.appointment_requests = [
+        AppointmentRequest(
+            id="req-planity",
+            title="Esthéticienne",
+            provider_name="Institut Test",
+            booking_url="https://www.planity.com/institut-test",
+            duration_minutes=45,
+            status="pending",
+            recurrence_days=28,
+        )
+    ]
+    proposals = detect_proactive_appointment_proposals(
+        requests=cfg.appointment_requests,
+        events=[],
+        config=cfg,
+        now=_dt(2026, 12, 7, 10, 0),
+    )
+    assert called["playwright"] is False
+    assert isinstance(proposals, list)
+
+
+def test_bugfix2_schedule_task_now_persists_offline(tmp_path: Path) -> None:
+    data_dir = tmp_path / "offline_matteo"
+    cfg_mgr = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env", profile="matteo")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+
+    bridge = SmartPlannerBridge(
+        data_dir=data_dir,
+        profile="matteo",
+        config_manager=cfg_mgr,
+        google_service=fake_google,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge.get_initial_state(fast_boot=True)
+
+    resp = bridge.schedule_task_now(
+        {"raw_text": "Réviser l'examen de méca", "duration_minutes": 60}
+    )
+    assert resp["ok"] is True
+    assert resp["data"]["pushed_to_google"] is False
+
+    reloaded = cfg_mgr.load(force_reload=True)
+    assert any("méca" in ev.title.lower() for ev in reloaded.local_confirmed_events)
+
+
+def test_bugfix3_mobile_capture_uses_google_service_is_authenticated(tmp_path: Path) -> None:
+    data_dir = tmp_path / "mob_cap"
+    cfg_mgr = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env", profile="matteo")
+    cfg = cfg_mgr.load()
+    cfg.mobile_inbox = [
+        MobileInboxItem(
+            id="mob-1",
+            raw_text="Dentiste jeudi 14h",
+            kind="event",
+            title="Dentiste",
+            date_iso="2026-12-10",
+            start_time="14:00",
+            duration_minutes=45,
+            inbox_event_id="gcal-mob-1",
+        ),
+        MobileInboxItem(
+            id="mob-2",
+            raw_text="Capture à ignorer",
+            kind="task",
+            title="Capture à ignorer",
+            inbox_event_id="gcal-mob-2",
+        ),
+    ]
+    cfg_mgr.save(cfg)
+
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = True
+    fake_google.create_event.return_value = {"id": "gcal-created-1"}
+    fake_google.delete_event.return_value = True
+
+    bridge = SmartPlannerBridge(
+        data_dir=data_dir,
+        profile="matteo",
+        config_manager=cfg_mgr,
+        google_service=fake_google,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    # Simule un état où le flag _google_connected n'a pas encore été rafraîchi mais le service est authentifié
+    bridge._google_connected = False
+    bridge._voice_inbox_calendar_id = "inbox-cal"
+
+    val_resp = bridge.validate_mobile_capture("mob-1")
+    assert val_resp["ok"] is True
+    fake_google.create_event.assert_called_once()
+    fake_google.delete_event.assert_any_call("inbox-cal", "gcal-mob-1")
+
+    # Réinitialise le flag _google_connected à False pour tester dismiss_mobile_capture indépendamment
+    bridge._google_connected = False
+    bridge._voice_inbox_calendar_id = "inbox-cal"
+    dis_resp = bridge.dismiss_mobile_capture("mob-2")
+    assert dis_resp["ok"] is True
+    fake_google.delete_event.assert_any_call("inbox-cal", "gcal-mob-2")

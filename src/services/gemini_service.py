@@ -780,7 +780,7 @@ class GeminiSchedulerService:
             "",
             "=== CONTEXTE GÉOGRAPHIQUE VALENCIENNES / TRAM T1 ===",
             f"Sur le trajet retour depuis Campus Mont Houy (INSA) vers le domicile ({home_address}) :",
-            "- Zone Mont Houy / Arrêt Tram T1 Chemin Vert (Aulnoy-lez-Valenciennes) : E.Leclerc (12 rue Michel Moriamé / Auto-clé & Drive), "
+            "- Zone Mont Houy / Arrêt Tram T1 Chemin Vert (Aulnoy-lez-Valenciennes) : E.Leclerc (12 Rue Michel Moriamez / Auto-clé & Drive), "
             "Picard (Zone Chemin Vert), Otera (Zone Mont Houy).",
             "- Petite-Forêt : Auchan (C.C. Aushopping), à enchaîner logiquement sans aller-retour inutile.",
             "",

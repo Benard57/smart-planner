@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from src.models import AppConfig, default_valenciennes_stores
 from src.paths import get_config_path, get_default_gemini_api_key, normalize_profile_id
-from src.profiles import build_profile_config
+from src.profiles import MATTEO_HOME_ADDRESS, build_profile_config, default_matteo_stores
 
 logger = logging.getLogger("smartplanner.config")
 
@@ -142,6 +142,75 @@ class ConfigManager:
             return config.model_copy(update={"gemini_model": "gemini-3.5-flash-lite"}), True
         return config, False
 
+    def _migrate_matteo_profile(self, config: AppConfig) -> tuple[AppConfig, bool]:
+        """Met à jour un profil Mattéo déjà créé sur disque avec les précisions exactes
+        (14 Rue Michel Moriamez, 2m Chemin Vert, 8m Carpeaux, 15m Claudin Lejeune,
+        tolérance 8 min, tâches bruyantes 09:00–23:00, magasins E.Leclerc/Auchan/Picard).
+        """
+        if normalize_profile_id(config.profile_id) != "matteo" and self._profile != "matteo":
+            return config, False
+
+        modified = False
+        updates: dict[str, Any] = {}
+
+        transport = config.transport
+        t_updates: dict[str, Any] = {}
+        addr_low = (transport.home_address or "").lower()
+        if "moriamé" in addr_low or "jean bernier" in addr_low or not addr_low:
+            t_updates["home_address"] = MATTEO_HOME_ADDRESS
+        if transport.walk_to_tram_minutes in (3, 4, 9):
+            t_updates["walk_to_tram_minutes"] = 2
+        if transport.campus_walk_minutes == 4:
+            t_updates["campus_walk_minutes"] = 3
+        walk_map = dict(transport.walk_minutes_by_destination or {})
+        walk_changed = False
+        if walk_map.get("carpeaux") in (None, 11):
+            walk_map["carpeaux"] = 8
+            walk_changed = True
+        if walk_map.get("claudin_lejeune") in (None, 16):
+            walk_map["claudin_lejeune"] = 15
+            walk_changed = True
+        if walk_map.get("default") in (None, 12):
+            walk_map["default"] = 10
+            walk_changed = True
+        if walk_changed:
+            t_updates["walk_minutes_by_destination"] = walk_map
+        if t_updates:
+            updates["transport"] = transport.model_copy(update=t_updates)
+            modified = True
+
+        constraints = config.constraints
+        c_updates: dict[str, Any] = {}
+        if constraints.noisy_task_end == "20:00":
+            c_updates["noisy_task_end"] = "23:00"
+        if constraints.commute_minutes == 11:
+            c_updates["commute_minutes"] = 8
+        if c_updates:
+            updates["constraints"] = constraints.model_copy(update=c_updates)
+            modified = True
+
+        if config.course_start_grace_minutes == 5:
+            updates["course_start_grace_minutes"] = 8
+            modified = True
+
+        # Nettoyer les anciennes enseignes héritées (Otera, Carrefour City, Lidl) si présentes
+        legacy_unused = {"otera", "carrefour city", "lidl"}
+        if any(st.name.strip().lower() in legacy_unused for st in config.favorite_stores) or any(
+            "moriamé" in (st.area or "").lower() for st in config.favorite_stores
+        ):
+            kept_custom = [
+                st
+                for st in config.favorite_stores
+                if st.name.strip().lower() not in legacy_unused
+                and st.name.strip().lower() not in {"e.leclerc", "e.leclerc express", "auchan", "picard"}
+            ]
+            updates["favorite_stores"] = [*default_matteo_stores(), *kept_custom]
+            modified = True
+
+        if not modified:
+            return config, False
+        return config.model_copy(update=updates), True
+
     def _backup_corrupt_file(self, path: Path) -> Path | None:
         """Renomme un `config.json` illisible afin de ne pas perdre silencieusement le contenu."""
         if not path.is_file():
@@ -184,7 +253,8 @@ class ConfigManager:
             config, stores_migrated = self._migrate_default_stores(config)
             config, transport_migrated = self._migrate_transport_config(config)
             config, model_migrated = self._migrate_gemini_model(config)
-            if hydrated or stores_migrated or transport_migrated or model_migrated:
+            config, matteo_migrated = self._migrate_matteo_profile(config)
+            if hydrated or stores_migrated or transport_migrated or model_migrated or matteo_migrated:
                 if hydrated:
                     logger.info("Clé API Gemini par défaut hydratée dans %s", path)
                 if stores_migrated:
@@ -193,6 +263,8 @@ class ConfigManager:
                     logger.info("Paramètres trajet Nungesser (9 min à pied) migrés dans %s", path)
                 if model_migrated:
                     logger.info("Modèle Gemini migré vers gemini-3.5-flash-lite (Free Tier) dans %s", path)
+                if matteo_migrated:
+                    logger.info("Paramètres du profil Mattéo mis à jour dans %s", path)
                 return self.save(config)
 
             self._cached_config = config.model_copy(deep=True)
