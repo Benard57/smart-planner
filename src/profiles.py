@@ -155,11 +155,13 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
             "flexible_activities": [
                 {
                     "id": "basic-fit",
-                    "label": "Basic-Fit (Avenue Villars)",
+                    "label": "Basic-Fit (70 min + trajets)",
                     "title": "Basic-Fit (Avenue Villars)",
-                    "duration_minutes": 75,
+                    "duration_minutes": 70,
+                    "commute_minutes": 27,
+                    "supports_hevy_note": True,
                     "location": "Basic-Fit, Avenue Villars, Valenciennes",
-                    "hint": "Raccourci souple à placer à la main quand tu veux",
+                    "hint": "Séance 70 min + 27 min aller/retour (Chemin Vert ↔ Porte de Paris + 15 min à pied) · note Hevy optionnelle",
                 },
                 {
                     "id": "clarinette",

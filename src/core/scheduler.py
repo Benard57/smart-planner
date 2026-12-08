@@ -1045,6 +1045,134 @@ def build_dynamic_rule_events(
     return generated
 
 
+BASIC_FIT_DEFAULT_DURATION_MINUTES = 70
+BASIC_FIT_WALK_TO_TRAM_MINUTES = 2
+BASIC_FIT_TRAM_MINUTES = 10
+BASIC_FIT_WALK_FROM_TRAM_MINUTES = 15
+BASIC_FIT_COMMUTE_MINUTES = (
+    BASIC_FIT_WALK_TO_TRAM_MINUTES
+    + BASIC_FIT_TRAM_MINUTES
+    + BASIC_FIT_WALK_FROM_TRAM_MINUTES
+)  # 27 min (2m -> Chemin Vert + 10m tram Porte de Paris + 15m marche)
+BASIC_FIT_LOCATION = "Basic-Fit, Avenue Villars, Valenciennes"
+
+_BASIC_FIT_RE = re.compile(r"\bbasic[\s\-]?fit\b", re.IGNORECASE)
+
+
+def is_basic_fit_text(text: str | None) -> bool:
+    """Détecte si un titre, lieu ou texte concerne une séance Basic-Fit."""
+    if not text:
+        return False
+    return bool(_BASIC_FIT_RE.search(str(text)))
+
+
+def is_basic_fit_event(ev: CalendarEvent) -> bool:
+    """Retourne True si l'événement est une séance Basic-Fit (hors blocs trajet/contrainte)."""
+    if ev.source == EventSource.CONSTRAINT or ev.is_all_day or ev.is_holiday:
+        return False
+    title_low = (ev.title or "").lower()
+    if "trajet" in title_low or "retour" in title_low and "basic" in title_low and "aller" in title_low:
+        return False
+    if title_low.startswith("trajet "):
+        return False
+    return is_basic_fit_text(ev.title) or is_basic_fit_text(ev.location)
+
+
+def build_basic_fit_commute_events(
+    session_start: datetime,
+    session_end: datetime,
+    *,
+    tz: ZoneInfo,
+    event_id_prefix: str = "basicfit",
+) -> tuple[CalendarEvent, CalendarEvent]:
+    """Construit les blocs trajet aller et retour Basic-Fit (Avenue Villars) pour le profil Mattéo.
+
+    - Aller (27 min) : 14 Rue Michel Moriamez -> 2 min marche Chemin Vert -> ~10 min tram Porte de Paris -> 15 min marche Basic-Fit.
+    - Retour (27 min) : 15 min marche Basic-Fit -> Porte de Paris -> ~10 min tram Chemin Vert -> 2 min marche 14 Rue Michel Moriamez.
+    """
+    s_local = session_start.astimezone(tz) if session_start.tzinfo else session_start.replace(tzinfo=tz)
+    e_local = session_end.astimezone(tz) if session_end.tzinfo else session_end.replace(tzinfo=tz)
+    commute_delta = timedelta(minutes=BASIC_FIT_COMMUTE_MINUTES)
+
+    aller = CalendarEvent(
+        id=f"constraint-commute-basicfit-aller-{event_id_prefix}-{s_local.strftime('%Y%m%d%H%M')}",
+        title="Trajet aller · Basic-Fit (27 min : Chemin Vert → Porte de Paris + 15m marche)",
+        start=s_local - commute_delta,
+        end=s_local,
+        source=EventSource.CONSTRAINT,
+        constraint_kind=ConstraintKind.COMMUTE,
+        location=BASIC_FIT_LOCATION,
+        description=(
+            "14 Rue Michel Moriamez → 2 min à pied vers Chemin Vert → Tram vers Porte de Paris (~10 min) "
+            "→ 15 min à pied jusqu'à Basic-Fit Avenue Villars."
+        ),
+    )
+    retour = CalendarEvent(
+        id=f"constraint-commute-basicfit-retour-{event_id_prefix}-{e_local.strftime('%Y%m%d%H%M')}",
+        title="Trajet retour · Basic-Fit (27 min : 15m marche → Porte de Paris → Chemin Vert)",
+        start=e_local,
+        end=e_local + commute_delta,
+        source=EventSource.CONSTRAINT,
+        constraint_kind=ConstraintKind.COMMUTE,
+        location="14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes",
+        description=(
+            "15 min à pied depuis Basic-Fit Avenue Villars vers Porte de Paris → Tram vers Chemin Vert (~10 min) "
+            "→ 2 min à pied jusqu'au 14 Rue Michel Moriamez."
+        ),
+    )
+    return aller, retour
+
+
+def _build_basic_fit_commute_blocks(
+    events: Sequence[CalendarEvent],
+    window_start: datetime,
+    window_end: datetime,
+    tz: ZoneInfo,
+) -> list[CalendarEvent]:
+    """Génère les trajets aller/retour Basic-Fit (27 min) pour chaque séance Basic-Fit du profil Mattéo.
+
+    Ignore les trajets déjà matérialisés dans `events` (ex. synchronisés via Google Calendar) pour éviter tout doublon.
+    """
+    existing_commute_spans: list[tuple[datetime, datetime]] = []
+    for ev in events:
+        if ev.is_all_day or ev.is_holiday:
+            continue
+        title_low = (ev.title or "").lower()
+        if ("trajet" in title_low and is_basic_fit_text(ev.title)) or ev.constraint_kind == ConstraintKind.COMMUTE:
+            existing_commute_spans.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
+
+    def _already_covered(start_dt: datetime, end_dt: datetime) -> bool:
+        for es, ee in existing_commute_spans:
+            if abs((es - start_dt).total_seconds()) <= 300 and abs((ee - end_dt).total_seconds()) <= 300:
+                return True
+        return False
+
+    blocks: list[CalendarEvent] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for idx, ev in enumerate(events):
+        if not is_basic_fit_event(ev):
+            continue
+        ev_s = ev.start.astimezone(tz)
+        ev_e = ev.end.astimezone(tz)
+        if ev_e <= window_start or ev_s >= window_end:
+            continue
+        aller, retour = build_basic_fit_commute_events(
+            ev_s,
+            ev_e,
+            tz=tz,
+            event_id_prefix=str(idx),
+        )
+        for blk in (aller, retour):
+            if blk.end <= window_start or blk.start >= window_end:
+                continue
+            key = (blk.start.strftime("%Y%m%d%H%M"), blk.end.strftime("%Y%m%d%H%M"))
+            if key in seen_keys or _already_covered(blk.start, blk.end):
+                continue
+            seen_keys.add(key)
+            blocks.append(blk)
+    return blocks
+
+
 def build_constraint_blocks(
     events: Sequence[CalendarEvent],
     window_start: datetime,
@@ -1080,6 +1208,8 @@ def build_constraint_blocks(
         transport=config.transport,
         transvilles_service=transvilles_service,
     )
+    if getattr(config, "profile_id", "default") == "matteo":
+        commute_blocks.extend(_build_basic_fit_commute_blocks(events, w_start, w_end, tz))
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 
     # Intervalles déjà occupés utilisés pour adapter intelligemment les pauses repas
@@ -2086,6 +2216,7 @@ def _is_interval_allowed_for_task(
     pre_course_deadlines: Sequence[datetime] = (),
     noisy_earliest: time = NOISY_TASK_EARLIEST_START,
     noisy_latest: time = NOISY_TASK_LATEST_END,
+    basic_fit_commute_min: int = 0,
 ) -> tuple[bool, str | None]:
     """Vérifie les contraintes explicites de `task`, les horaires commerces/bruit/21h30, le domicile et la marge avant cours."""
     check_text = task.raw_text if task is not None else task_text_override
@@ -2094,6 +2225,17 @@ def _is_interval_allowed_for_task(
     is_noisy = bool(check_text and is_noisy_task(check_text))
     needs_home = is_home_required_task(check_text, task=task)
     explicit_weekday = task.preferred_weekday if task is not None else None
+
+    if basic_fit_commute_min > 0 and is_basic_fit_text(check_text):
+        bf_delta = timedelta(minutes=basic_fit_commute_min)
+        bf_start = start - bf_delta
+        bf_end = end + bf_delta
+        for b_start, b_end in busy_intervals:
+            if bf_start < b_end and bf_end > b_start:
+                return (
+                    False,
+                    f"les trajets aller/retour Basic-Fit ({basic_fit_commute_min} min chacun) chevauchent un autre créneau",
+                )
 
     # Plafond horaire strict à 21h30 pour toute tâche planifiée (hors soirées, et étendu si plage bruit > 21h30)
     latest_end_cap = max(DEFAULT_LATEST_TASK_END, noisy_latest) if is_noisy else DEFAULT_LATEST_TASK_END
@@ -2192,6 +2334,7 @@ def _find_nearest_relocation(
     pre_course_deadlines: Sequence[datetime] = (),
     noisy_earliest: time = NOISY_TASK_EARLIEST_START,
     noisy_latest: time = NOISY_TASK_LATEST_END,
+    basic_fit_commute_min: int = 0,
 ) -> tuple[str, datetime, datetime] | None:
     """Trouve le créneau libre valide le plus proche pouvant accueillir `duration` en respectant toutes les contraintes."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -2252,6 +2395,11 @@ def _find_nearest_relocation(
             day_close = datetime.combine(day_d, SHOP_CLOSE_TIME, tzinfo=tz_local)
             effective_sub_s = max(effective_sub_s, day_open)
             effective_sub_e = min(effective_sub_e, day_close)
+
+        if basic_fit_commute_min > 0 and is_basic_fit_text(check_text):
+            bf_delta = timedelta(minutes=basic_fit_commute_min)
+            effective_sub_s = effective_sub_s + bf_delta
+            effective_sub_e = effective_sub_e - bf_delta
 
         if (effective_sub_e - effective_sub_s) < duration:
             continue
@@ -2324,6 +2472,7 @@ def _find_nearest_relocation(
                 pre_course_deadlines=pre_course_deadlines,
                 noisy_earliest=noisy_earliest,
                 noisy_latest=noisy_latest,
+                basic_fit_commute_min=basic_fit_commute_min,
             )
             if not allowed:
                 continue
@@ -2389,6 +2538,7 @@ def validate_and_repair_proposal(
     work_intensity: str = "balanced",
     noisy_earliest: time = NOISY_TASK_EARLIEST_START,
     noisy_latest: time = NOISY_TASK_LATEST_END,
+    basic_fit_commute_min: int = 0,
 ) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str]]:
     """Vérifie et corrige de manière déterministe chaque proposition renvoyée par Gemini.
 
@@ -2513,6 +2663,7 @@ def validate_and_repair_proposal(
                 pre_course_deadlines=pre_course_deadlines,
                 noisy_earliest=noisy_earliest,
                 noisy_latest=noisy_latest,
+                basic_fit_commute_min=basic_fit_commute_min,
             )
             if allowed and task_deadline_dt is not None and chunk_end > task_deadline_dt:
                 allowed = False
@@ -2571,10 +2722,15 @@ def validate_and_repair_proposal(
                 use_smart_preferences=bool(not allowed),
                 noisy_earliest=noisy_earliest,
                 noisy_latest=noisy_latest,
+                basic_fit_commute_min=basic_fit_commute_min,
             )
             if relocated is not None:
                 new_sid, new_start, new_end = relocated
-                remaining = _carve_from_remaining(remaining, new_start, new_end)
+                if basic_fit_commute_min > 0 and is_basic_fit_text(task_text):
+                    bf_delta = timedelta(minutes=basic_fit_commute_min)
+                    remaining = _carve_from_remaining(remaining, new_start - bf_delta, new_end + bf_delta)
+                else:
+                    remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days_for_task.add(new_start.date())
                 weekend_tracker.record(new_start, new_end, task_text=task_text)
 
@@ -2714,11 +2870,13 @@ DEFAULT_AUTO_DURATION_MINUTES = 60
 _AUTO_DURATION_FUZZY_RATIO = 0.80
 
 
-def _estimate_auto_duration(raw_text: str) -> int:
+def _estimate_auto_duration(raw_text: str, *, profile_id: str = "default") -> int:
     """Estime la durée d'une tâche en mode Auto : durée écrite dans le titre, sinon mots-clés (exact + tolérance fautes), sinon 60 min."""
     explicit = _extract_duration_from_text(raw_text, default_minutes=0)
     if explicit:
         return explicit
+    if profile_id == "matteo" and is_basic_fit_text(raw_text):
+        return BASIC_FIT_DEFAULT_DURATION_MINUTES
     norm = _normalize_text(raw_text or "")
     for minutes, pattern in _AUTO_DURATION_PATTERNS:
         if pattern.search(norm):
@@ -2844,6 +3002,7 @@ def _fallback_deterministic_schedule(
     work_intensity: str = "balanced",
     noisy_earliest: time = NOISY_TASK_EARLIEST_START,
     noisy_latest: time = NOISY_TASK_LATEST_END,
+    profile_id: str = "default",
 ) -> tuple[list[ValidatedProposedEvent], list[UnscheduledTask], list[str], str]:
     """Place les tâches de manière 100 % déterministe dans les créneaux libres si Gemini est indisponible.
 
@@ -2899,7 +3058,7 @@ def _fallback_deterministic_schedule(
             0 if t.avoid_after_courses else 1,
             0 if is_errand_or_shop_task(t.raw_text) else 1,
             _COGNITIVE_ORDER.get(t.cognitive_load, 1),
-            -(t.duration_minutes or _estimate_auto_duration(t.raw_text)),
+            -(t.duration_minutes or _estimate_auto_duration(t.raw_text, profile_id=profile_id)),
         ),
     )
 
@@ -2911,9 +3070,14 @@ def _fallback_deterministic_schedule(
         if is_instant_mode
         else ["Planification effectuée par le moteur local déterministe (API Gemini indisponible ou quota atteint)."]
     )
+    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if profile_id == "matteo" else 0
 
     for task in ordered_tasks:
-        total_dur = task.duration_minutes if task.duration_minutes is not None else _estimate_auto_duration(task.raw_text)
+        total_dur = (
+            task.duration_minutes
+            if task.duration_minutes is not None
+            else _estimate_auto_duration(task.raw_text, profile_id=profile_id)
+        )
         total_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, total_dur))
 
         desc_sessions, desc_min_start, desc_max_due = _extract_description_constraints(
@@ -2975,10 +3139,15 @@ def _fallback_deterministic_schedule(
                 use_smart_preferences=True,
                 noisy_earliest=noisy_earliest,
                 noisy_latest=noisy_latest,
+                basic_fit_commute_min=basic_fit_commute_min,
             )
             if relocated is not None:
                 sid, new_start, new_end = relocated
-                remaining = _carve_from_remaining(remaining, new_start, new_end)
+                if basic_fit_commute_min > 0 and is_basic_fit_text(task.raw_text):
+                    bf_delta = timedelta(minutes=basic_fit_commute_min)
+                    remaining = _carve_from_remaining(remaining, new_start - bf_delta, new_end + bf_delta)
+                else:
+                    remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days.add(new_start.date())
                 weekend_tracker.record(new_start, new_end, task_text=task.raw_text)
                 ev_desc = (
@@ -3272,6 +3441,7 @@ def add_impromptu_event_and_reschedule(
 
     noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
     noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
+    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0
     for prop in conflicting:
         dur = prop.end - prop.start
         min_after = max(round_up_15_minutes(current_now, tz), prop.start.astimezone(tz))
@@ -3290,6 +3460,7 @@ def add_impromptu_event_and_reschedule(
             min_start=round_up_15_minutes(current_now, tz),
             noisy_earliest=noisy_earliest,
             noisy_latest=noisy_latest,
+            basic_fit_commute_min=basic_fit_commute_min,
         )
         if relocated is not None:
             new_sid, new_s, new_e = relocated
@@ -3456,6 +3627,7 @@ def postpone_proposed_event(
 
     noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
     noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
+    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0
     relocated = _find_nearest_relocation(
         remaining,
         search_after,
@@ -3472,6 +3644,7 @@ def postpone_proposed_event(
         min_start=search_after,
         noisy_earliest=noisy_earliest,
         noisy_latest=noisy_latest,
+        basic_fit_commute_min=basic_fit_commute_min,
     )
     if relocated is None:
         if eff_deadline is not None:
@@ -3527,6 +3700,7 @@ def _find_earliest_slot_before(
     pre_course_deadlines: Sequence[datetime] = (),
     noisy_earliest: time = NOISY_TASK_EARLIEST_START,
     noisy_latest: time = NOISY_TASK_LATEST_END,
+    basic_fit_commute_min: int = 0,
 ) -> tuple[str, datetime, datetime] | None:
     """Cherche le créneau libre compatible le plus tôt possible strictement avant `before_start`."""
     break_delta = timedelta(minutes=max(0, break_minutes))
@@ -3577,6 +3751,7 @@ def _find_earliest_slot_before(
             pre_course_deadlines=pre_course_deadlines,
             noisy_earliest=noisy_earliest,
             noisy_latest=noisy_latest,
+            basic_fit_commute_min=basic_fit_commute_min,
         )
         if allowed:
             return sid, cand_start, cand_end
@@ -3708,6 +3883,7 @@ def advance_proposed_event(
 
     noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
     noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
+    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0
     for idx_tier, intensity_mode in enumerate(intensities_to_try):
         tracker = _WeekendBudgetTracker(intensity_mode)
         for prop in other_proposals:
@@ -3728,6 +3904,7 @@ def advance_proposed_event(
             pre_course_deadlines=pre_course_deadlines,
             noisy_earliest=noisy_earliest,
             noisy_latest=noisy_latest,
+            basic_fit_commute_min=basic_fit_commute_min,
         )
         if found is not None:
             sid, new_s, new_e = found
@@ -3798,6 +3975,7 @@ def advance_proposed_event(
             pre_course_deadlines=pre_course_deadlines,
             noisy_earliest=noisy_earliest,
             noisy_latest=noisy_latest,
+            basic_fit_commute_min=basic_fit_commute_min,
         )
         if found_swap is None:
             continue
@@ -3822,6 +4000,7 @@ def advance_proposed_event(
             min_start=max(new_e, search_start),
             noisy_earliest=noisy_earliest,
             noisy_latest=noisy_latest,
+            basic_fit_commute_min=basic_fit_commute_min,
         )
         if victim_reloc is None:
             continue
@@ -3904,21 +4083,27 @@ def schedule_task_immediately(
     if not free_slots:
         return None, "Aucun créneau libre disponible dans les prochains jours."
 
-    desired_dur = task.duration_minutes or _estimate_auto_duration(task.raw_text)
+    desired_dur = task.duration_minutes or _estimate_auto_duration(task.raw_text, profile_id=config.profile_id)
     desired_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, desired_dur))
+    bf_commute_min = (
+        BASIC_FIT_COMMUTE_MINUTES
+        if config.profile_id == "matteo" and is_basic_fit_text(task.raw_text)
+        else 0
+    )
+    needed_total_dur = desired_dur + (2 * bf_commute_min)
 
-    # 1. Chercher le premier créneau libre pouvant contenir toute la durée
+    # 1. Chercher le premier créneau libre pouvant contenir toute la durée (+ trajets Basic-Fit si applicable)
     chosen_slot: FreeSlot | None = next(
-        (s for s in free_slots if s.duration_minutes >= desired_dur),
+        (s for s in free_slots if s.duration_minutes >= needed_total_dur),
         None,
     )
     eff_dur = desired_dur
     if chosen_slot is None:
-        # Sinon utiliser le tout premier créneau creux disponible (minimum 15 min)
-        chosen_slot = free_slots[0]
+        chosen_slot = next((s for s in free_slots if s.duration_minutes >= desired_dur), None) or free_slots[0]
         eff_dur = min(desired_dur, chosen_slot.duration_minutes)
+        bf_commute_min = 0
 
-    start_dt = chosen_slot.start.astimezone(tz)
+    start_dt = chosen_slot.start.astimezone(tz) + timedelta(minutes=bf_commute_min)
     end_dt = start_dt + timedelta(minutes=eff_dur)
     day_lbl = format_french_day_label(start_dt).lower()
     desc = task.description or f"Placé sur le créneau creux disponible ({eff_dur} min)."
@@ -4118,6 +4303,7 @@ def generate_schedule_proposal(
             work_intensity=config.work_intensity,
             noisy_earliest=noisy_earliest_t,
             noisy_latest=noisy_latest_t,
+            profile_id=config.profile_id,
         )
         if pre_fixed_proposals:
             validated = sorted(
@@ -4147,6 +4333,7 @@ def generate_schedule_proposal(
                 work_intensity=config.work_intensity,
                 noisy_earliest=noisy_earliest_t,
                 noisy_latest=noisy_latest_t,
+                basic_fit_commute_min=BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0,
             )
             assistant_summary = sanitize_natural_text(raw_proposal.assistant_summary)
         except GeminiServiceError as exc:
@@ -4167,6 +4354,7 @@ def generate_schedule_proposal(
                 work_intensity=config.work_intensity,
                 noisy_earliest=noisy_earliest_t,
                 noisy_latest=noisy_latest_t,
+                profile_id=config.profile_id,
             )
 
         if pre_fixed_proposals:

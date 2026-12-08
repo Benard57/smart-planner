@@ -11,9 +11,14 @@ import pytest
 
 from src.config_manager import ConfigManager
 from src.core.scheduler import (
+    BASIC_FIT_COMMUTE_MINUTES,
+    BASIC_FIT_DEFAULT_DURATION_MINUTES,
+    _estimate_auto_duration,
     _is_interval_allowed_for_task,
     build_constraint_blocks,
+    compute_free_gaps,
     compute_ics_dismissal_key,
+    is_basic_fit_text,
     is_train_event,
     merge_events,
     parse_hhmm,
@@ -739,3 +744,144 @@ def test_ui_css_commute_two_lines_and_soir_drawer_grid() -> None:
     assert "line-clamp: 2;" in css_text
     assert ".planning-side-drawer .routine-days-checks" in css_text
     assert "grid-template-columns: repeat(7, minmax(0, 1fr));" in css_text
+
+
+# ---------------------------------------------------------------------------
+# 8. Basic-Fit (Avenue Villars) : 70 min par défaut, trajets 27 min aller/retour,
+#    conflits, créneaux libres, synchro Google Calendar & note Hevy (profil Mattéo)
+# ---------------------------------------------------------------------------
+
+
+def test_basic_fit_default_duration_70m_and_commute_blocks_matteo_only() -> None:
+    assert is_basic_fit_text("Basic-Fit") is True
+    assert is_basic_fit_text("séance Basic-Fit") is True
+    assert is_basic_fit_text("sport Basic-Fit") is True
+
+    # Durée par défaut : 70 min chez Mattéo (sauf durée explicite), inchangé chez Chloé
+    assert _estimate_auto_duration("Basic-Fit", profile_id="matteo") == BASIC_FIT_DEFAULT_DURATION_MINUTES == 70
+    assert _estimate_auto_duration("séance Basic-Fit", profile_id="matteo") == 70
+    assert _estimate_auto_duration("sport Basic-Fit", profile_id="matteo") == 70
+    assert _estimate_auto_duration("Basic-Fit 45 min", profile_id="matteo") == 45
+    assert _estimate_auto_duration("Basic-Fit", profile_id="default") == 60
+
+    # Trajets aller/retour (27 min : 2m -> Chemin Vert + 10m tram Porte de Paris + 15m marche)
+    matteo_cfg = build_profile_config("matteo")
+    chloe_cfg = AppConfig()
+    bf_ev = CalendarEvent(
+        id="bf-1",
+        title="Basic-Fit (Avenue Villars)",
+        start=_dt(2026, 12, 9, 17, 0),
+        end=_dt(2026, 12, 9, 18, 10),
+        source=EventSource.GOOGLE_PERSONAL,
+        location="Basic-Fit, Avenue Villars, Valenciennes",
+    )
+
+    matteo_blocks = build_constraint_blocks(
+        events=[bf_ev],
+        window_start=_dt(2026, 12, 9, 0, 0),
+        window_end=_dt(2026, 12, 10, 0, 0),
+        config=matteo_cfg,
+    )
+    bf_commutes = [b for b in matteo_blocks if "basicfit" in b.id]
+    assert len(bf_commutes) == 2
+    aller = next(b for b in bf_commutes if "aller" in b.id)
+    retour = next(b for b in bf_commutes if "retour" in b.id)
+    assert aller.start == _dt(2026, 12, 9, 16, 33)
+    assert aller.end == _dt(2026, 12, 9, 17, 0)
+    assert aller.duration_minutes == BASIC_FIT_COMMUTE_MINUTES == 27
+    assert retour.start == _dt(2026, 12, 9, 18, 10)
+    assert retour.end == _dt(2026, 12, 9, 18, 37)
+    assert retour.duration_minutes == 27
+
+    # Les trajets Basic-Fit sont bien déduits des créneaux libres
+    free_gaps = compute_free_gaps(
+        events=[bf_ev],
+        config=matteo_cfg,
+        window_start=_dt(2026, 12, 9, 14, 0),
+        window_end=_dt(2026, 12, 9, 21, 0),
+        round_start=False,
+    )
+    for gap in free_gaps:
+        assert not (gap.start < retour.end and gap.end > aller.start)
+
+    # Profil Chloé : aucun bloc trajet Basic-Fit généré
+    chloe_blocks = build_constraint_blocks(
+        events=[bf_ev],
+        window_start=_dt(2026, 12, 9, 0, 0),
+        window_end=_dt(2026, 12, 10, 0, 0),
+        config=chloe_cfg,
+    )
+    assert not any("basicfit" in b.id for b in chloe_blocks)
+
+    # Conflit détecté si le trajet aller/retour Basic-Fit chevauche un événement existant
+    bf_task = TaskInput(raw_text="Séance Basic-Fit", duration_minutes=70)
+    busy_conflict = [(_dt(2026, 12, 9, 16, 0), _dt(2026, 12, 9, 16, 45))]
+    ok_conflict, reason = _is_interval_allowed_for_task(
+        _dt(2026, 12, 9, 17, 0),
+        _dt(2026, 12, 9, 18, 10),
+        bf_task,
+        {},
+        busy_conflict,
+        basic_fit_commute_min=BASIC_FIT_COMMUTE_MINUTES,
+    )
+    assert ok_conflict is False
+    assert "basic-fit" in (reason or "").lower()
+
+    # Raccourci UI Mattéo : label + 70 min + note Hevy optionnelle
+    ui = get_profile_ui_metadata("matteo")
+    bf_act = next(a for a in ui["flexible_activities"] if a["id"] == "basic-fit")
+    assert bf_act["label"] == "Basic-Fit (70 min + trajets)"
+    assert bf_act["duration_minutes"] == 70
+    assert bf_act["commute_minutes"] == 27
+    assert bf_act["supports_hevy_note"] is True
+
+
+def test_basic_fit_assign_slot_syncs_google_commutes_and_hevy_note(tmp_path: Path) -> None:
+    data_dir = tmp_path / "matteo_bf_gcal"
+    cfg_mgr = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env", profile="matteo")
+
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = True
+    fake_google.list_calendars.return_value = [
+        GoogleCalendarInfo(id="matteo@gmail.com", summary="matteo@gmail.com", primary=True),
+    ]
+    fake_google.fetch_events.return_value = []
+    fake_google.create_events_batch.return_value = [{"id": "gcal-bf-session"}]
+    fake_google.create_event.side_effect = [{"id": "gcal-bf-aller"}, {"id": "gcal-bf-retour"}]
+
+    bridge = SmartPlannerBridge(
+        data_dir=data_dir,
+        profile="matteo",
+        config_manager=cfg_mgr,
+        google_service=fake_google,
+        gemini_service=MagicMock(spec=GeminiSchedulerService),
+    )
+    bridge.get_initial_state(fast_boot=True)
+
+    # Placement sur un créneau libre demain 15h00 (avec 27 min aller avant et 27 min retour après)
+    day = (datetime.now(PARIS) + timedelta(days=2)).date()
+    session_start = datetime(day.year, day.month, day.day, 15, 0, tzinfo=PARIS)
+    slot_end = datetime(day.year, day.month, day.day, 19, 0, tzinfo=PARIS)
+
+    resp = bridge.assign_task_to_free_slot(
+        {
+            "id": "bf-task-1",
+            "raw_text": "Basic-Fit (Avenue Villars)",
+            "description": "Basic-Fit, Avenue Villars, Valenciennes · Hevy : Push A",
+        },
+        session_start.isoformat(),
+        slot_end.isoformat(),
+        None,  # Aucune durée explicite -> 70 min par défaut !
+        False,
+    )
+    assert resp["ok"] is True
+    # Session poussée via create_events_batch + 2 trajets aller/retour poussés via create_event
+    fake_google.create_events_batch.assert_called_once()
+    assert fake_google.create_event.call_count == 2
+
+    reloaded = cfg_mgr.load(force_reload=True)
+    session_ev = next(e for e in reloaded.local_confirmed_events if "Basic-Fit (Avenue Villars)" in e.title)
+    assert session_ev.placed_minutes == 70
+    assert "Hevy : Push A" in session_ev.description
+    commute_evs = [e for e in reloaded.local_confirmed_events if e.category == "trajet" and "Basic-Fit" in e.title]
+    assert len(commute_evs) == 2

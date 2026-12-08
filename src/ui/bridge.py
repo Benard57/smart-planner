@@ -24,10 +24,14 @@ from src import __version__
 from src.config_manager import ConfigManager
 from src.core.fr_parser import parse_french_datetime
 from src.core.scheduler import (
+    BASIC_FIT_COMMUTE_MINUTES,
+    BASIC_FIT_DEFAULT_DURATION_MINUTES,
+    BASIC_FIT_LOCATION,
     SchedulingResult,
     SmartScheduler,
     add_impromptu_event_and_reschedule,
     advance_proposed_event,
+    build_basic_fit_commute_events,
     build_constraint_blocks,
     build_dynamic_rule_events,
     build_routine_events,
@@ -41,6 +45,7 @@ from src.core.scheduler import (
     format_french_week_label,
     generate_schedule_proposal,
     get_calendar_week_bounds,
+    is_basic_fit_text,
     is_train_event,
     match_ics_dismissal_key,
     postpone_proposed_event,
@@ -1511,6 +1516,64 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de generate_proposal")
             return _err(str(exc))
 
+    def _sync_basic_fit_commutes_if_needed(
+        self,
+        title: str,
+        session_start: datetime,
+        session_end: datetime,
+        *,
+        tz: ZoneInfo,
+    ) -> list[LocalConfirmedEvent]:
+        """Pour le profil Mattéo, synchronise les trajets aller/retour Basic-Fit (27 min) sur Google Calendar
+        si connecté et retourne les LocalConfirmedEvent associés."""
+        if self._config.profile_id != "matteo" or not is_basic_fit_text(title):
+            return []
+        if not (self._google_service.is_authenticated() and self._config.auto_sync_to_google):
+            return []
+        aller, retour = build_basic_fit_commute_events(session_start, session_end, tz=tz)
+        extra_locals: list[LocalConfirmedEvent] = []
+        for blk in (aller, retour):
+            gcal_id: str | None = None
+            pushed = False
+            try:
+                prop_blk = ValidatedProposedEvent(
+                    title=blk.title,
+                    description=blk.description,
+                    start=blk.start,
+                    end=blk.end,
+                    slot_id="BASIC_FIT_COMMUTE",
+                    original_task=blk.title,
+                    rationale=blk.description,
+                    category="trajet",
+                    selected=True,
+                )
+                created_blk = self._google_service.create_event(
+                    prop_blk,
+                    calendar_id=self._config.google_target_calendar_id,
+                    location=blk.location,
+                )
+                pushed = True
+                if isinstance(created_blk, dict):
+                    gcal_id = str(created_blk.get("id") or "").strip() or None
+            except Exception as exc:
+                logger.warning("Synchro Google trajet Basic-Fit ignorée : %s", exc)
+            if pushed:
+                extra_locals.append(
+                    LocalConfirmedEvent(
+                        title=blk.title,
+                        start_iso=blk.start.astimezone(tz).isoformat(),
+                        end_iso=blk.end.astimezone(tz).isoformat(),
+                        description=blk.description,
+                        location=blk.location,
+                        category="trajet",
+                        status="confirmed",
+                        synced_google=True,
+                        google_event_id=gcal_id,
+                        google_calendar_id=self._config.google_target_calendar_id,
+                    )
+                )
+        return extra_locals
+
     def confirm_proposals(self, selected_ids: list[str]) -> dict[str, Any]:
         """Confirme immédiatement les créneaux sélectionnés dans le planning local, et synchronise Google Calendar si connecté."""
         try:
@@ -1594,6 +1657,14 @@ class SmartPlannerBridge:
                                     matched_todo_for_prop.importance if matched_todo_for_prop else "normal"
                                 ),
                                 placed_minutes=prop.duration_minutes,
+                            )
+                        )
+                        existing_local.extend(
+                            self._sync_basic_fit_commutes_if_needed(
+                                prop.title,
+                                prop.start.astimezone(tz),
+                                prop.end.astimezone(tz),
+                                tz=tz,
                             )
                         )
                     if prop.original_task:
@@ -1837,17 +1908,22 @@ class SmartPlannerBridge:
 
                 task_id = ""
                 title = ""
+                task_description = ""
                 task_total_dur = 30
+                has_explicit_task_dur = False
                 orig_due_date: str | None = None
                 orig_importance: str = "normal"
                 if isinstance(task_payload, dict):
                     task_id = str(task_payload.get("id") or "").strip()
                     title = str(task_payload.get("raw_text") or task_payload.get("title") or "").strip()
+                    task_description = str(task_payload.get("description") or "").strip()
                     rem_val = task_payload.get("remaining_minutes")
                     if rem_val not in (None, "", 0):
                         task_total_dur = max(10, min(1440, int(rem_val)))
+                        has_explicit_task_dur = True
                     elif task_payload.get("duration_minutes"):
                         task_total_dur = max(10, min(1440, int(task_payload["duration_minutes"])))
+                        has_explicit_task_dur = True
                     orig_due_date = task_payload.get("due_date") or None
                     orig_importance = str(task_payload.get("importance") or "normal")
                 else:
@@ -1864,16 +1940,24 @@ class SmartPlannerBridge:
                 if matched_todo is not None:
                     if not title:
                         title = matched_todo.raw_text
+                    if not task_description and matched_todo.description:
+                        task_description = matched_todo.description
                     if matched_todo.remaining_minutes and matched_todo.remaining_minutes > 0:
                         task_total_dur = matched_todo.remaining_minutes
+                        has_explicit_task_dur = True
                     elif matched_todo.duration_minutes:
                         task_total_dur = matched_todo.duration_minutes
+                        has_explicit_task_dur = True
                     task_id = matched_todo.id
                     orig_due_date = matched_todo.due_date or orig_due_date
                     orig_importance = matched_todo.importance
 
                 if not title:
                     return _err("Tâche introuvable.")
+
+                is_matteo_basic_fit = self._config.profile_id == "matteo" and is_basic_fit_text(title)
+                if is_matteo_basic_fit and not has_explicit_task_dur:
+                    task_total_dur = BASIC_FIT_DEFAULT_DURATION_MINUTES
 
                 # Validation via la source de vérité unique `compute_free_gaps_for_day`
                 requested_dur = (
@@ -1905,6 +1989,16 @@ class SmartPlannerBridge:
                     if slot_end_dt is not None and slot_end_dt > start_dt:
                         effective_slot_end = min(effective_slot_end, slot_end_dt)
 
+                    if is_matteo_basic_fit:
+                        bf_delta = timedelta(minutes=BASIC_FIT_COMMUTE_MINUTES)
+                        if (start_dt - bf_delta) < containing_gap.start.astimezone(tz) or (
+                            start_dt + timedelta(minutes=requested_dur) + bf_delta
+                        ) > effective_slot_end:
+                            return _err(
+                                f"Les trajets aller/retour Basic-Fit ({BASIC_FIT_COMMUTE_MINUTES} min chacun) "
+                                "dépassent ce créneau libre. Décale l'heure de début ou choisis un créneau d'au moins 2h04."
+                            )
+
                     max_avail = int((effective_slot_end - start_dt).total_seconds() // 60)
                     if max_avail < 10:
                         return _err("Ce créneau est trop court pour placer une tâche.")
@@ -1913,19 +2007,26 @@ class SmartPlannerBridge:
                 end_dt = start_dt + timedelta(minutes=placed_dur)
                 remaining_after = max(0, task_total_dur - placed_dur)
 
+                event_location = BASIC_FIT_LOCATION if is_matteo_basic_fit else ""
+                event_desc = task_description or (
+                    f"Session partielle ({placed_dur} min — reste {remaining_after} min)."
+                    if remaining_after > 0
+                    else "Placé dans un créneau libre."
+                )
+
                 synced_google = False
                 google_event_id: str | None = None
                 if self._google_service.is_authenticated():
                     try:
                         prop_for_gcal = ValidatedProposedEvent(
                             title=title,
-                            description="Tâche placée dans un créneau libre.",
+                            description=event_desc,
                             start=start_dt,
                             end=end_dt,
                             slot_id="DIRECT_FREE_SLOT",
                             original_task=title,
                             task_id=task_id or None,
-                            rationale="Placé dans un créneau libre.",
+                            rationale=event_desc,
                             category="personnel",
                             selected=True,
                         )
@@ -1944,11 +2045,8 @@ class SmartPlannerBridge:
                     title=title,
                     start_iso=start_dt.isoformat(),
                     end_iso=end_dt.isoformat(),
-                    description=(
-                        f"Session partielle ({placed_dur} min — reste {remaining_after} min)."
-                        if remaining_after > 0
-                        else "Placé dans un créneau libre."
-                    ),
+                    description=event_desc,
+                    location=event_location,
                     category="personnel",
                     status="confirmed",
                     synced_google=synced_google,
@@ -1965,7 +2063,13 @@ class SmartPlannerBridge:
                     original_importance=orig_importance if orig_importance in ("high", "normal", "low") else "normal",
                     placed_minutes=placed_dur,
                 )
-                updated_local = [*list(self._config.local_confirmed_events), loc_ev]
+                bf_commute_locals = self._sync_basic_fit_commutes_if_needed(
+                    title,
+                    start_dt,
+                    end_dt,
+                    tz=tz,
+                )
+                updated_local = [*list(self._config.local_confirmed_events), loc_ev, *bf_commute_locals]
 
                 # Si placement partiel : garder la tâche dans la liste avec la durée restante !
                 if remaining_after > 0:
@@ -2841,6 +2945,8 @@ class SmartPlannerBridge:
                     start_dt = start_dt.replace(tzinfo=tz)
                 if end_dt is not None and end_dt.tzinfo is None:
                     end_dt = end_dt.replace(tzinfo=tz)
+                if start_dt is not None and end_dt is None and self._config.profile_id == "matteo" and is_basic_fit_text(clean_title):
+                    end_dt = start_dt + timedelta(minutes=BASIC_FIT_DEFAULT_DURATION_MINUTES)
                 if start_dt is not None and end_dt is not None and end_dt <= start_dt:
                     end_dt = end_dt + timedelta(days=1)
 
@@ -2893,10 +2999,16 @@ class SmartPlannerBridge:
                     google_event_id=google_event_id,
                     google_calendar_id=self._config.google_target_calendar_id if synced_google else None,
                 )
+                bf_imp_locals = self._sync_basic_fit_commutes_if_needed(
+                    new_event.title,
+                    new_event.start.astimezone(tz),
+                    new_event.end.astimezone(tz),
+                    tz=tz,
+                )
                 self._config = self._config_manager.save(
                     self._config.model_copy(
                         update={
-                            "local_confirmed_events": [*list(self._config.local_confirmed_events), loc_imp],
+                            "local_confirmed_events": [*list(self._config.local_confirmed_events), loc_imp, *bf_imp_locals],
                         }
                     )
                 )
@@ -4517,7 +4629,13 @@ class SmartPlannerBridge:
                     original_importance=task.importance,
                     placed_minutes=proposed.duration_minutes,
                 )
-                updated_locals = [*list(self._config.local_confirmed_events), loc_now]
+                bf_now_locals = self._sync_basic_fit_commutes_if_needed(
+                    proposed.title,
+                    proposed.start.astimezone(tz),
+                    proposed.end.astimezone(tz),
+                    tz=tz,
+                )
+                updated_locals = [*list(self._config.local_confirmed_events), loc_now, *bf_now_locals]
 
                 # Marquer la tâche comme terminée dans `todo_tasks` si elle y figure
                 updated_todos = [
