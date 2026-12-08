@@ -25,6 +25,7 @@ env
 .env
 .env.*
 config.json
+profile.local.json
 src/_embedded_secrets.py
 
 # Emplois du temps personnels déposés dans EDT/

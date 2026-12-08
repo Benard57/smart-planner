@@ -48,14 +48,33 @@ DEFAULT_HTTP_TIMEOUT_SECONDS = 20
 DEFAULT_USER_AGENT = "SmartPlanner/0.1 (+https://github.com/Benard57/smart-planner)"
 
 ORIGIN_STOP_NAME = "Nungesser"
+CHEMIN_VERT_STOP_NAME = "Chemin Vert"
 CAMPUS_STOP_NAME = "Campus Mont Houy"
 MORIAMEZ_STOP_NAME = "Moriamez Recherche"
 UNIVERSITE_STOP_NAME = "Université"
 DEFAULT_HOME_ADDRESS = "14 rue Jean Bernier, Valenciennes"
 OFFICIAL_T1_RIDE_MINUTES = 9
+CHEMIN_VERT_OFFSET_FROM_NUNGESSER_MINUTES = 7
 DEFAULT_WALK_TO_STOP_MINUTES = 9
 DEFAULT_CAMPUS_WALK_MINUTES = 4
 DEFAULT_GRACE_MINUTES = 5
+
+
+def resolve_origin_stop_offset(origin_stop: str | None) -> tuple[str, int]:
+    """Retourne `(nom_arret_canonique, decalage_min_depuis_nungesser)`.
+
+    - `Nungesser` -> `("Nungesser", 0)` (9 min jusqu'à Campus Mont Houy).
+    - `Chemin Vert` -> `("Chemin Vert", 7)` (2 min jusqu'à Campus Mont Houy, 4 min jusqu'à Moriamez Recherche).
+    """
+    cleaned = (origin_stop or "").strip()
+    if not cleaned:
+        return (ORIGIN_STOP_NAME, 0)
+    norm = _normalize_ascii(cleaned)
+    if "chemin vert" in norm:
+        return (CHEMIN_VERT_STOP_NAME, CHEMIN_VERT_OFFSET_FROM_NUNGESSER_MINUTES)
+    if "nungesser" in norm:
+        return (ORIGIN_STOP_NAME, 0)
+    return (cleaned, 0)
 
 _RE_UNIVERSITE_BUILDING = re.compile(r"\bab\s*3\b|abel\s+de\s+pujol\s*3", re.IGNORECASE)
 _RE_MORIAMEZ_BUILDING = re.compile(
@@ -614,10 +633,11 @@ class TransvillesT1Service:
         campus_walk_min: int = DEFAULT_CAMPUS_WALK_MINUTES,
         grace_min: int = DEFAULT_GRACE_MINUTES,
         home_address: str = DEFAULT_HOME_ADDRESS,
+        origin_stop: str | None = None,
         location: str | None = None,
         campus: str | None = None,
     ) -> TramTrip:
-        """Trouve le dernier tram T1/T2 à Nungesser permettant d'arriver au bâtiment <= `course_start_dt + grace_min`."""
+        """Trouve le dernier tram T1/T2 à l'arrêt de départ permettant d'arriver au bâtiment <= `course_start_dt + grace_min`."""
         sched = self.load_schedule()
         start_local = (
             course_start_dt.astimezone(self._tz)
@@ -626,8 +646,10 @@ class TransvillesT1Service:
         )
         day = start_local.date()
         dtype = self._day_type(day)
+        eff_origin, origin_offset = resolve_origin_stop_offset(origin_stop or sched.origin_stop)
         arrival_stop, extra_ride_min = resolve_campus_stop(location, campus)
-        ride_min = sched.ride_minutes + extra_ride_min
+        base_ride_min = max(1, sched.ride_minutes - origin_offset)
+        ride_min = base_ride_min + extra_ride_min
 
         deadline_insa = start_local + timedelta(minutes=max(0, grace_min))
         latest_stop_arrival = deadline_insa - timedelta(minutes=max(0, campus_walk_min))
@@ -638,7 +660,7 @@ class TransvillesT1Service:
         chosen_line: TramLine = "T1"
         for dep in departures:
             h, m = divmod(_hhmm_to_minutes(dep.time), 60)
-            cand = datetime.combine(day, time(h, m), tzinfo=self._tz)
+            cand = datetime.combine(day, time(h, m), tzinfo=self._tz) + timedelta(minutes=origin_offset)
             if cand <= latest_tram_dep:
                 chosen_dep = cand
                 chosen_line = dep.line
@@ -649,7 +671,7 @@ class TransvillesT1Service:
         if chosen_dep is None:
             if departures:
                 h, m = divmod(_hhmm_to_minutes(departures[0].time), 60)
-                chosen_dep = datetime.combine(day, time(h, m), tzinfo=self._tz)
+                chosen_dep = datetime.combine(day, time(h, m), tzinfo=self._tz) + timedelta(minutes=origin_offset)
                 chosen_line = departures[0].line
             else:
                 chosen_dep = latest_tram_dep
@@ -662,7 +684,7 @@ class TransvillesT1Service:
         return TramTrip(
             direction="outbound",
             line=chosen_line,
-            departure_stop=sched.origin_stop,
+            departure_stop=eff_origin,
             arrival_stop=arrival_stop,
             home_address=home_address,
             leave_origin_dt=leave_home,
@@ -684,6 +706,7 @@ class TransvillesT1Service:
         walk_to_stop_min: int = DEFAULT_WALK_TO_STOP_MINUTES,
         campus_walk_min: int = DEFAULT_CAMPUS_WALK_MINUTES,
         home_address: str = DEFAULT_HOME_ADDRESS,
+        origin_stop: str | None = None,
         location: str | None = None,
         campus: str | None = None,
     ) -> TramTrip:
@@ -696,8 +719,10 @@ class TransvillesT1Service:
         )
         day = end_local.date()
         dtype = self._day_type(day)
+        eff_origin, origin_offset = resolve_origin_stop_offset(origin_stop or sched.origin_stop)
         departure_stop, extra_ride_min = resolve_campus_stop(location, campus)
-        ride_min = sched.ride_minutes + extra_ride_min
+        base_ride_min = max(1, sched.ride_minutes - origin_offset)
+        ride_min = base_ride_min + extra_ride_min
 
         earliest_at_stop = end_local + timedelta(minutes=max(0, campus_walk_min))
         departures = sched.inbound.get(dtype, [])
@@ -726,7 +751,7 @@ class TransvillesT1Service:
             direction="return",
             line=chosen_line,
             departure_stop=departure_stop,
-            arrival_stop=sched.origin_stop,
+            arrival_stop=eff_origin,
             home_address=home_address,
             leave_origin_dt=end_local,
             tram_departure_dt=chosen_dep,

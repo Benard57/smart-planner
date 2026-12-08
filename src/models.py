@@ -233,6 +233,9 @@ class CalendarEvent(BaseModel):
     is_all_day: bool = False
     is_holiday: bool = False
     is_smartplanner_created: bool = False
+    smartplanner_kind: str | None = None
+    smartplanner_sync_key: str | None = None
+    is_train: bool = False
     constraint_kind: ConstraintKind | None = None
 
     @field_validator("title")
@@ -895,7 +898,7 @@ class SchedulingConfig(BaseModel):
 
 
 class TransportConfig(BaseModel):
-    """Configuration du trajet automatique Transvilles — Ligne T1 (Nungesser ↔ Campus Mont Houy INSA)."""
+    """Configuration du trajet automatique Transvilles — Ligne T1 (ou à pied selon la destination)."""
 
     enabled: bool = True
     home_address: str = "14 rue Jean Bernier, Valenciennes"
@@ -905,11 +908,60 @@ class TransportConfig(BaseModel):
     walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 9
     campus_walk_minutes: Annotated[int, Field(ge=0, le=60)] = 4
     tram_ride_minutes: Annotated[int, Field(ge=1, le=60)] = 9
+    commute_mode: Literal["tram", "walk", "auto"] = "tram"
+    destination_modes: dict[str, Literal["tram", "walk"]] = Field(default_factory=dict)
+    walk_minutes_by_destination: dict[str, int] = Field(default_factory=dict)
+    parents_home_address: str = ""
+    main_train_route: str = ""
+    home_lat: float | None = None
+    home_lon: float | None = None
 
-    @field_validator("home_address", "tram_line", "nearest_tram_stop", "campus_stop")
+    @field_validator(
+        "home_address",
+        "tram_line",
+        "nearest_tram_stop",
+        "campus_stop",
+        "parents_home_address",
+        "main_train_route",
+    )
     @classmethod
     def _clean_transport_strings(cls, value: str) -> str:
-        return value.strip()
+        return (value or "").strip()
+
+    @field_validator("commute_mode", mode="before")
+    @classmethod
+    def _normalize_commute_mode(cls, value: object) -> str:
+        raw = str(value or "").strip().lower()
+        return raw if raw in ("tram", "walk", "auto") else "tram"
+
+    @field_validator("destination_modes", mode="before")
+    @classmethod
+    def _normalize_destination_modes(cls, value: object) -> dict[str, str]:
+        if not isinstance(value, dict):
+            return {}
+        cleaned: dict[str, str] = {}
+        for k, v in value.items():
+            key = str(k or "").strip().lower()
+            mode = str(v or "").strip().lower()
+            if key and mode in ("tram", "walk"):
+                cleaned[key] = mode
+        return cleaned
+
+    @field_validator("walk_minutes_by_destination", mode="before")
+    @classmethod
+    def _normalize_walk_minutes(cls, value: object) -> dict[str, int]:
+        if not isinstance(value, dict):
+            return {}
+        cleaned: dict[str, int] = {}
+        for k, v in value.items():
+            key = str(k or "").strip().lower()
+            try:
+                mins = int(v)
+            except (TypeError, ValueError):
+                continue
+            if key and 1 <= mins <= 120:
+                cleaned[key] = mins
+        return cleaned
 
 
 class DynamicAnchorMode(str, Enum):
@@ -1362,6 +1414,8 @@ class LocalConfirmedEvent(BaseModel):
     category: str = "personnel"
     status: Literal["confirmed"] = "confirmed"
     synced_google: bool = False
+    google_event_id: str | None = None
+    google_calendar_id: str | None = None
     task_id: str | None = None
     original_task_text: str = ""
     original_duration_minutes: int | None = None
@@ -1482,12 +1536,17 @@ class AppConfig(BaseModel):
     """Configuration complète de SmartPlanner enregistrée dans `config.json`."""
 
     schema_version: int = 1
+    profile_id: str = "default"
+    profile_label: str = ""
     timezone: str = "Europe/Paris"
     timetable_mode: TimetableMode = TimetableMode.AUTO
     ics_url: str = ""
     google_personal_calendar_ids: list[str] = Field(default_factory=lambda: ["primary"])
     google_timetable_calendar_ids: list[str] = Field(default_factory=list)
     google_target_calendar_id: str = "primary"
+    google_ics_sync_calendar_id: str = "primary"
+    auto_sync_to_google: bool = True
+    auto_sync_ics_to_google: bool = False
     known_campuses: list[str] = Field(default_factory=lambda: list(DEFAULT_UPHF_CAMPUSES))
     gemini_api_key: str = ""
     gemini_api_key_overridden: bool = False
@@ -1517,6 +1576,8 @@ class AppConfig(BaseModel):
     user_identity: UserIdentity = Field(default_factory=UserIdentity)
     appointment_requests: list[AppointmentRequest] = Field(default_factory=list)
     dismissed_ics_events: list[str] = Field(default_factory=list)
+    hidden_dismissed_ics_events: list[str] = Field(default_factory=list)
+    show_dismissed_courses: bool = True
 
     def get_all_dynamic_rules(self) -> list[DynamicRecurringRule]:
         """Retourne l'union dédupliquée de `dynamic_rules` et `recurring_dynamic_events`."""
@@ -1587,16 +1648,25 @@ class AppConfig(BaseModel):
             raise ValueError(f"Fuseau horaire IANA invalide : '{tz_name}'.") from exc
         return tz_name
 
-    @field_validator("ics_url", "gemini_api_key", "gemini_model", "google_target_calendar_id")
+    @field_validator(
+        "ics_url",
+        "gemini_api_key",
+        "gemini_model",
+        "google_target_calendar_id",
+        "google_ics_sync_calendar_id",
+        "profile_id",
+        "profile_label",
+    )
     @classmethod
     def _strip_strings(cls, value: str) -> str:
-        return value.strip()
+        return (value or "").strip()
 
     @field_validator(
         "google_personal_calendar_ids",
         "google_timetable_calendar_ids",
         "known_campuses",
         "dismissed_ics_events",
+        "hidden_dismissed_ics_events",
     )
     @classmethod
     def _deduplicate_string_list(cls, values: list[str]) -> list[str]:

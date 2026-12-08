@@ -11,16 +11,72 @@ toujours stockées dans `%LOCALAPPDATA%\\SmartPlanner` afin de ne jamais
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "SmartPlanner"
 DATA_DIR_ENV_VAR = "SMARTPLANNER_DATA_DIR"
+PROFILE_ENV_VAR = "SMARTPLANNER_PROFILE"
+LOCAL_PROFILE_FILENAME = "profile.local.json"
 DEFAULT_GEMINI_ENV_VAR = "DEFAULT_GEMINI_API_KEY"
 FALLBACK_GEMINI_ENV_VAR = "GEMINI_API_KEY"
+_PROFILE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+
+
+def normalize_profile_id(raw: str | None) -> str:
+    """Normalise un identifiant de profil local (`default` pour Chloé/racine, `matteo`, etc.)."""
+    cleaned = _PROFILE_SLUG_RE.sub("", str(raw or "").strip().lower())
+    if not cleaned or cleaned in ("default", "chloe"):
+        return "default"
+    return cleaned
+
+
+def resolve_local_profile_id(
+    *,
+    project_root: Path | None = None,
+    env_path: Path | None = None,
+) -> str:
+    """Résout le profil local de la machine (variable d'env, `profile.local.json` gitignored, `.env`).
+
+    Permet d'isoler complètement le profil d'une machine (ex: `matteo`) sans modifier
+    la configuration par défaut du dépôt partagé.
+    """
+    env_val = os.environ.get(PROFILE_ENV_VAR, "").strip()
+    if env_val:
+        return normalize_profile_id(env_val)
+
+    candidates: list[Path] = []
+    if project_root is not None:
+        candidates.append(Path(project_root) / LOCAL_PROFILE_FILENAME)
+    else:
+        if is_frozen():
+            candidates.append(Path(sys.executable).resolve().parent / LOCAL_PROFILE_FILENAME)
+        else:
+            candidates.append(Path(__file__).resolve().parent.parent / LOCAL_PROFILE_FILENAME)
+
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict):
+                    raw_prof = data.get("profile") or data.get("profile_id") or ""
+                    if str(raw_prof).strip():
+                        return normalize_profile_id(str(raw_prof))
+                elif isinstance(data, str) and data.strip():
+                    return normalize_profile_id(data)
+            except (OSError, json.JSONDecodeError):
+                pass
+
+    bundled_env = load_bundled_env(env_path=env_path)
+    if env_prof := bundled_env.get(PROFILE_ENV_VAR, "").strip():
+        return normalize_profile_id(env_prof)
+
+    return "default"
 
 
 def is_frozen() -> bool:
@@ -44,13 +100,18 @@ def get_resource_path(*parts: str | Path) -> Path:
     return get_bundle_dir().joinpath(*parts)
 
 
-def get_app_data_dir(override: Path | None = None) -> Path:
+def get_app_data_dir(
+    override: Path | None = None,
+    *,
+    profile: str | None = None,
+) -> Path:
     """Retourne et crée le dossier de données utilisateur persistantes.
 
     Priorité :
     1. Argument explicite `override` (utile pour les tests unitaires).
     2. Variable d'environnement `SMARTPLANNER_DATA_DIR`.
-    3. `%LOCALAPPDATA%\\SmartPlanner` sous Windows (ou repli utilisateur).
+    3. `%LOCALAPPDATA%\\SmartPlanner` sous Windows (ou repli utilisateur),
+       isolé dans `profiles/<profile>` lorsqu'un profil non-défaut (ex. `matteo`) est actif.
     """
     if override is not None:
         base_dir = Path(override)
@@ -62,6 +123,12 @@ def get_app_data_dir(override: Path | None = None) -> Path:
             base_dir = Path(local_app_data) / APP_NAME
         else:
             base_dir = Path.home() / "AppData" / "Local" / APP_NAME
+
+        active_profile = normalize_profile_id(
+            profile if profile is not None else os.environ.get(PROFILE_ENV_VAR, "")
+        )
+        if active_profile != "default":
+            base_dir = base_dir / "profiles" / active_profile
 
     base_dir.mkdir(parents=True, exist_ok=True)
     return base_dir

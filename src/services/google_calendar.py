@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import unicodedata
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -50,6 +52,29 @@ VOICE_INBOX_CALENDAR_DESCRIPTION = (
     "Boîte de réception vocale Android pour SmartPlanner. "
     "Dictez vos tâches sur Android dans cet agenda : SmartPlanner les planifiera automatiquement."
 )
+ICS_SYNC_CALENDAR_NAME = "EDT INSA / UPHF (SmartPlanner)"
+ICS_SYNC_CALENDAR_DESCRIPTION = (
+    "Emploi du temps INSA / UPHF synchronisé automatiquement depuis SmartPlanner "
+    "(compatible Google Calendar & Calendrier Apple)."
+)
+
+_TRAIN_EVENT_RE = re.compile(
+    r"\b(?:sncf|tgv|inoui|ouigo|ter|intercites|eurostar|thalys|train|lorraine\s+tgv|lille\s+europe|lille\s+flandres)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_is_train_event(
+    title: str | None = None,
+    location: str | None = None,
+    description: str | None = None,
+) -> bool:
+    """Détecte un trajet de train (ex: billets SNCF Connect Lille Europe – Lorraine TGV)."""
+    raw = f"{title or ''} {location or ''} {description or ''}"
+    norm = "".join(
+        ch for ch in unicodedata.normalize("NFKD", raw) if not unicodedata.combining(ch)
+    )
+    return bool(_TRAIN_EVENT_RE.search(norm))
 
 OAUTH_SUCCESS_MESSAGE = (
     "Connexion Google Calendar réussie ! "
@@ -320,6 +345,13 @@ class GoogleCalendarService:
                 raw_description = (item.get("description") or "").strip() or None
                 private_props = item.get("extendedProperties", {}).get("private", {})
                 is_sp_created = str(private_props.get("smartplanner", "")).lower() == "true"
+                sp_kind = str(private_props.get("smartplanner_kind", "")).strip() or None
+                sp_sync_key = str(private_props.get("smartplanner_sync_key", "")).strip() or None
+                sp_ics_uid = str(private_props.get("smartplanner_ics_uid", "")).strip() or None
+
+                effective_source = source
+                if sp_kind == "ics_course":
+                    effective_source = EventSource.GOOGLE_TIMETABLE
 
                 title = raw_summary
                 course_type = None
@@ -327,9 +359,9 @@ class GoogleCalendarService:
                 location = raw_location
                 is_holiday = False
 
-                # Si ce sous-calendrier correspond à un EDT UPHF synchronisé (Android),
+                # Si ce sous-calendrier correspond à un EDT UPHF synchronisé (Android ou miroir ICS),
                 # on applique le même nettoyage métier (CM/TD/TP/AUTO, RES, bâtiments UPHF).
-                if source == EventSource.GOOGLE_TIMETABLE:
+                if effective_source == EventSource.GOOGLE_TIMETABLE:
                     meta = parse_uphf_event_metadata(
                         summary=raw_summary,
                         location=raw_location,
@@ -342,13 +374,20 @@ class GoogleCalendarService:
                     location = meta.location
                     is_holiday = meta.is_holiday
 
+                is_train = (
+                    effective_source == EventSource.GOOGLE_PERSONAL
+                    and not is_holiday
+                    and detect_is_train_event(title, location, raw_description)
+                )
+
                 events.append(
                     CalendarEvent(
                         id=str(item.get("id") or f"gcal-{calendar_id}-{int(ev_start.timestamp())}"),
+                        ics_uid=sp_ics_uid,
                         title=title,
                         start=ev_start,
                         end=ev_end,
-                        source=source,
+                        source=effective_source,
                         calendar_id=calendar_id,
                         calendar_name=calendar_name,
                         location=location,
@@ -358,6 +397,9 @@ class GoogleCalendarService:
                         is_all_day=start_all_day and end_all_day,
                         is_holiday=is_holiday,
                         is_smartplanner_created=is_sp_created,
+                        smartplanner_kind=sp_kind,
+                        smartplanner_sync_key=sp_sync_key,
+                        is_train=is_train,
                     )
                 )
 
@@ -435,6 +477,8 @@ class GoogleCalendarService:
         event: ValidatedProposedEvent,
         *,
         calendar_id: str = "primary",
+        location: str | None = None,
+        extra_private_props: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Insère un créneau validé dans Google Calendar avec métadonnées SmartPlanner."""
         service = self._get_service()
@@ -444,6 +488,16 @@ class GoogleCalendarService:
             description_parts.append(event.description.strip())
         if event.rationale.strip() and event.rationale.strip() != event.description.strip():
             description_parts.append(f"Planifié par SmartPlanner : {event.rationale.strip()}")
+
+        private_props: dict[str, str] = {
+            "smartplanner": "true",
+            "original_task": event.original_task,
+            "category": event.category,
+        }
+        if extra_private_props:
+            for k, v in extra_private_props.items():
+                if k and v is not None:
+                    private_props[str(k)] = str(v)
 
         body: dict[str, Any] = {
             "summary": event.title,
@@ -457,13 +511,11 @@ class GoogleCalendarService:
                 "timeZone": self._timezone_name,
             },
             "extendedProperties": {
-                "private": {
-                    "smartplanner": "true",
-                    "original_task": event.original_task,
-                    "category": event.category,
-                }
+                "private": private_props,
             },
         }
+        if location and location.strip():
+            body["location"] = location.strip()
 
         try:
             created = (
@@ -478,6 +530,212 @@ class GoogleCalendarService:
 
         logger.info("Événement ajouté sur Google Calendar (%s) : %s", calendar_id, event.title)
         return created
+
+    def update_event(
+        self,
+        calendar_id: str,
+        event_id: str,
+        *,
+        start: datetime,
+        end: datetime,
+        title: str | None = None,
+        description: str | None = None,
+        location: str | None = None,
+    ) -> dict[str, Any]:
+        """Met à jour un événement existant sur Google Calendar (déplacement/modification sans doublon)."""
+        service = self._get_service()
+        body: dict[str, Any] = {
+            "start": {
+                "dateTime": start.astimezone(self._tz).isoformat(),
+                "timeZone": self._timezone_name,
+            },
+            "end": {
+                "dateTime": end.astimezone(self._tz).isoformat(),
+                "timeZone": self._timezone_name,
+            },
+        }
+        if title is not None and title.strip():
+            body["summary"] = title.strip()
+        if description is not None:
+            body["description"] = description.strip()
+        if location is not None:
+            body["location"] = location.strip()
+
+        try:
+            updated = (
+                service.events()
+                .patch(calendarId=calendar_id, eventId=event_id, body=body)
+                .execute()
+            )
+        except HttpError as exc:
+            raise GoogleCalendarError(
+                f"Impossible de modifier l'événement {event_id} dans Google Calendar : {exc}"
+            ) from exc
+
+        logger.info("Événement %s mis à jour sur Google Calendar (%s).", event_id, calendar_id)
+        return updated
+
+    def sync_ics_courses(
+        self,
+        courses: Sequence[CalendarEvent],
+        *,
+        calendar_id: str = "primary",
+        window_start: datetime | None = None,
+        window_end: datetime | None = None,
+        remove_stale: bool = True,
+    ) -> dict[str, Any]:
+        """Synchronise les cours `.ics` actifs vers Google Calendar (idempotent, zéro doublon).
+
+        Permet aux cours INSA / UPHF de remonter automatiquement sur Google Calendar
+        et donc sur iPhone / Calendrier Apple.
+        """
+        service = self._get_service()
+        active_courses = [
+            ev
+            for ev in courses
+            if ev.source == EventSource.ICS_TIMETABLE
+            and not ev.is_holiday
+            and not ev.is_all_day
+        ]
+
+        if window_start is None or window_end is None:
+            if active_courses:
+                w_start = min(ev.start.astimezone(self._tz) for ev in active_courses) - timedelta(hours=1)
+                w_end = max(ev.end.astimezone(self._tz) for ev in active_courses) + timedelta(hours=1)
+            else:
+                now_local = datetime.now(self._tz)
+                w_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+                w_end = w_start + timedelta(days=14)
+        else:
+            w_start = window_start.astimezone(self._tz) if window_start.tzinfo else window_start.replace(tzinfo=self._tz)
+            w_end = window_end.astimezone(self._tz) if window_end.tzinfo else window_end.replace(tzinfo=self._tz)
+
+        existing_events = self._fetch_single_calendar_events(
+            service=service,
+            calendar_id=calendar_id,
+            calendar_name=calendar_id,
+            source=EventSource.GOOGLE_PERSONAL,
+            start_local=w_start,
+            end_local=w_end,
+        )
+
+        by_sync_key: dict[str, CalendarEvent] = {}
+        by_time_title: dict[tuple[str, str, str], CalendarEvent] = {}
+        synced_ics_existing: dict[str, CalendarEvent] = {}
+
+        def _norm_key_title(t: str) -> str:
+            cleaned = "".join(
+                ch for ch in unicodedata.normalize("NFKD", (t or "").strip().lower())
+                if not unicodedata.combining(ch)
+            )
+            cleaned = re.sub(r"^(?:cm|td|tp|auto|exam(?:en)?)\s*[:\-–—•]?\s+", "", cleaned)
+            return re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
+
+        for ex in existing_events:
+            s_key = ex.smartplanner_sync_key
+            if s_key:
+                by_sync_key[s_key] = ex
+                if ex.smartplanner_kind == "ics_course":
+                    synced_ics_existing[s_key] = ex
+            tt_key = (
+                ex.start.astimezone(self._tz).strftime("%Y-%m-%dT%H:%M"),
+                ex.end.astimezone(self._tz).strftime("%Y-%m-%dT%H:%M"),
+                _norm_key_title(ex.title),
+            )
+            by_time_title[tt_key] = ex
+
+        created_count = 0
+        updated_count = 0
+        skipped_count = 0
+        deleted_count = 0
+        active_sync_keys: set[str] = set()
+
+        for course in active_courses:
+            c_start = course.start.astimezone(self._tz)
+            c_end = course.end.astimezone(self._tz)
+            prefix = f"{course.course_type.value} : " if (course.course_type and course.course_type.value != "OTHER") else ""
+            summary = f"{prefix}{course.title}"
+            uid_part = f"uid:{course.ics_uid}" if course.ics_uid else f"t:{_norm_key_title(course.title)}"
+            sync_key = f"ics|{uid_part}|{c_start.strftime('%Y-%m-%dT%H:%M')}"
+            active_sync_keys.add(sync_key)
+
+            matched = by_sync_key.get(sync_key)
+            if matched is None:
+                tt_key = (
+                    c_start.strftime("%Y-%m-%dT%H:%M"),
+                    c_end.strftime("%Y-%m-%dT%H:%M"),
+                    _norm_key_title(course.title),
+                )
+                matched = by_time_title.get(tt_key)
+
+            loc_str = course.location or course.campus or ""
+            desc_str = course.description or f"Cours synchronisé depuis l'EDT (.ics) par SmartPlanner."
+
+            if matched is not None:
+                # Vérifier si horaire ou salle a changé sur un événement déjà géré par SmartPlanner
+                if matched.smartplanner_kind == "ics_course":
+                    same_times = (
+                        abs((matched.start.astimezone(self._tz) - c_start).total_seconds()) < 60
+                        and abs((matched.end.astimezone(self._tz) - c_end).total_seconds()) < 60
+                    )
+                    same_loc = (matched.location or "").strip() == loc_str.strip()
+                    if not same_times or not same_loc:
+                        self.update_event(
+                            calendar_id,
+                            matched.id,
+                            start=c_start,
+                            end=c_end,
+                            title=summary,
+                            description=desc_str,
+                            location=loc_str,
+                        )
+                        updated_count += 1
+                    else:
+                        skipped_count += 1
+                else:
+                    skipped_count += 1
+                continue
+
+            prop = ValidatedProposedEvent(
+                title=summary,
+                description=desc_str,
+                start=c_start,
+                end=c_end,
+                slot_id="ICS_SYNC",
+                original_task=course.title,
+                rationale="",
+                category="cours",
+                selected=True,
+            )
+            self.create_event(
+                prop,
+                calendar_id=calendar_id,
+                location=loc_str or None,
+                extra_private_props={
+                    "smartplanner_kind": "ics_course",
+                    "smartplanner_sync_key": sync_key,
+                    "smartplanner_ics_uid": course.ics_uid or "",
+                },
+            )
+            created_count += 1
+
+        # Retirer les cours précédemment poussés par SmartPlanner mais annulés ou absents de l'EDT actif
+        if remove_stale:
+            for s_key, ex in synced_ics_existing.items():
+                if s_key not in active_sync_keys:
+                    try:
+                        if self.delete_event(calendar_id, ex.id):
+                            deleted_count += 1
+                    except Exception as exc:
+                        logger.warning("Suppression du cours obsolète %s ignorée : %s", ex.id, exc)
+
+        return {
+            "calendar_id": calendar_id,
+            "created": created_count,
+            "updated": updated_count,
+            "deleted": deleted_count,
+            "skipped": skipped_count,
+        }
 
     def create_events_batch(
         self,

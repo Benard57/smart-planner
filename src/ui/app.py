@@ -104,13 +104,18 @@ def _apply_windows_titlebar_theme(is_dark: bool = True) -> None:
         logger.debug("Style de barre de titre Windows non appliqué.")
 
 
-def launch_app(*, debug: bool = False) -> None:
+def launch_app(
+    *,
+    debug: bool = False,
+    data_dir: Path | None = None,
+    profile: str | None = None,
+) -> None:
     """Initialise le pont Python/JS et ouvre la fenêtre native Edge WebView2 sans flash de thème."""
     index_path = get_web_index_path()
     if not index_path.is_file():
         raise FileNotFoundError(f"Interface web introuvable : {index_path}")
 
-    bridge = SmartPlannerBridge()
+    bridge = SmartPlannerBridge(data_dir=data_dir, profile=profile)
     theme_key, bg_color, is_dark = get_theme_window_appearance(
         getattr(bridge._config, "ui_theme", DEFAULT_UI_THEME)
     )

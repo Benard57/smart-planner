@@ -51,7 +51,7 @@ from src.services.gemini_service import (
     GeminiServiceError,
     sanitize_natural_text,
 )
-from src.services.google_calendar import GoogleCalendarService
+from src.services.google_calendar import GoogleCalendarService, detect_is_train_event
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
 
@@ -268,14 +268,34 @@ def _clip_interval(
 # ---------------------------------------------------------------------------
 
 
-def _event_richness_score(ev: CalendarEvent) -> tuple[int, int, int, int, int]:
+_TRAIN_NUMBER_RE = re.compile(r"\b(?:tgv|inoui|ouigo|ter|ic|train)\s*(?:n[°o]?\s*)?(\d{3,6})\b", re.IGNORECASE)
+
+
+def is_train_event(ev: CalendarEvent) -> bool:
+    """Indique si un événement correspond à un trajet en train (ex: SNCF Connect Lille Europe – Lorraine TGV)."""
+    if ev.is_train:
+        return True
+    if ev.is_holiday or ev.is_course or ev.source == EventSource.CONSTRAINT:
+        return False
+    return detect_is_train_event(ev.title, ev.location, ev.description)
+
+
+def _extract_train_number(ev: CalendarEvent) -> str | None:
+    text = _normalize_text(f"{ev.title} {ev.description or ''}")
+    m = _TRAIN_NUMBER_RE.search(text)
+    return m.group(1) if m else None
+
+
+def _event_richness_score(ev: CalendarEvent) -> tuple[int, int, int, int, int, int, int]:
     """Score permettant de conserver la version la plus riche en cas de doublon."""
     return (
+        0 if ev.smartplanner_kind == "ics_course" else 1,
         1 if ev.campus else 0,
         1 if ev.course_type else 0,
         1 if ev.location else 0,
         1 if ev.description else 0,
         1 if ev.source == EventSource.ICS_TIMETABLE else 0,
+        len(ev.description or "") + len(ev.title or ""),
     )
 
 
@@ -296,18 +316,42 @@ def _is_duplicate_event(existing: CalendarEvent, candidate: CalendarEvent) -> bo
     if existing.source == candidate.source and existing.id == candidate.id:
         return True
 
+    # Même clé de synchronisation SmartPlanner (ex. cours .ics miroité sur Google Calendar)
+    if (
+        existing.smartplanner_sync_key
+        and candidate.smartplanner_sync_key
+        and existing.smartplanner_sync_key == candidate.smartplanner_sync_key
+    ):
+        return True
+
+    start_diff = abs((existing.start - candidate.start).total_seconds())
+    end_diff = abs((existing.end - candidate.end).total_seconds())
+
+    # Déduplication dédiée des trajets de train (SNCF Connect + auto-import Gmail / multi-agendas)
+    if is_train_event(existing) and is_train_event(candidate):
+        if start_diff <= 300 and end_diff <= 300:
+            return True
+        num_a = _extract_train_number(existing)
+        num_b = _extract_train_number(candidate)
+        if num_a and num_b and num_a == num_b and existing.start.date() == candidate.start.date():
+            return True
+
     # Horaires quasi identiques (<= 60 secondes d'écart)
-    if abs((existing.start - candidate.start).total_seconds()) > 60:
+    if start_diff > 60 or end_diff > 60:
         return False
-    if abs((existing.end - candidate.end).total_seconds()) > 60:
-        return False
+
+    # Même UID iCalendar (cours .ics et sa copie synchronisée dans Google Calendar)
+    if existing.ics_uid and candidate.ics_uid and existing.ics_uid == candidate.ics_uid:
+        return True
 
     # Déduplication des vacances / pauses pédagogiques identiques
     if existing.is_holiday and candidate.is_holiday:
         return _titles_are_similar(existing.title, candidate.title)
 
-    # Déduplication des cours apparaissant à la fois dans .ics et sous-calendrier Google EDT
-    if existing.is_course and candidate.is_course:
+    # Déduplication des cours apparaissant à la fois dans .ics et sous-calendrier Google EDT (ou miroir SmartPlanner)
+    if (existing.is_course or existing.smartplanner_kind == "ics_course") and (
+        candidate.is_course or candidate.smartplanner_kind == "ics_course"
+    ):
         return _titles_are_similar(existing.title, candidate.title)
 
     # Doublon strict dans la même source (ex: 2 agendas persos partageant le même événement)
@@ -485,6 +529,44 @@ def _build_sleep_blocks(
     return blocks
 
 
+def _resolve_course_destination_key(location_hint: str, campus: str | None) -> tuple[str, str]:
+    """Identifie le bâtiment campus (Claudin Le Jeune / Carpeaux / générique) pour choisir tram ou marche."""
+    norm = _normalize_text(f"{location_hint or ''} {campus or ''}")
+    if re.search(r"\bclj\s*[123]?\b|claudin\s+le\s*jeune", norm):
+        return ("claudin_lejeune", "Claudin Le Jeune")
+    if "carpeaux" in norm:
+        return ("carpeaux", "Carpeaux")
+    return ("default", campus or "Campus Mont Houy")
+
+
+def _resolve_commute_mode_for_course(
+    transport: TransportConfig | None,
+    dest_key: str,
+) -> str:
+    """Retourne `walk` ou `tram` selon la préférence globale et par destination."""
+    if transport is None:
+        return "tram"
+    if transport.commute_mode == "walk":
+        return "walk"
+    if transport.commute_mode == "tram":
+        return "tram"
+    # Mode `auto` : choisit par destination (ex: Carpeaux à pied, Claudin Le Jeune en tram)
+    return transport.destination_modes.get(dest_key, "tram")
+
+
+def _resolve_walk_minutes(transport: TransportConfig | None, dest_key: str) -> int:
+    if transport is not None and transport.walk_minutes_by_destination:
+        if dest_key in transport.walk_minutes_by_destination:
+            return max(1, int(transport.walk_minutes_by_destination[dest_key]))
+        if "default" in transport.walk_minutes_by_destination:
+            return max(1, int(transport.walk_minutes_by_destination["default"]))
+    if dest_key == "carpeaux":
+        return 11
+    if dest_key == "claudin_lejeune":
+        return 16
+    return 12
+
+
 def _build_commute_blocks(
     events: Sequence[CalendarEvent],
     window_start: datetime,
@@ -496,7 +578,7 @@ def _build_commute_blocks(
     transport: TransportConfig | None = None,
     transvilles_service: TransvillesT1Service | None = None,
 ) -> list[CalendarEvent]:
-    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours via Transvilles T1 / T2."""
+    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours (Tram T1/T2 ou à pied)."""
     courses_by_day: dict[date, list[CalendarEvent]] = {}
     for ev in events:
         if not ev.is_course or ev.is_all_day or ev.is_holiday:
@@ -521,63 +603,118 @@ def _build_commute_blocks(
             walk_home = transport.walk_to_tram_minutes if transport is not None else 9
             walk_campus = transport.campus_walk_minutes if transport is not None else 4
             home_addr = transport.home_address if transport is not None else "14 rue Jean Bernier, Valenciennes"
+            origin_stop = transport.nearest_tram_stop if transport is not None else "Nungesser"
 
             first_loc_hint = f"{first_course.location or ''} {first_course.title or ''}".strip()
-            outbound = t1_service.find_best_outbound_trip(
-                first_start,
-                walk_to_stop_min=walk_home,
-                campus_walk_min=walk_campus,
-                grace_min=grace_minutes,
-                home_address=home_addr,
-                location=first_loc_hint,
-                campus=first_course.campus,
-            )
-            aller_end = min(outbound.arrive_destination_dt, first_end)
-            clipped = _clip_interval(outbound.home_departure_dt, aller_end, window_start, window_end)
-            if clipped is not None:
-                blocks.append(
-                    CalendarEvent(
-                        id=f"constraint-commute-aller-{day.isoformat()}",
-                        title=f"Trajet aller · {outbound.tram_label}",
-                        start=clipped[0],
-                        end=clipped[1],
-                        source=EventSource.CONSTRAINT,
-                        constraint_kind=ConstraintKind.COMMUTE,
-                        campus=first_course.campus or "Campus Mont Houy",
-                        location=first_course.location,
-                        description=outbound.detail_description,
+            first_dest_key, first_dest_label = _resolve_course_destination_key(first_loc_hint, first_course.campus)
+            first_mode = _resolve_commute_mode_for_course(transport, first_dest_key)
+
+            if first_mode == "walk":
+                walk_min = _resolve_walk_minutes(transport, first_dest_key)
+                aller_end = min(first_start + grace_delta, first_end)
+                aller_start = aller_end - timedelta(minutes=walk_min)
+                clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
+                if clipped is not None:
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-aller-{day.isoformat()}",
+                            title=f"Trajet aller · À pied ({walk_min} min → {first_dest_label})",
+                            start=clipped[0],
+                            end=clipped[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=first_course.campus or "Campus Mont Houy",
+                            location=first_course.location,
+                            description=(
+                                f"À pied · Départ {clipped[0].strftime('%H:%M')} ({home_addr}) "
+                                f"→ {first_dest_label} {clipped[1].strftime('%H:%M')} ({walk_min} min)"
+                            ),
+                        )
                     )
+            else:
+                outbound = t1_service.find_best_outbound_trip(
+                    first_start,
+                    walk_to_stop_min=walk_home,
+                    campus_walk_min=walk_campus,
+                    grace_min=grace_minutes,
+                    home_address=home_addr,
+                    origin_stop=origin_stop,
+                    location=first_loc_hint,
+                    campus=first_course.campus,
                 )
+                aller_end = min(outbound.arrive_destination_dt, first_end)
+                clipped = _clip_interval(outbound.home_departure_dt, aller_end, window_start, window_end)
+                if clipped is not None:
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-aller-{day.isoformat()}",
+                            title=f"Trajet aller · {outbound.tram_label}",
+                            start=clipped[0],
+                            end=clipped[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=first_course.campus or "Campus Mont Houy",
+                            location=first_course.location,
+                            description=outbound.detail_description,
+                        )
+                    )
 
             last_loc_hint = f"{last_course.location or ''} {last_course.title or ''}".strip()
-            retour = t1_service.find_best_return_trip(
-                last_end,
-                walk_to_stop_min=walk_home,
-                campus_walk_min=walk_campus,
-                home_address=home_addr,
-                location=last_loc_hint,
-                campus=last_course.campus,
-            )
-            clipped_ret = _clip_interval(
-                retour.leave_origin_dt,
-                retour.arrive_destination_dt,
-                window_start,
-                window_end,
-            )
-            if clipped_ret is not None:
-                blocks.append(
-                    CalendarEvent(
-                        id=f"constraint-commute-retour-{day.isoformat()}",
-                        title=f"Trajet retour · {retour.tram_label}",
-                        start=clipped_ret[0],
-                        end=clipped_ret[1],
-                        source=EventSource.CONSTRAINT,
-                        constraint_kind=ConstraintKind.COMMUTE,
-                        campus=last_course.campus or "Campus Mont Houy",
-                        location=last_course.location,
-                        description=retour.detail_description,
+            last_dest_key, last_dest_label = _resolve_course_destination_key(last_loc_hint, last_course.campus)
+            last_mode = _resolve_commute_mode_for_course(transport, last_dest_key)
+
+            if last_mode == "walk":
+                walk_min = _resolve_walk_minutes(transport, last_dest_key)
+                retour_start = last_end
+                retour_end = last_end + timedelta(minutes=walk_min)
+                clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
+                if clipped_ret is not None:
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-retour-{day.isoformat()}",
+                            title=f"Trajet retour · À pied ({walk_min} min ← {last_dest_label})",
+                            start=clipped_ret[0],
+                            end=clipped_ret[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=last_course.campus or "Campus Mont Houy",
+                            location=last_course.location,
+                            description=(
+                                f"À pied · Sortie {last_dest_label} {clipped_ret[0].strftime('%H:%M')} "
+                                f"→ Domicile {clipped_ret[1].strftime('%H:%M')} ({walk_min} min)"
+                            ),
+                        )
                     )
+            else:
+                retour = t1_service.find_best_return_trip(
+                    last_end,
+                    walk_to_stop_min=walk_home,
+                    campus_walk_min=walk_campus,
+                    home_address=home_addr,
+                    origin_stop=origin_stop,
+                    location=last_loc_hint,
+                    campus=last_course.campus,
                 )
+                clipped_ret = _clip_interval(
+                    retour.leave_origin_dt,
+                    retour.arrive_destination_dt,
+                    window_start,
+                    window_end,
+                )
+                if clipped_ret is not None:
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-retour-{day.isoformat()}",
+                            title=f"Trajet retour · {retour.tram_label}",
+                            start=clipped_ret[0],
+                            end=clipped_ret[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=last_course.campus or "Campus Mont Houy",
+                            location=last_course.location,
+                            description=retour.detail_description,
+                        )
+                    )
         else:
             fallback_min = constraints.commute_minutes
             if fallback_min > 0:

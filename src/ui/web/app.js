@@ -24,6 +24,7 @@
     groceriesSubtab: "list",
     settingsSubtab: "appearance",
     weekDrawerUserToggled: false,
+    profileUi: null,
     config: null,
     googleConnected: false,
     googleEmail: null,
@@ -70,6 +71,7 @@
     isConfirming: false,
     isSyncing: false,
     isSyncingDynamic: false,
+    isSyncingIcs: false,
     isOptimizingGroceries: false,
     isCreatingVoiceInbox: false,
     isUpdatingTransvilles: false,
@@ -1506,7 +1508,7 @@
       <div class="event-pill cat-${escapeHtml(item.category || "course")} is-dismissed-course">
         <div class="event-pill-top">
           <div class="event-time">${escapeHtml(item.time_label)}</div>
-          <div class="event-pill-actions">
+          <div class="event-pill-actions dismissed-course-actions">
             <span class="cancelled-badge">Annulé</span>
             <button
               class="btn btn-secondary btn-sm btn-restore-course"
@@ -1515,6 +1517,14 @@
               data-dismiss-key="${escapeHtml(item.dismiss_key)}"
               data-title="${escapeHtml(item.title || item.display_title)}"
             >Rétablir</button>
+            <button
+              class="btn btn-ghost btn-sm"
+              type="button"
+              data-action="hide-dismissed-course"
+              data-dismiss-key="${escapeHtml(item.dismiss_key)}"
+              data-title="${escapeHtml(item.title || item.display_title)}"
+              title="Masquer complètement de la vue (rétablissable dans Réglages)"
+            >Masquer</button>
           </div>
         </div>
         <div class="event-title">${escapeHtml(item.display_title || item.title)}</div>
@@ -2208,6 +2218,157 @@
   // Vue 3 : Réglages
   // =========================================================================
 
+  function renderTransportSummary() {
+    const t = (state.config && state.config.transport) || {};
+    const homeAddr = t.home_address || "14 rue Jean Bernier, Valenciennes";
+    const stopName = t.nearest_tram_stop || "Nungesser";
+    const walkToStop = t.walk_to_tram_minutes ?? 9;
+    const rideMin = t.tram_ride_minutes ?? 9;
+    const campusWalk = t.campus_walk_minutes ?? 4;
+    const commuteMode = t.commute_mode || "tram";
+    const totalDoor = walkToStop + rideMin + campusWalk;
+
+    const shortHome = homeAddr.split(",")[0].trim() || homeAddr;
+    if ($("home-address-pill")) $("home-address-pill").textContent = homeAddr;
+    if ($("home-commute-pill")) {
+      if (commuteMode === "walk") {
+        $("home-commute-pill").textContent = "Trajet à pied (Carpeaux / Claudin Le Jeune)";
+      } else if (commuteMode === "auto") {
+        $("home-commute-pill").textContent = `Tram ${stopName} (${totalDoor} min) ou à pied selon le bâtiment`;
+      } else {
+        $("home-commute-pill").textContent = `${totalDoor} min porte-à-porte (${walkToStop}m + ${rideMin}m tram + ${campusWalk}m)`;
+      }
+    }
+    if ($("opt-grocery-departure-home")) {
+      $("opt-grocery-departure-home").textContent = `Départ : ${shortHome}`;
+    }
+    if ($("transit-step-home")) $("transit-step-home").textContent = shortHome;
+    if ($("transit-step-stop")) {
+      $("transit-step-stop").innerHTML = `Arrêt ${escapeHtml(stopName)} <strong>(${escapeHtml(walkToStop)} min à pied)</strong>`;
+    }
+    if ($("transit-step-ride")) {
+      $("transit-step-ride").innerHTML = commuteMode === "walk"
+        ? `À pied <strong>(selon bâtiment)</strong>`
+        : `Tram T1 / T2 <strong>(${escapeHtml(rideMin)} min)</strong>`;
+    }
+    if ($("transit-step-campus")) {
+      $("transit-step-campus").innerHTML = `Campus Mont Houy INSA <strong>(${escapeHtml(campusWalk)} min)</strong>`;
+    }
+    if ($("transport-dest-modes-row")) {
+      $("transport-dest-modes-row").classList.toggle("hidden", commuteMode !== "auto");
+    }
+  }
+
+  function applyProfileUi() {
+    const ui = state.profileUi;
+    if (!ui) return;
+
+    const brandSub = document.querySelector(".brand-sub");
+    if (brandSub) {
+      brandSub.textContent = ui.profile_id && ui.profile_id !== "default" && ui.profile_label
+        ? `Assistant planning · ${ui.profile_label}`
+        : "Assistant planning";
+    }
+
+    if ($("task-input") && ui.task_placeholder) {
+      $("task-input").placeholder = ui.task_placeholder;
+    }
+
+    const examplesBar = $("task-examples-bar");
+    if (examplesBar && Array.isArray(ui.task_examples) && ui.task_examples.length > 0) {
+      const chipsHtml = ui.task_examples
+        .map((ex) => `<button class="chip" type="button" data-example="${escapeHtml(ex)}">+ ${escapeHtml(ex)}</button>`)
+        .join("");
+      examplesBar.innerHTML = `<span class="examples-label">Exemples :</span>${chipsHtml}`;
+    }
+
+    const flexBar = $("profile-flexible-activities");
+    if (flexBar) {
+      const acts = Array.isArray(ui.flexible_activities) ? ui.flexible_activities : [];
+      if (acts.length === 0) {
+        flexBar.innerHTML = "";
+        flexBar.classList.add("hidden");
+      } else {
+        flexBar.innerHTML = `
+          <span class="examples-label">Raccourcis souples :</span>
+          ${acts
+            .map(
+              (act) => `
+                <button
+                  class="chip flexible-activity-chip"
+                  type="button"
+                  data-flex-id="${escapeHtml(act.id)}"
+                  title="${escapeHtml(act.hint || "Placer à la main quand tu veux")}"
+                >+ ${escapeHtml(act.label)}</button>
+              `
+            )
+            .join("")}
+        `;
+        flexBar.classList.remove("hidden");
+      }
+    }
+
+    const recPreset = ui.recurring_preset || null;
+    if ($("btn-settings-quick-louanne") && recPreset && recPreset.button_label) {
+      $("btn-settings-quick-louanne").textContent = recPreset.button_label;
+    }
+    if ($("settings-recurring-desc") && ui.recurring_desc) {
+      $("settings-recurring-desc").textContent = ui.recurring_desc;
+    }
+    if ($("input-dyn-title") && ui.recurring_title_placeholder) {
+      $("input-dyn-title").placeholder = ui.recurring_title_placeholder;
+    }
+    if ($("quick-menu-recurring-sub") && ui.quick_recurring_sub) {
+      $("quick-menu-recurring-sub").textContent = ui.quick_recurring_sub;
+    }
+    if ($("btn-planning-permanent-rules") && ui.planning_permanent_btn_label) {
+      $("btn-planning-permanent-rules").textContent = ui.planning_permanent_btn_label;
+    }
+    if ($("routine-title-input") && ui.routine_placeholder) {
+      $("routine-title-input").placeholder = ui.routine_placeholder;
+    }
+    if ($("settings-routine-title") && ui.routine_placeholder) {
+      $("settings-routine-title").placeholder = ui.routine_placeholder;
+    }
+    if ($("grocery-item-input") && ui.grocery_placeholder) {
+      $("grocery-item-input").placeholder = ui.grocery_placeholder;
+    }
+    if ($("appt-title-input") && ui.appointment_placeholder) {
+      $("appt-title-input").placeholder = ui.appointment_placeholder;
+    }
+    if ($("appt-provider-input") && ui.appointment_provider_placeholder) {
+      $("appt-provider-input").placeholder = ui.appointment_provider_placeholder;
+    }
+    if ($("btn-preset-estheticienne")) {
+      $("btn-preset-estheticienne").classList.toggle("hidden", ui.show_estheticienne_preset === false);
+    }
+    if ($("settings-apple-cal-hint") && ui.apple_calendar_hint) {
+      $("settings-apple-cal-hint").textContent = ui.apple_calendar_hint;
+    }
+    renderTransportSummary();
+    renderProactiveAppointments();
+  }
+
+  function handlePickFlexibleActivity(flexId) {
+    const acts = (state.profileUi && Array.isArray(state.profileUi.flexible_activities))
+      ? state.profileUi.flexible_activities
+      : [];
+    const act = acts.find((a) => a.id === flexId);
+    if (!act) return;
+    const dur = Number(act.duration_minutes || 60);
+    // Ajoute en tâche souple puis ouvre le sélecteur de créneau libre si disponible,
+    // afin que l'utilisateur place l'activité à la main quand il veut (zéro automatisation rigide).
+    addTask(act.title, { duration_minutes: dur, description: act.location || "" });
+    const created = (state.tasks || []).find((t) => t.raw_text === act.title);
+    const freeSlots = collectAvailableFreeSlots(null);
+    if (created && freeSlots.length > 0) {
+      const firstSlot = freeSlots[0];
+      openPlaceTaskInGapModal(created.id, firstSlot.start_iso, firstSlot.end_iso, firstSlot.duration_minutes);
+    } else {
+      showToast(`« ${act.title} » ajoutée à ta liste — place-la quand tu veux.`, "info", 3200);
+    }
+  }
+
   function renderTransvillesStatus() {
     const badge = $("settings-transvilles-badge");
     const statusEl = $("settings-transvilles-status");
@@ -2232,9 +2393,12 @@
       badge.textContent = "Grille officielle T1 / T2";
     }
 
+    const t = (state.config && state.config.transport) || {};
+    const stopLabel = t.nearest_tram_stop || info.origin_stop || "Nungesser";
+    const rideLabel = t.tram_ride_minutes ?? info.ride_minutes ?? 9;
     const updatedPart = info.updated_at ? ` · Mis à jour : ${info.updated_at.replace("T", " ")}` : "";
     statusEl.textContent =
-      `${info.weekday_outbound_count || 0} passages/jour en semaine (${info.ride_minutes || 9} min Nungesser → Mont Houy)${updatedPart}. ` +
+      `${info.weekday_outbound_count || 0} passages/jour en semaine (${rideLabel} min ${stopLabel} → Mont Houy)${updatedPart}. ` +
       "Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).";
   }
 
@@ -2362,6 +2526,21 @@
 
     const t = cfg.transport || {};
     $("toggle-tram-enabled").checked = t.enabled !== false;
+    if ($("input-transport-home-address")) $("input-transport-home-address").value = t.home_address || "";
+    if ($("input-transport-tram-stop")) $("input-transport-tram-stop").value = t.nearest_tram_stop || "Nungesser";
+    if ($("sel-transport-commute-mode")) $("sel-transport-commute-mode").value = t.commute_mode || "tram";
+    const destModes = t.destination_modes || {};
+    if ($("sel-mode-claudin")) $("sel-mode-claudin").value = destModes.claudin_lejeune || "tram";
+    if ($("sel-mode-carpeaux")) $("sel-mode-carpeaux").value = destModes.carpeaux || "walk";
+    if ($("input-parents-home-address")) $("input-parents-home-address").value = t.parents_home_address || "";
+    if ($("input-main-train-route")) $("input-main-train-route").value = t.main_train_route || "";
+    if ($("toggle-auto-sync-ics-google")) {
+      $("toggle-auto-sync-ics-google").checked = Boolean(cfg.auto_sync_ics_to_google);
+    }
+    if ($("toggle-show-dismissed-courses")) {
+      $("toggle-show-dismissed-courses").checked = cfg.show_dismissed_courses !== false;
+    }
+    renderTransportSummary();
     renderTransvillesStatus();
 
     const dynRulesA = Array.isArray(cfg.dynamic_rules) ? cfg.dynamic_rules : [];
@@ -3330,6 +3509,9 @@
     const selectedIds = new Set(
       (state.config && state.config.google_timetable_calendar_ids) || []
     );
+    const selectedPersonalIds = new Set(
+      (state.config && state.config.google_personal_calendar_ids) || ["primary"]
+    );
     const selectableCalendars = state.calendars.filter(
       (cal) => String(cal.summary || "").trim().toLowerCase() !== "smartplanner inbox"
     );
@@ -3345,6 +3527,128 @@
         `;
       })
       .join("");
+
+    const personalBox = $("settings-personal-calendars");
+    if (personalBox) {
+      personalBox.innerHTML = selectableCalendars
+        .map((cal) => {
+          const isChecked = selectedPersonalIds.has(cal.id) || (cal.primary && selectedPersonalIds.has("primary"));
+          const label = cal.primary ? `${cal.summary} (Principal)` : cal.summary;
+          return `
+            <label class="subcal-item">
+              <input type="checkbox" class="personal-cal-checkbox" value="${escapeHtml(cal.primary ? "primary" : cal.id)}" ${isChecked ? "checked" : ""} />
+              <span>${escapeHtml(label)}</span>
+            </label>
+          `;
+        })
+        .join("");
+    }
+
+    const icsSyncSel = $("sel-ics-sync-calendar");
+    if (icsSyncSel) {
+      const currentTarget = (state.config && state.config.google_ics_sync_calendar_id) || "primary";
+      const opts = [
+        `<option value="primary">Agenda principal (recommandé pour iPhone / Calendrier Apple)</option>`,
+        ...selectableCalendars
+          .filter((cal) => !cal.primary)
+          .map((cal) => `<option value="${escapeHtml(cal.id)}">${escapeHtml(cal.summary)}</option>`),
+      ];
+      icsSyncSel.innerHTML = opts.join("");
+      if (Array.from(icsSyncSel.options).some((o) => o.value === currentTarget)) {
+        icsSyncSel.value = currentTarget;
+      } else {
+        icsSyncSel.value = "primary";
+      }
+    }
+  }
+
+  async function handleSyncIcsCoursesToGoogle() {
+    if (!state.googleConnected) {
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    if (state.isSyncingIcs) return;
+    state.isSyncingIcs = true;
+    const btn = $("btn-sync-ics-google");
+    const spinner = $("sync-ics-spinner");
+    const label = $("sync-ics-btn-label");
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+    if (label) label.textContent = "Synchronisation .ics…";
+
+    try {
+      const calId = ($("sel-ics-sync-calendar") && $("sel-ics-sync-calendar").value) || "primary";
+      const data = await callApi("sync_ics_courses_to_google", calId);
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      const parts = [];
+      if (data.created) parts.push(`${data.created} ajouté(s)`);
+      if (data.updated) parts.push(`${data.updated} mis à jour`);
+      if (data.deleted) parts.push(`${data.deleted} retiré(s)`);
+      const summary = parts.length > 0 ? parts.join(", ") : "déjà à jour";
+      showToast(`Cours .ics synchronisés sur Google Calendar (${summary}) !`, "success", 4200);
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      state.isSyncingIcs = false;
+      if (btn) btn.disabled = false;
+      if (spinner) spinner.classList.add("hidden");
+      if (label) label.textContent = "Synchroniser mes cours .ics";
+    }
+  }
+
+  async function handleSyncAllToGoogle() {
+    if (!state.googleConnected) {
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    try {
+      const data = await callApi("sync_all_to_google");
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      const total = Number(data.pushed_local || 0) + Number(data.pushed_dynamic || 0);
+      const icsCreated = data.ics_sync ? Number(data.ics_sync.created || 0) : 0;
+      showToast(
+        total + icsCreated > 0
+          ? `Synchronisation terminée (${total} événement(s) et ${icsCreated} cours poussé(s) sur Google Calendar).`
+          : "Ton agenda Google Calendar est déjà parfaitement à jour !",
+        "success",
+        4200
+      );
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    }
+  }
+
+  async function handleCreateIcsSyncCalendar() {
+    if (!state.googleConnected) {
+      showToast("Connecte d'abord ton compte Google Calendar.", "warn");
+      return;
+    }
+    try {
+      const data = await callApi("create_ics_sync_calendar");
+      if (data.config) state.config = data.config;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderSettingsGoogleStatus();
+      showToast("Calendrier dédié « EDT INSA / UPHF (SmartPlanner) » créé et sélectionné !", "success", 4500);
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    }
+  }
+
+  async function handleHideDismissedIcsCourse(dismissKey, title) {
+    if (!dismissKey) return;
+    try {
+      const data = await callApi("hide_dismissed_ics_event", dismissKey);
+      if (data.config) state.config = data.config;
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      renderOverviewPanel();
+      showToast(
+        `Cours annulé « ${title || "ENT"} » masqué de la vue (rétablissable dans Réglages).`,
+        "info",
+        3800
+      );
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
   }
 
   function renderSettingsVoiceInbox() {
@@ -3618,14 +3922,50 @@
           ? subcalBoxes.filter((b) => b.checked).map((b) => b.value)
           : (state.config && state.config.google_timetable_calendar_ids) || [];
 
+      const personalBoxes = Array.from(document.querySelectorAll(".personal-cal-checkbox"));
+      const personalIds =
+        personalBoxes.length > 0
+          ? personalBoxes.filter((b) => b.checked).map((b) => b.value)
+          : (state.config && state.config.google_personal_calendar_ids) || ["primary"];
+
       const keywords = $("input-party-keywords")
         .value.split(",")
         .map((s) => s.trim())
         .filter(Boolean);
 
+      const transportPayload = {
+        enabled: $("toggle-tram-enabled").checked,
+      };
+      if ($("input-transport-home-address")) {
+        const addr = $("input-transport-home-address").value.trim();
+        if (addr) transportPayload.home_address = addr;
+      }
+      if ($("input-transport-tram-stop")) {
+        const stop = $("input-transport-tram-stop").value.trim();
+        if (stop) transportPayload.nearest_tram_stop = stop;
+      }
+      if ($("sel-transport-commute-mode")) {
+        transportPayload.commute_mode = $("sel-transport-commute-mode").value || "tram";
+      }
+      if ($("sel-mode-claudin") && $("sel-mode-carpeaux")) {
+        transportPayload.destination_modes = {
+          claudin_lejeune: $("sel-mode-claudin").value || "tram",
+          carpeaux: $("sel-mode-carpeaux").value || "walk",
+        };
+      }
+      if ($("input-parents-home-address")) {
+        transportPayload.parents_home_address = $("input-parents-home-address").value.trim();
+      }
+      if ($("input-main-train-route")) {
+        transportPayload.main_train_route = $("input-main-train-route").value.trim();
+      }
+
       const payload = {
         ics_url: $("input-ics-url").value.trim(),
+        google_personal_calendar_ids: personalIds.length > 0 ? personalIds : ["primary"],
         google_timetable_calendar_ids: timetableIds,
+        google_ics_sync_calendar_id: ($("sel-ics-sync-calendar") && $("sel-ics-sync-calendar").value) || "primary",
+        auto_sync_ics_to_google: Boolean($("toggle-auto-sync-ics-google") && $("toggle-auto-sync-ics-google").checked),
         gemini_api_key: $("input-gemini-key").value.trim(),
         course_start_grace_minutes: parseInt($("input-course-grace").value || "5", 10),
         constraints: {
@@ -3641,9 +3981,7 @@
             keywords: keywords.length > 0 ? keywords : undefined,
           },
         },
-        transport: {
-          enabled: $("toggle-tram-enabled").checked,
-        },
+        transport: transportPayload,
         dynamic_rules: state.dynamicRules,
         ui_theme: state.uiTheme,
         theme_preset: state.uiTheme,
@@ -3660,6 +3998,8 @@
       const data = await callApi("save_settings", payload);
       state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
+      renderTransportSummary();
+      renderTransvillesStatus();
       setSettingsDirty(false);
       showToast("Enregistré", "success", 1800);
     } catch (err) {
@@ -3750,22 +4090,36 @@
   }
 
   async function handleAddPresetLouanne() {
-    const rule = {
-      id: `louanne-${Date.now().toString(36)}`,
-      title: "Cours Complétude avec Louanne",
-      enabled: true,
-      days_of_week: [0],
-      duration_minutes: 60,
-      anchor_mode: "after_last_course",
-      offset_minutes: 30,
-      fallback_start_time: "17:30",
-      location: "",
-      description: "Chaque lundi après le dernier cours ENT (+30 min de trajet)",
-    };
+    const preset = (state.profileUi && state.profileUi.recurring_preset) || null;
+    const rule = preset
+      ? {
+          id: `preset-${Date.now().toString(36)}`,
+          title: preset.title || "Cours Complétude avec Louanne",
+          enabled: true,
+          days_of_week: Array.isArray(preset.days_of_week) ? preset.days_of_week : [0],
+          duration_minutes: Number(preset.duration_minutes || 60),
+          anchor_mode: preset.anchor_mode || "after_last_course",
+          offset_minutes: Number(preset.offset_minutes || 0),
+          fallback_start_time: preset.fallback_start_time || "17:30",
+          location: preset.location || "",
+          description: preset.description || "",
+        }
+      : {
+          id: `louanne-${Date.now().toString(36)}`,
+          title: "Cours Complétude avec Louanne",
+          enabled: true,
+          days_of_week: [0],
+          duration_minutes: 60,
+          anchor_mode: "after_last_course",
+          offset_minutes: 30,
+          fallback_start_time: "17:30",
+          location: "",
+          description: "Chaque lundi après le dernier cours ENT (+30 min de trajet)",
+        };
     state.dynamicRules.push(rule);
     renderDynamicRulesList();
     await persistDynamicRules();
-    showToast("Cours Complétude avec Louanne (chaque lundi après le dernier cours +30 min) ajouté !", "success");
+    showToast(`« ${rule.title} » ajouté aux récurrents !`, "success");
   }
 
   async function handleSyncDynamicRules() {
@@ -3799,8 +4153,10 @@
 
   function isCommuteEvent(ev) {
     if (!ev) return false;
+    if (ev.category === "train") return false;
     if (ev.category === "commute") return true;
     const t = String(ev.display_title || ev.title || "");
+    if (/\b(sncf|tgv|inoui|ouigo|ter|train|lorraine\s+tgv|lille\s+europe)\b/i.test(t)) return false;
     return /\b(tram|trajet|marche|nungesser|transvilles)\b/i.test(t);
   }
 
@@ -4161,12 +4517,14 @@
         }
 
         if (ev.is_dismissed) {
+          const showDismissed = !($("toggle-show-dismissed-courses")) || Boolean($("toggle-show-dismissed-courses").checked);
+          if (!showDismissed) continue;
           const ghostMeta = [ev.time_label || "", ev.location || ""].filter(Boolean).join(" · ");
           chunks.push(`
             <div class="overview-event-row cat-${escapeHtml(ev.category || "course")} is-dismissed-course">
               <div class="overview-event-line1">
                 <div class="event-title">${escapeHtml(ev.display_title || ev.title)}</div>
-                <div class="overview-event-actions">
+                <div class="overview-event-actions dismissed-course-actions">
                   <span class="cancelled-badge">Annulé</span>
                   <button
                     class="btn btn-secondary btn-sm btn-restore-course"
@@ -4175,6 +4533,14 @@
                     data-dismiss-key="${escapeHtml(ev.dismiss_key)}"
                     data-title="${escapeHtml(ev.title || ev.display_title)}"
                   >Rétablir</button>
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    type="button"
+                    data-action="hide-dismissed-course"
+                    data-dismiss-key="${escapeHtml(ev.dismiss_key)}"
+                    data-title="${escapeHtml(ev.title || ev.display_title)}"
+                    title="Masquer complètement de la vue"
+                  >Masquer</button>
                 </div>
               </div>
               <div class="overview-event-meta">
@@ -5294,11 +5660,15 @@
           nameInp.focus();
           return;
         }
-        const chosenAisle = q("#qm-groc-aisle").value || classifyGroceryAisle(cleanName, "E.Leclerc Express");
+        const defaultQuickStore =
+          (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name)
+            || (state.profileUi && state.profileUi.grocery_default_store)
+            || "E.Leclerc Express";
+        const chosenAisle = q("#qm-groc-aisle").value || classifyGroceryAisle(cleanName, defaultQuickStore);
         state.groceryItems.push({
           id: `g-${_grocerySeq++}`,
           name: cleanName,
-          store: "E.Leclerc Express",
+          store: defaultQuickStore,
           quantity: "",
           aisle: chosenAisle,
           checked: false,
@@ -5315,15 +5685,25 @@
     }
 
     if (kind === "recurring") {
+      const recPreset = (state.profileUi && state.profileUi.recurring_preset) || {
+        button_label: "+ Cours Complétude avec Louanne (Lun +30m)",
+        title: "Cours Complétude avec Louanne",
+        days_of_week: [0],
+        duration_minutes: 60,
+        anchor_mode: "after_last_course",
+        offset_minutes: 30,
+        fallback_start_time: "17:30",
+      };
+      const recPlaceholder = (state.profileUi && state.profileUi.recurring_title_placeholder) || "Ex : Cours Complétude avec Louanne";
       titleEl.textContent = "Nouveau créneau récurrent";
       bodyEl.innerHTML = `
         <div class="btn-group" style="justify-content:space-between;">
           <span class="hint-text">Actif en local dans Semaine (sans Google requis)</span>
-          <button class="btn btn-secondary btn-sm" type="button" id="qm-rec-preset-louanne">+ Cours Complétude avec Louanne (Lun +30m)</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="qm-rec-preset-louanne">${escapeHtml(recPreset.button_label)}</button>
         </div>
         <div class="field">
           <label for="qm-rec-title">Titre</label>
-          <input type="text" id="qm-rec-title" class="input" placeholder="Ex : Cours Complétude avec Louanne" autocomplete="off" />
+          <input type="text" id="qm-rec-title" class="input" placeholder="${escapeHtml(recPlaceholder)}" autocomplete="off" />
         </div>
         <div class="field">
           <label>Jours</label>
@@ -5372,13 +5752,14 @@
         if (chip) chip.classList.toggle("active");
       });
       q("#qm-rec-preset-louanne").addEventListener("click", () => {
-        titleInp.value = "Cours Complétude avec Louanne";
-        q("#qm-rec-anchor").value = "after_last_course";
-        q("#qm-rec-offset").value = "30";
-        q("#qm-rec-dur").value = "60";
-        q("#qm-rec-fallback").value = "17:30";
+        titleInp.value = recPreset.title;
+        q("#qm-rec-anchor").value = recPreset.anchor_mode || "after_last_course";
+        q("#qm-rec-offset").value = String(recPreset.offset_minutes ?? 30);
+        q("#qm-rec-dur").value = String(recPreset.duration_minutes ?? 60);
+        q("#qm-rec-fallback").value = recPreset.fallback_start_time || "17:30";
+        const presetDays = new Set((recPreset.days_of_week || [0]).map((d) => String(d)));
         q("#qm-rec-days").querySelectorAll(".weekday-chip").forEach((c) => {
-          c.classList.toggle("active", c.dataset.day === "0");
+          c.classList.toggle("active", presetDays.has(c.dataset.day));
         });
       });
       q("#qm-submit-rec").addEventListener("click", async () => {
@@ -5417,11 +5798,13 @@
     }
 
     if (kind === "appointment") {
+      const apptPh = (state.profileUi && state.profileUi.appointment_placeholder) || "Ex : Coiffeur, Esthéticienne, Dentiste...";
+      const provPh = (state.profileUi && state.profileUi.appointment_provider_placeholder) || "Ex : Institut Valenciennes";
       titleEl.textContent = "Demander un rendez-vous";
       bodyEl.innerHTML = `
         <div class="field">
           <label for="qm-appt-title">Intitulé du RDV</label>
-          <input type="text" id="qm-appt-title" class="input" placeholder="Ex : Coiffeur, Esthéticienne, Dentiste..." autocomplete="off" />
+          <input type="text" id="qm-appt-title" class="input" placeholder="${escapeHtml(apptPh)}" autocomplete="off" />
         </div>
         <div class="quick-modal-row-2">
           <div class="field">
@@ -5430,7 +5813,7 @@
           </div>
           <div class="field">
             <label for="qm-appt-provider">Prestataire (optionnel)</label>
-            <input type="text" id="qm-appt-provider" class="input" placeholder="Ex : Institut Valenciennes" autocomplete="off" />
+            <input type="text" id="qm-appt-provider" class="input" placeholder="${escapeHtml(provPh)}" autocomplete="off" />
           </div>
         </div>
         <div class="quick-modal-footer">
@@ -5497,8 +5880,13 @@
   function renderProactiveAppointments() {
     const container = $("proactive-appointments-list");
     const badge = $("proactive-appts-badge");
+    const card = $("card-proactive-appointments");
     if (!container) return;
     const items = state.proactiveAppointments || [];
+    const isMinimal = Boolean(state.profileUi && state.profileUi.minimal_appointments);
+    if (card) {
+      card.classList.toggle("hidden", isMinimal && items.length === 0);
+    }
     if (badge) {
       badge.textContent = items.length > 0 ? `${items.length} créneau(x)` : "Aucune proposition";
     }
@@ -5884,9 +6272,22 @@
         $("task-avoid-after-courses").checked = true;
       }
     });
-    document.querySelectorAll(".chip:not(.grocery-chip):not(.meal-chip)").forEach((chip) => {
-      chip.addEventListener("click", () => addTask(chip.dataset.example, {}));
-    });
+    if ($("task-examples-bar")) {
+      $("task-examples-bar").addEventListener("click", (ev) => {
+        const chip = ev.target.closest(".chip[data-example]");
+        if (chip) addTask(chip.dataset.example, {});
+      });
+    } else {
+      document.querySelectorAll(".chip:not(.grocery-chip):not(.meal-chip)").forEach((chip) => {
+        chip.addEventListener("click", () => addTask(chip.dataset.example, {}));
+      });
+    }
+    if ($("profile-flexible-activities")) {
+      $("profile-flexible-activities").addEventListener("click", (ev) => {
+        const chip = ev.target.closest(".flexible-activity-chip[data-flex-id]");
+        if (chip) handlePickFlexibleActivity(chip.dataset.flexId);
+      });
+    }
     $("btn-clear-tasks").addEventListener("click", () => {
       state.tasks = [];
       state.editingTaskId = null;
@@ -6006,7 +6407,10 @@
     });
     if ($("toggle-show-dismissed-courses")) {
       $("toggle-show-dismissed-courses").addEventListener("change", () => {
+        const checked = Boolean($("toggle-show-dismissed-courses").checked);
         renderWeekGrid();
+        renderOverviewPanel();
+        callApi("set_show_dismissed_courses", checked).catch(() => {});
       });
     }
     if ($("toggle-show-all-free-slots")) {
@@ -6077,6 +6481,13 @@
         ev.preventDefault();
         ev.stopPropagation();
         handleRestoreSingleIcsCourse(restoreBtn.dataset.dismissKey, restoreBtn.dataset.title || "");
+        return;
+      }
+      const hideDismissedBtn = ev.target.closest('button[data-action="hide-dismissed-course"]');
+      if (hideDismissedBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleHideDismissedIcsCourse(hideDismissedBtn.dataset.dismissKey, hideDismissedBtn.dataset.title || "");
         return;
       }
       const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
@@ -6231,6 +6642,15 @@
     $("btn-connect-google").addEventListener("click", handleConnectGoogle);
     $("btn-disconnect-google").addEventListener("click", handleDisconnectGoogle);
     $("btn-refresh-calendars").addEventListener("click", () => refreshAgenda(false));
+    if ($("btn-sync-ics-google")) {
+      $("btn-sync-ics-google").addEventListener("click", handleSyncIcsCoursesToGoogle);
+    }
+    if ($("btn-sync-all-google")) {
+      $("btn-sync-all-google").addEventListener("click", handleSyncAllToGoogle);
+    }
+    if ($("btn-create-ics-calendar")) {
+      $("btn-create-ics-calendar").addEventListener("click", handleCreateIcsSyncCalendar);
+    }
     $("btn-create-voice-inbox").addEventListener("click", handleCreateVoiceInbox);
     $("btn-update-transvilles").addEventListener("click", handleUpdateTransvilles);
     $("btn-import-ics").addEventListener("click", handleImportLocalIcs);
@@ -6272,11 +6692,22 @@
       "sel-party-wake",
       "toggle-party-enabled",
       "toggle-tram-enabled",
+      "toggle-auto-sync-ics-google",
+      "sel-ics-sync-calendar",
+      "sel-transport-commute-mode",
+      "sel-mode-claudin",
+      "sel-mode-carpeaux",
       "input-course-grace",
     ].forEach((id) => {
       const el = $(id);
       if (el) {
-        el.addEventListener("change", () => handleSaveSettings({ auto: true }));
+        el.addEventListener("change", () => {
+          if (id === "sel-transport-commute-mode") {
+            const destRow = $("transport-dest-modes-row");
+            if (destRow) destRow.classList.toggle("hidden", el.value !== "auto");
+          }
+          handleSaveSettings({ auto: true });
+        });
       }
     });
     if ($("settings-subcalendars")) {
@@ -6286,10 +6717,21 @@
         }
       });
     }
+    if ($("settings-personal-calendars")) {
+      $("settings-personal-calendars").addEventListener("change", (ev) => {
+        if (ev.target.classList.contains("personal-cal-checkbox")) {
+          handleSaveSettings({ auto: true });
+        }
+      });
+    }
     [
       "input-ics-url",
       "input-gemini-key",
       "input-party-keywords",
+      "input-transport-home-address",
+      "input-transport-tram-stop",
+      "input-parents-home-address",
+      "input-main-train-route",
       "input-id-firstname",
       "input-id-lastname",
       "input-id-phone",
@@ -6516,6 +6958,13 @@
         ev.preventDefault();
         ev.stopPropagation();
         handleRestoreSingleIcsCourse(restoreBtn.dataset.dismissKey, restoreBtn.dataset.title || "");
+        return;
+      }
+      const hideDismissedBtn = ev.target.closest('button[data-action="hide-dismissed-course"]');
+      if (hideDismissedBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        handleHideDismissedIcsCourse(hideDismissedBtn.dataset.dismissKey, hideDismissedBtn.dataset.title || "");
         return;
       }
       const dismissBtn = ev.target.closest('button[data-action="dismiss-course"]');
@@ -6968,6 +7417,7 @@
       // 1. Démarrage cache-first instantané (< 100 ms, zéro blocage réseau Google)
       const initData = await callApi("get_initial_state", true);
       state.config = initData.config;
+      state.profileUi = initData.profile_ui || null;
       state.themePresets = initData.theme_presets || {};
       state.googleConnected = Boolean(initData.google_connected);
       state.googleEmail = initData.google_email || null;
@@ -6976,6 +7426,7 @@
         applyAgendaPayload(initData.agenda);
       }
       populateSettingsForm(state.config);
+      applyProfileUi();
       setTasksSubtab(restoreSubtabSession("tasks", "todo"));
       setGroceriesSubtab(restoreSubtabSession("groceries", "list"));
       setSettingsSubtab(restoreSubtabSession("settings", "appearance"));

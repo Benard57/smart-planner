@@ -4818,3 +4818,42 @@ select.input {
 #proposals-list-container .empty-state {
   padding: 8px 0;
 }
+
+/* Trajets de train (SNCF Connect / Google Calendar) : variables de thème existantes uniquement */
+.event-pill.cat-train,
+.overview-event-row.cat-train {
+  background: var(--commute-bg);
+  border-color: var(--commute-border);
+  border-left-color: var(--commute);
+}
+
+.event-pill.cat-train .event-title,
+.overview-event-row.cat-train .event-title {
+  color: var(--commute-text);
+}
+
+/* Raccourcis d'activités souples (ex. Basic-Fit, Clarinette, MOO) */
+.flexible-activities-bar {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Blocs Réglages : synchronisation Google/Apple et trajets domicile / parents */
+.google-ics-sync-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.transport-options-grid,
+.transport-dest-modes-row,
+.transport-parents-row {
+  margin-top: 12px;
+}
+
+.dismissed-course-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

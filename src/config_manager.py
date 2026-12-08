@@ -21,7 +21,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from src.models import AppConfig, default_valenciennes_stores
-from src.paths import get_config_path, get_default_gemini_api_key
+from src.paths import get_config_path, get_default_gemini_api_key, normalize_profile_id
+from src.profiles import build_profile_config
 
 logger = logging.getLogger("smartplanner.config")
 
@@ -33,11 +34,19 @@ class ConfigManager:
         self,
         data_dir: Path | None = None,
         env_path: Path | None = None,
+        *,
+        profile: str | None = None,
     ) -> None:
         self._data_dir = data_dir
         self._env_path = env_path
+        self._profile = normalize_profile_id(profile) if profile is not None else "default"
         self._lock = threading.RLock()
         self._cached_config: AppConfig | None = None
+
+    @property
+    def profile_id(self) -> str:
+        """Identifiant du profil actif (`default` ou `matteo`, etc.)."""
+        return self._profile
 
     @property
     def config_path(self) -> Path:
@@ -66,7 +75,9 @@ class ConfigManager:
         return updated, True
 
     def _migrate_default_stores(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Met à jour les magasins Chemin Vert (Picard & E.Leclerc Express) dans les configs existantes."""
+        """Met à jour les magasins Chemin Vert (Picard & E.Leclerc Express) dans les configs par défaut existantes."""
+        if normalize_profile_id(config.profile_id) != "default" or self._profile != "default":
+            return config, False
         defaults_by_name = {s.name.lower(): s for s in default_valenciennes_stores()}
         picard_default = defaults_by_name.get("picard")
         leclerc_default = defaults_by_name.get("e.leclerc express")
@@ -102,6 +113,8 @@ class ConfigManager:
 
     def _migrate_transport_config(self, config: AppConfig) -> tuple[AppConfig, bool]:
         """Migre l'ancien trajet (5 min vers Saint-Waast) vers Nungesser (9 min depuis Jean Bernier)."""
+        if normalize_profile_id(config.profile_id) != "default" or self._profile != "default":
+            return config, False
         transport = config.transport
         home_lower = (transport.home_address or "").lower()
         stop_lower = (transport.nearest_tram_stop or "").lower()
@@ -151,8 +164,8 @@ class ConfigManager:
 
             path = self.config_path
             if not path.is_file():
-                logger.info("Première initialisation : création de %s", path)
-                config = AppConfig()
+                logger.info("Première initialisation (profil=%s) : création de %s", self._profile, path)
+                config = build_profile_config(self._profile)
                 config, _ = self._hydrate_default_api_key(config)
                 return self.save(config)
 
@@ -163,7 +176,7 @@ class ConfigManager:
             except (OSError, json.JSONDecodeError, ValidationError) as exc:
                 logger.warning("Erreur lors de la lecture de %s (%s). Réinitialisation.", path, exc)
                 self._backup_corrupt_file(path)
-                config = AppConfig()
+                config = build_profile_config(self._profile)
                 config, _ = self._hydrate_default_api_key(config)
                 return self.save(config)
 
@@ -266,10 +279,10 @@ class ConfigManager:
         return bool(self._resolve_default_api_key())
 
     def reset_to_defaults(self, *, preserve_api_key: bool = True) -> AppConfig:
-        """Réinitialise la configuration aux valeurs par défaut."""
+        """Réinitialise la configuration aux valeurs par défaut du profil actif."""
         with self._lock:
             previous = self.load() if self.config_path.is_file() else None
-            fresh = AppConfig()
+            fresh = build_profile_config(self._profile)
             if preserve_api_key and previous is not None and previous.gemini_api_key:
                 fresh = fresh.model_copy(
                     update={

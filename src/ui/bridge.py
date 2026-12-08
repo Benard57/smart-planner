@@ -41,6 +41,7 @@ from src.core.scheduler import (
     format_french_week_label,
     generate_schedule_proposal,
     get_calendar_week_bounds,
+    is_train_event,
     match_ics_dismissal_key,
     postpone_proposed_event,
     schedule_task_immediately,
@@ -83,7 +84,13 @@ from src.services.gemini_service import (
     classify_mobile_capture_local,
     merge_grocery_items,
 )
-from src.services.google_calendar import GoogleCalendarService, VOICE_INBOX_CALENDAR_NAME
+from src.profiles import get_profile_ui_metadata
+from src.services.google_calendar import (
+    GoogleCalendarService,
+    ICS_SYNC_CALENDAR_DESCRIPTION,
+    ICS_SYNC_CALENDAR_NAME,
+    VOICE_INBOX_CALENDAR_NAME,
+)
 from src.services.google_tasks_sync import GoogleTasksSync
 from src.services.ics_service import ICSService
 from src.services.transvilles_service import TransvillesT1Service
@@ -132,6 +139,8 @@ def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
         ctype = ev.course_type.value if ev.course_type else "Cours"
         return "course", ctype, False
     if ev.source == EventSource.GOOGLE_PERSONAL:
+        if is_train_event(ev):
+            return "train", "Train", False
         desc_low = (ev.description or "").lower()
         title_low = ev.title.lower()
         if title_low.startswith("courses") or "tournée courses smartplanner" in desc_low:
@@ -175,6 +184,7 @@ class SmartPlannerBridge:
         self,
         *,
         data_dir: Path | None = None,
+        profile: str | None = None,
         config_manager: ConfigManager | None = None,
         ics_service: ICSService | None = None,
         google_service: GoogleCalendarService | None = None,
@@ -188,7 +198,8 @@ class SmartPlannerBridge:
         self._lock = threading.RLock()
         self._window: Any | None = None
         self._data_dir = data_dir
-        self._config_manager = config_manager or ConfigManager(data_dir=data_dir)
+        self._profile = profile
+        self._config_manager = config_manager or ConfigManager(data_dir=data_dir, profile=profile)
         self._config: AppConfig = self._config_manager.load()
 
         self._ics_service = ics_service or ICSService(
@@ -486,6 +497,9 @@ class SmartPlannerBridge:
             day_dismissed_items: list[dict[str, Any]] = []
             day_dismissed_windows: list[tuple[datetime, datetime, str]] = []
             dismissed_set = {k.strip() for k in self._config.dismissed_ics_events if k and k.strip()}
+            hidden_dismissed_set = {
+                k.strip() for k in self._config.hidden_dismissed_ics_events if k and k.strip()
+            }
             if dismissed_set:
                 seen_dismiss_keys: set[str] = set()
                 for raw_ev in self._raw_events:
@@ -497,6 +511,8 @@ class SmartPlannerBridge:
                     matched_key = match_ics_dismissal_key(raw_ev, dismissed_set, tz=tz)
                     if matched_key and d_key not in seen_dismiss_keys:
                         seen_dismiss_keys.add(d_key)
+                        if matched_key in hidden_dismissed_set or d_key in hidden_dismissed_set:
+                            continue
                         cat_d, pref_d, _ = _classify_event(raw_ev)
                         day_dismissed_windows.append((rs, re_dt, raw_ev.title))
                         day_dismissed_items.append(
@@ -639,9 +655,11 @@ class SmartPlannerBridge:
                 }
             )
 
-        # Inclure les cours annulés en fantôme dans Aujourd'hui (à leur place chronologique)
+        # Inclure les cours annulés en fantôme dans Aujourd'hui (à leur place chronologique),
+        # sauf ceux explicitement masqués/retirés par l'utilisateur.
         all_dismissed_windows: list[tuple[datetime, datetime, str]] = []
         dismissed_all_set = {k.strip() for k in self._config.dismissed_ics_events if k and k.strip()}
+        hidden_all_set = {k.strip() for k in self._config.hidden_dismissed_ics_events if k and k.strip()}
         if dismissed_all_set:
             seen_upcoming_dismissed: set[str] = set()
             for raw_ev in self._raw_events:
@@ -653,6 +671,8 @@ class SmartPlannerBridge:
                 matched_key = match_ics_dismissal_key(raw_ev, dismissed_all_set, tz=tz)
                 if matched_key and d_key not in seen_upcoming_dismissed:
                     seen_upcoming_dismissed.add(d_key)
+                    if matched_key in hidden_all_set or d_key in hidden_all_set:
+                        continue
                     all_dismissed_windows.append((ev_s, ev_e, raw_ev.title))
                     cat_d, pref_d, _ = _classify_event(raw_ev)
                     upcoming_14d.append(
@@ -781,6 +801,8 @@ class SmartPlannerBridge:
             "ics_cache_active": self._ics_service.cache_path.is_file(),
             "dismissed_ics_count": len(self._config.dismissed_ics_events),
             "dismissed_ics_list": dismissed_ics_list,
+            "show_dismissed_courses": bool(self._config.show_dismissed_courses),
+            "profile_id": self._config.profile_id,
             "voice_inbox_exists": bool(self._voice_inbox_calendar_id),
             "voice_inbox_calendar_id": self._voice_inbox_calendar_id,
             "voice_inbox_calendar_name": VOICE_INBOX_CALENDAR_NAME,
@@ -937,6 +959,10 @@ class SmartPlannerBridge:
         else:
             self._voice_inbox_tasks = []
 
+        # Synchronisation automatique des cours .ics actifs vers Google Calendar (pour iPhone / Calendrier Apple)
+        if self._google_connected and self._config.auto_sync_ics_to_google:
+            self._auto_sync_ics_courses_best_effort(now=now)
+
         # Synchronisation automatique des 3 listes Google Tasks (compagnon mobile PWA)
         self._sync_google_tasks_internal(now=now)
 
@@ -1018,6 +1044,8 @@ class SmartPlannerBridge:
                 return _ok(
                     {
                         "version": __version__,
+                        "profile_id": self._config.profile_id,
+                        "profile_ui": get_profile_ui_metadata(self._config.profile_id),
                         "config": self._config.model_dump(mode="json"),
                         "theme_presets": THEME_PRESETS,
                         "store_presets": [s.model_dump(mode="json") for s in STORE_PRESETS],
@@ -1436,10 +1464,14 @@ class SmartPlannerBridge:
                     for e in existing_local
                 }
                 confirmed_orig_norms = set()
-                for prop in to_push:
+                for idx_prop, prop in enumerate(to_push):
                     s_iso = prop.start.astimezone(tz).isoformat()
                     e_iso = prop.end.astimezone(tz).isoformat()
                     key = (prop.title.strip().lower(), s_iso[:16], e_iso[:16])
+                    gcal_id: str | None = None
+                    if synced_google and idx_prop < len(created) and isinstance(created[idx_prop], dict):
+                        raw_gid = str(created[idx_prop].get("id") or "").strip()
+                        gcal_id = raw_gid or None
                     if key not in existing_keys:
                         existing_keys.add(key)
                         matched_todo_for_prop = next(
@@ -1460,6 +1492,8 @@ class SmartPlannerBridge:
                                 category=prop.category or "personnel",
                                 status="confirmed",
                                 synced_google=synced_google,
+                                google_event_id=gcal_id,
+                                google_calendar_id=self._config.google_target_calendar_id if synced_google else None,
                                 task_id=prop.task_id or (matched_todo_for_prop.id if matched_todo_for_prop else None),
                                 original_task_text=prop.original_task or prop.title,
                                 original_duration_minutes=(
@@ -1606,6 +1640,7 @@ class SmartPlannerBridge:
                     start_dt = parsed.start.astimezone(tz)
                     end_dt = parsed.end.astimezone(tz)
                     synced_google = False
+                    google_event_id: str | None = None
                     if self._google_service.is_authenticated():
                         try:
                             ev_for_gcal = ValidatedProposedEvent(
@@ -1619,12 +1654,14 @@ class SmartPlannerBridge:
                                 category="personnel",
                                 selected=True,
                             )
-                            self._google_service.create_events_batch(
+                            created_fixed = self._google_service.create_events_batch(
                                 [ev_for_gcal],
                                 calendar_id=self._config.google_target_calendar_id,
                                 only_selected=True,
                             )
                             synced_google = True
+                            if created_fixed and isinstance(created_fixed[0], dict):
+                                google_event_id = str(created_fixed[0].get("id") or "").strip() or None
                         except Exception as exc:
                             logger.warning("Synchro Google ignorée lors de create_task_or_fixed_event : %s", exc)
 
@@ -1636,6 +1673,8 @@ class SmartPlannerBridge:
                         category="personnel",
                         status="confirmed",
                         synced_google=synced_google,
+                        google_event_id=google_event_id,
+                        google_calendar_id=self._config.google_target_calendar_id if synced_google else None,
                         task_id=None,
                         original_task_text=raw_text,
                         placed_minutes=parsed.duration_minutes or int((end_dt - start_dt).total_seconds() // 60),
@@ -1789,6 +1828,7 @@ class SmartPlannerBridge:
                 remaining_after = max(0, task_total_dur - placed_dur)
 
                 synced_google = False
+                google_event_id: str | None = None
                 if self._google_service.is_authenticated():
                     try:
                         prop_for_gcal = ValidatedProposedEvent(
@@ -1803,12 +1843,14 @@ class SmartPlannerBridge:
                             category="personnel",
                             selected=True,
                         )
-                        self._google_service.create_events_batch(
+                        created_slot = self._google_service.create_events_batch(
                             [prop_for_gcal],
                             calendar_id=self._config.google_target_calendar_id,
                             only_selected=True,
                         )
                         synced_google = True
+                        if created_slot and isinstance(created_slot[0], dict):
+                            google_event_id = str(created_slot[0].get("id") or "").strip() or None
                     except Exception as exc:
                         logger.warning("Synchro Google ignorée lors de assign_task_to_free_slot : %s", exc)
 
@@ -1824,6 +1866,8 @@ class SmartPlannerBridge:
                     category="personnel",
                     status="confirmed",
                     synced_google=synced_google,
+                    google_event_id=google_event_id,
+                    google_calendar_id=self._config.google_target_calendar_id if synced_google else None,
                     task_id=task_id or None,
                     original_task_text=title,
                     original_duration_minutes=(
@@ -1946,6 +1990,15 @@ class SmartPlannerBridge:
                 orig_imp = loc_target.original_importance if loc_target is not None else "normal"
                 linked_tid = loc_target.task_id if loc_target is not None else None
 
+                if loc_target is not None and loc_target.google_event_id and self._google_service.is_authenticated():
+                    try:
+                        self._google_service.delete_event(
+                            loc_target.google_calendar_id or self._config.google_target_calendar_id,
+                            loc_target.google_event_id,
+                        )
+                    except Exception as exc:
+                        logger.warning("Suppression Google ignorée lors de return_placed_task_to_list : %s", exc)
+
                 updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
                 self._events = [e for e in self._events if e.id != clean_id]
                 self._raw_events = [e for e in self._raw_events if e.id != clean_id]
@@ -2063,6 +2116,15 @@ class SmartPlannerBridge:
                 return _err("Événement introuvable.")
 
             with self._lock:
+                loc_del = next((e for e in self._config.local_confirmed_events if e.id == clean_id), None)
+                if loc_del is not None and loc_del.google_event_id and self._google_service.is_authenticated():
+                    try:
+                        self._google_service.delete_event(
+                            loc_del.google_calendar_id or self._config.google_target_calendar_id,
+                            loc_del.google_event_id,
+                        )
+                    except Exception as exc:
+                        logger.warning("Suppression Google ignorée lors de delete_placed_event : %s", exc)
                 updated_local = [e for e in self._config.local_confirmed_events if e.id != clean_id]
                 self._events = [e for e in self._events if e.id != clean_id]
                 self._raw_events = [e for e in self._raw_events if e.id != clean_id]
@@ -2112,6 +2174,18 @@ class SmartPlannerBridge:
                     return _err("L'heure de fin doit être postérieure à l'heure de début.")
 
                 new_dur = int((new_e - new_s).total_seconds() // 60)
+                if loc_target is not None and loc_target.google_event_id and self._google_service.is_authenticated():
+                    try:
+                        self._google_service.update_event(
+                            loc_target.google_calendar_id or self._config.google_target_calendar_id,
+                            loc_target.google_event_id,
+                            start=new_s,
+                            end=new_e,
+                            title=loc_target.title,
+                            description=loc_target.description,
+                        )
+                    except Exception as exc:
+                        logger.warning("Mise à jour Google ignorée lors de edit_placed_event_time : %s", exc)
                 if loc_target is not None:
                     updated_loc = loc_target.model_copy(
                         update={
@@ -2445,6 +2519,18 @@ class SmartPlannerBridge:
                     )
 
                 # Placement confirmé : DÉPLACER sur place (jamais de doublon, statut reste "confirmed")
+                if loc_target is not None and loc_target.google_event_id and self._google_service.is_authenticated():
+                    try:
+                        self._google_service.update_event(
+                            loc_target.google_calendar_id or self._config.google_target_calendar_id,
+                            loc_target.google_event_id,
+                            start=new_s,
+                            end=new_e,
+                            title=loc_target.title,
+                            description=origin_desc,
+                        )
+                    except Exception as exc:
+                        logger.warning("Mise à jour Google ignorée lors de postpone_task : %s", exc)
                 if loc_target is not None:
                     moved_loc = loc_target.model_copy(
                         update={
@@ -2683,14 +2769,43 @@ class SmartPlannerBridge:
                     transvilles_service=self._transvilles_service,
                 )
 
+                synced_google = False
+                google_event_id: str | None = None
+                if self._google_service.is_authenticated():
+                    try:
+                        imp_for_gcal = ValidatedProposedEvent(
+                            title=new_event.title,
+                            description=new_event.description or "",
+                            start=new_event.start.astimezone(tz),
+                            end=new_event.end.astimezone(tz),
+                            slot_id="IMPROMPTU",
+                            original_task=new_event.title,
+                            rationale="Ajouté depuis SmartPlanner.",
+                            category="soiree" if is_party else "personnel",
+                            selected=True,
+                        )
+                        created_imp = self._google_service.create_event(
+                            imp_for_gcal,
+                            calendar_id=self._config.google_target_calendar_id,
+                            location=new_event.location,
+                        )
+                        synced_google = True
+                        if isinstance(created_imp, dict):
+                            google_event_id = str(created_imp.get("id") or "").strip() or None
+                    except Exception as exc:
+                        logger.warning("Synchro Google ignorée lors de add_impromptu_event : %s", exc)
+
                 loc_imp = LocalConfirmedEvent(
                     title=new_event.title,
                     start_iso=new_event.start.astimezone(tz).isoformat(),
                     end_iso=new_event.end.astimezone(tz).isoformat(),
                     description=new_event.description or "",
+                    location=new_event.location or "",
                     category="soiree" if is_party else "personnel",
                     status="confirmed",
-                    synced_google=False,
+                    synced_google=synced_google,
+                    google_event_id=google_event_id,
+                    google_calendar_id=self._config.google_target_calendar_id if synced_google else None,
                 )
                 self._config = self._config_manager.save(
                     self._config.model_copy(
@@ -2704,7 +2819,7 @@ class SmartPlannerBridge:
                     key=lambda e: (e.start, e.end, e.title),
                 )
                 self._proposals = list(updated_proposals)
-                agenda = self._build_agenda_payload()
+                agenda = self._sync_events_internal() if synced_google else self._build_agenda_payload()
 
                 return _ok(
                     {
@@ -2713,7 +2828,10 @@ class SmartPlannerBridge:
                             "title": new_event.title,
                             "start_iso": new_event.start.astimezone(tz).isoformat(),
                             "end_iso": new_event.end.astimezone(tz).isoformat(),
+                            "synced_google": synced_google,
+                            "google_event_id": google_event_id,
                         },
+                        "synced_google": synced_google,
                         "proposed_events": [_serialize_proposal(p) for p in self._proposals],
                         "rescheduled_notices": notices,
                         "unscheduled_tasks": [u.model_dump(mode="json") for u in unscheduled],
@@ -2843,7 +2961,13 @@ class SmartPlannerBridge:
                 )
 
                 home_addr = self._config.transport.home_address or "14 rue Jean Bernier, Valenciennes"
-                home_coords = (50.357, 3.516)
+                if (
+                    self._config.transport.home_lat is not None
+                    and self._config.transport.home_lon is not None
+                ):
+                    home_coords = (self._config.transport.home_lat, self._config.transport.home_lon)
+                else:
+                    home_coords = (50.357, 3.516)
                 dep_label = home_addr
                 dep_coords = home_coords
 
@@ -2924,6 +3048,11 @@ class SmartPlannerBridge:
                 updated_cfg = self._config.model_copy(update={"meal_plan": cleaned_meals})
                 self._config = self._config_manager.save(updated_cfg)
 
+                default_store_name = (
+                    self._config.favorite_stores[0].name
+                    if self._config.favorite_stores
+                    else "Otera"
+                )
                 existing_items: list[GroceryItemInput] = list(self._config.grocery_items)
                 if isinstance(current_grocery_items, list):
                     existing_items = []
@@ -2931,9 +3060,9 @@ class SmartPlannerBridge:
                         if isinstance(it, dict) and str(it.get("name", "")).strip():
                             existing_items.append(
                                 GroceryItemInput(
-                                    id=str(it.get("id") or "").strip() or GroceryItemInput(name="x", store="Otera").id,
+                                    id=str(it.get("id") or "").strip() or GroceryItemInput(name="x", store=default_store_name).id,
                                     name=str(it["name"]).strip(),
-                                    store=str(it.get("store") or "Otera").strip(),
+                                    store=str(it.get("store") or default_store_name).strip(),
                                     quantity=str(it.get("quantity") or "").strip(),
                                 )
                             )
@@ -2991,6 +3120,11 @@ class SmartPlannerBridge:
             if not isinstance(selected_ingredients, list):
                 return _err("Liste d'ingrédients invalide.")
 
+            default_store_name = (
+                self._config.favorite_stores[0].name
+                if self._config.favorite_stores
+                else "Otera"
+            )
             incoming: list[GroceryItemInput] = []
             for raw in selected_ingredients:
                 if not isinstance(raw, dict):
@@ -2998,7 +3132,7 @@ class SmartPlannerBridge:
                 if raw.get("selected") is False:
                     continue
                 name = str(raw.get("name", "")).strip()
-                store = str(raw.get("store", "")).strip() or "Otera"
+                store = str(raw.get("store", "")).strip() or default_store_name
                 qty = str(raw.get("quantity", "")).strip()
                 if name:
                     incoming.append(GroceryItemInput(name=name, store=store, quantity=qty))
@@ -3014,9 +3148,9 @@ class SmartPlannerBridge:
                         if isinstance(it, dict) and str(it.get("name", "")).strip():
                             base_items.append(
                                 GroceryItemInput(
-                                    id=str(it.get("id") or "").strip() or GroceryItemInput(name="x", store="Otera").id,
+                                    id=str(it.get("id") or "").strip() or GroceryItemInput(name="x", store=default_store_name).id,
                                     name=str(it["name"]).strip(),
-                                    store=str(it.get("store") or "Otera").strip(),
+                                    store=str(it.get("store") or default_store_name).strip(),
                                     quantity=str(it.get("quantity") or "").strip(),
                                 )
                             )
@@ -3227,6 +3361,8 @@ class SmartPlannerBridge:
                 updated_cfg = self._config.model_copy(update={"dismissed_ics_events": existing})
                 self._config = self._config_manager.save(updated_cfg)
                 self._events = filter_dismissed_ics_events(self._events, self._config.dismissed_ics_events, tz=tz)
+                if self._google_connected and self._config.auto_sync_ics_to_google:
+                    self._auto_sync_ics_courses_best_effort()
                 agenda = self._build_agenda_payload()
                 return _ok(
                     {
@@ -3239,6 +3375,269 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de dismiss_ics_event")
             return _err(f"Impossible d'annuler ce cours : {exc}")
+
+    def hide_dismissed_ics_event(self, event_key: str) -> dict[str, Any]:
+        """Masque/retire complètement un cours annulé de la vue fantôme (reste rétablissable dans Réglages)."""
+        try:
+            key = str(event_key or "").strip()
+            if not key:
+                return _err("Clé de cours invalide.")
+            with self._lock:
+                dismissed = list(self._config.dismissed_ics_events)
+                if key not in dismissed:
+                    dismissed.append(key)
+                hidden = list(self._config.hidden_dismissed_ics_events)
+                if key not in hidden:
+                    hidden.append(key)
+                updated_cfg = self._config.model_copy(
+                    update={
+                        "dismissed_ics_events": dismissed,
+                        "hidden_dismissed_ics_events": hidden,
+                    }
+                )
+                self._config = self._config_manager.save(updated_cfg)
+                tz = self._config.get_zoneinfo()
+                self._events = filter_dismissed_ics_events(self._events, self._config.dismissed_ics_events, tz=tz)
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "hidden_key": key,
+                        "dismissed_count": len(self._config.dismissed_ics_events),
+                        "config": self._config.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de hide_dismissed_ics_event")
+            return _err(f"Impossible de masquer ce cours annulé : {exc}")
+
+    def set_show_dismissed_courses(self, show: bool) -> dict[str, Any]:
+        """Enregistre la préférence d'affichage des cours annulés (en fantôme ou masqués)."""
+        try:
+            with self._lock:
+                updated_cfg = self._config.model_copy(update={"show_dismissed_courses": bool(show)})
+                self._config = self._config_manager.save(updated_cfg)
+                agenda = self._build_agenda_payload()
+                return _ok(
+                    {
+                        "show_dismissed_courses": self._config.show_dismissed_courses,
+                        "config": self._config.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de set_show_dismissed_courses")
+            return _err(f"Impossible d'enregistrer l'affichage des cours annulés : {exc}")
+
+    def _auto_sync_ics_courses_best_effort(self, *, now: datetime | None = None) -> dict[str, Any] | None:
+        """Synchronise les cours `.ics` actifs vers Google Calendar en best-effort (sans bloquer en cas d'erreur)."""
+        try:
+            if not self._google_service.is_authenticated():
+                return None
+            if not (self._config.ics_url or self._ics_service.cache_path.is_file()):
+                return None
+            tz = self._config.get_zoneinfo()
+            ref_now = (
+                now.astimezone(tz)
+                if (now is not None and now.tzinfo is not None)
+                else (now.replace(tzinfo=tz) if now is not None else datetime.now(tz))
+            )
+            week_start, week_end = get_calendar_week_bounds(ref_now, week_offset=self._week_offset, tz=tz)
+            sync_start = min(week_start, ref_now.replace(hour=0, minute=0, second=0, microsecond=0))
+            sync_end = max(week_end, ref_now + timedelta(days=max(14, self._config.scheduling.horizon_days)))
+            ics_res = self._ics_service.fetch_events(
+                sync_start,
+                sync_end,
+                ics_url=self._config.ics_url,
+                allow_cache_fallback=True,
+            )
+            active_courses = filter_dismissed_ics_events(
+                ics_res.events,
+                self._config.dismissed_ics_events,
+                tz=tz,
+            )
+            target_cal = (
+                self._config.google_ics_sync_calendar_id
+                or self._config.google_target_calendar_id
+                or "primary"
+            )
+            return self._google_service.sync_ics_courses(
+                active_courses,
+                calendar_id=target_cal,
+                window_start=sync_start,
+                window_end=sync_end,
+                remove_stale=True,
+            )
+        except Exception as exc:
+            logger.warning("Synchro auto des cours .ics vers Google Calendar ignorée : %s", exc)
+            return None
+
+    def sync_ics_courses_to_google(self, calendar_id: str = "") -> dict[str, Any]:
+        """Pousse et synchronise les cours `.ics` (INSA / UPHF) vers Google Calendar (et donc Calendrier Apple)."""
+        try:
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+
+                tz = self._config.get_zoneinfo()
+                ref_now = datetime.now(tz)
+                week_start, week_end = get_calendar_week_bounds(ref_now, week_offset=self._week_offset, tz=tz)
+                sync_start = min(week_start, ref_now.replace(hour=0, minute=0, second=0, microsecond=0))
+                sync_end = max(week_end, ref_now + timedelta(days=max(14, self._config.scheduling.horizon_days)))
+
+                ics_res = self._ics_service.fetch_events(
+                    sync_start,
+                    sync_end,
+                    ics_url=self._config.ics_url,
+                    allow_cache_fallback=True,
+                )
+                active_courses = filter_dismissed_ics_events(
+                    ics_res.events,
+                    self._config.dismissed_ics_events,
+                    tz=tz,
+                )
+                target_cal = (
+                    str(calendar_id or "").strip()
+                    or self._config.google_ics_sync_calendar_id
+                    or self._config.google_target_calendar_id
+                    or "primary"
+                )
+                stats = self._google_service.sync_ics_courses(
+                    active_courses,
+                    calendar_id=target_cal,
+                    window_start=sync_start,
+                    window_end=sync_end,
+                    remove_stale=True,
+                )
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        **stats,
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de sync_ics_courses_to_google")
+            return _err(f"Impossible de synchroniser les cours .ics vers Google Calendar : {exc}")
+
+    def create_ics_sync_calendar(self) -> dict[str, Any]:
+        """Crée un sous-calendrier Google dédié `EDT INSA / UPHF (SmartPlanner)` pour synchroniser les cours `.ics`."""
+        try:
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+                cal_info = self._google_service.create_secondary_calendar(
+                    ICS_SYNC_CALENDAR_NAME,
+                    description=ICS_SYNC_CALENDAR_DESCRIPTION,
+                )
+                updated_cfg = self._config.model_copy(
+                    update={"google_ics_sync_calendar_id": cal_info.id}
+                )
+                self._config = self._config_manager.save(updated_cfg)
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "calendar": cal_info.model_dump(mode="json"),
+                        "config": self._config.model_dump(mode="json"),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de create_ics_sync_calendar")
+            return _err(f"Impossible de créer le calendrier dédié EDT : {exc}")
+
+    def sync_all_to_google(self) -> dict[str, Any]:
+        """Pousse tout ce qui est local non synchronisé (tâches placées, événements, récurrents, cours `.ics`) vers Google."""
+        try:
+            with self._lock:
+                if not self._google_service.is_authenticated():
+                    return _err("Connecte d'abord ton compte Google Calendar dans Réglages.")
+
+                tz = self._config.get_zoneinfo()
+                pushed_local = 0
+                updated_locals: list[LocalConfirmedEvent] = []
+                for loc in self._config.local_confirmed_events:
+                    if loc.synced_google:
+                        updated_locals.append(loc)
+                        continue
+                    try:
+                        cal_ev = loc.to_calendar_event(tz)
+                        prop = ValidatedProposedEvent(
+                            title=loc.title,
+                            description=loc.description or "",
+                            start=cal_ev.start,
+                            end=cal_ev.end,
+                            slot_id="LOCAL_SYNC",
+                            original_task=loc.original_task_text or loc.title,
+                            rationale="Synchronisé depuis SmartPlanner.",
+                            category=loc.category or "personnel",
+                            selected=True,
+                        )
+                        created = self._google_service.create_event(
+                            prop,
+                            calendar_id=self._config.google_target_calendar_id,
+                            location=loc.location or None,
+                        )
+                        gid = str(created.get("id") or "").strip() if isinstance(created, dict) else None
+                        updated_locals.append(
+                            loc.model_copy(
+                                update={
+                                    "synced_google": True,
+                                    "google_event_id": gid or None,
+                                    "google_calendar_id": self._config.google_target_calendar_id,
+                                }
+                            )
+                        )
+                        pushed_local += 1
+                    except Exception as exc:
+                        logger.warning("Synchro événement local '%s' ignorée : %s", loc.title, exc)
+                        updated_locals.append(loc)
+
+                if pushed_local > 0:
+                    self._config = self._config_manager.save(
+                        self._config.model_copy(update={"local_confirmed_events": updated_locals})
+                    )
+
+                # Synchroniser aussi les occurrences récurrentes dynamiques à venir
+                now_local = datetime.now(tz)
+                dyn_pushed = 0
+                dyn_candidates = [ev for ev in self._dynamic_events if ev.end > now_local]
+                if dyn_candidates:
+                    to_push = [
+                        ValidatedProposedEvent(
+                            id=ev.id,
+                            title=ev.title,
+                            description=ev.description or "",
+                            start=ev.start,
+                            end=ev.end,
+                            slot_id="DYNAMIC",
+                            original_task=ev.title,
+                            rationale=ev.description or "Récurrent SmartPlanner",
+                            category="dynamic",
+                            selected=True,
+                        )
+                        for ev in dyn_candidates
+                    ]
+                    created_dyn = self._google_service.create_events_batch(
+                        to_push,
+                        calendar_id=self._config.google_target_calendar_id,
+                        only_selected=True,
+                    )
+                    dyn_pushed = len(created_dyn)
+
+                ics_stats = self._auto_sync_ics_courses_best_effort() if self._config.auto_sync_ics_to_google else None
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "pushed_local": pushed_local,
+                        "pushed_dynamic": dyn_pushed,
+                        "ics_sync": ics_stats,
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de sync_all_to_google")
+            return _err(f"Erreur lors de la synchronisation complète Google Calendar : {exc}")
 
     def _find_raw_course_by_dismiss_key(self, key: str, tz: Any) -> CalendarEvent | None:
         """Retrouve l'événement brut correspondant à une clé d'annulation (occurrence ou série) dans `_raw_events`."""
@@ -3371,14 +3770,18 @@ class SmartPlannerBridge:
                     keys_to_remove.add(f"{(target_course.id or '').strip()}|{target_course.start.isoformat()}")
 
                 remaining_keys = [k for k in self._config.dismissed_ics_events if k not in keys_to_remove]
+                remaining_hidden = [k for k in self._config.hidden_dismissed_ics_events if k not in keys_to_remove]
                 updated_cfg = self._config.model_copy(
                     update={
                         "dismissed_ics_events": remaining_keys,
+                        "hidden_dismissed_ics_events": remaining_hidden,
                         "local_confirmed_events": updated_local_events,
                         "todo_tasks": updated_todos,
                     }
                 )
                 self._config = self._config_manager.save(updated_cfg)
+                if self._google_connected and self._config.auto_sync_ics_to_google:
+                    self._auto_sync_ics_courses_best_effort()
 
                 if self._raw_events:
                     base_restored = filter_dismissed_ics_events(self._raw_events, remaining_keys, tz=tz)
@@ -3408,7 +3811,9 @@ class SmartPlannerBridge:
         try:
             with self._lock:
                 prev_count = len(self._config.dismissed_ics_events)
-                updated_cfg = self._config.model_copy(update={"dismissed_ics_events": []})
+                updated_cfg = self._config.model_copy(
+                    update={"dismissed_ics_events": [], "hidden_dismissed_ics_events": []}
+                )
                 self._config = self._config_manager.save(updated_cfg)
                 agenda = self._sync_events_internal()
                 return _ok(
@@ -3456,7 +3861,13 @@ class SmartPlannerBridge:
                         merged_data["constraints"] = c_data
                     elif key == "transport" and isinstance(val, dict):
                         t_data = dict(merged_data.get("transport", {}))
-                        t_data.update(val)
+                        for tk, tv in val.items():
+                            if tk in ("destination_modes", "walk_minutes_by_destination") and isinstance(tv, dict):
+                                sub_map = dict(t_data.get(tk, {}) or {})
+                                sub_map.update(tv)
+                                t_data[tk] = sub_map
+                            else:
+                                t_data[tk] = tv
                         merged_data["transport"] = t_data
                     elif key == "scheduling" and isinstance(val, dict):
                         s_data = dict(merged_data.get("scheduling", {}))

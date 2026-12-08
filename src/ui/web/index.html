@@ -158,7 +158,7 @@
           </button>
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="recurring">
             <span class="quick-menu-title">Récurrent</span>
-            <span class="quick-menu-sub">Créneau permanent (ex. Louanne le lundi)</span>
+            <span class="quick-menu-sub" id="quick-menu-recurring-sub">Créneau permanent (ex. Louanne le lundi)</span>
           </button>
         </div>
       </div>
@@ -227,6 +227,8 @@
               <button class="btn btn-ghost btn-lg" id="btn-toggle-task-options" type="button" aria-expanded="false">+ Plus d'options</button>
               <button class="btn btn-secondary btn-lg" id="btn-add-task" type="button">Ajouter</button>
             </div>
+
+            <div class="examples-bar flexible-activities-bar hidden" id="profile-flexible-activities"></div>
 
             <div class="composer-advanced-drawer hidden" id="task-advanced-drawer">
               <div class="composer-desc-row">
@@ -350,7 +352,7 @@
                 </div>
               </div>
 
-              <div class="examples-bar">
+              <div class="examples-bar" id="task-examples-bar">
                 <span class="examples-label">Exemples :</span>
                 <button class="chip" type="button" data-example="Finir le compte-rendu de TP 1h30 avant jeudi">+ Finir le compte-rendu de TP 1h30 avant jeudi</button>
                 <button class="chip" type="button" data-example="Faire les courses 1h demain en fin d'aprèm">+ Faire les courses 1h demain en fin d'aprèm</button>
@@ -715,7 +717,7 @@
                 <label class="field-label" for="sel-grocery-departure">Point de départ</label>
                 <select id="sel-grocery-departure" class="input input-compact">
                   <option value="auto">Départ auto (fin de cours ou domicile)</option>
-                  <option value="home">Départ : 14 rue Jean Bernier</option>
+                  <option value="home" id="opt-grocery-departure-home">Départ : 14 rue Jean Bernier</option>
                 </select>
               </div>
               <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
@@ -1131,6 +1133,44 @@
                 <label class="field-label">Sous-calendriers Google contenant ton emploi du temps UPHF</label>
                 <div class="subcalendars-box" id="settings-subcalendars"></div>
               </div>
+
+              <div class="field-block">
+                <label class="field-label">Agendas Google personnels à lire (événements, billets de train SNCF…)</label>
+                <div class="subcalendars-box" id="settings-personal-calendars"></div>
+              </div>
+
+              <div class="field-block google-ics-sync-block">
+                <div class="card-head-row" style="align-items: center; margin-bottom: 8px;">
+                  <div>
+                    <label class="field-label" style="margin: 0;">Synchronisation complète Google Calendar / Calendrier Apple</label>
+                    <p class="hint-text" id="settings-apple-cal-hint" style="margin: 2px 0 0;">Pousse tes cours (.ics), tâches placées, événements et récurrents sur Google Calendar pour les retrouver sur iPhone / Calendrier Apple.</p>
+                  </div>
+                  <label class="toggle-control">
+                    <input type="checkbox" id="toggle-auto-sync-ics-google" />
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                    <span class="toggle-label">Synchro auto .ics</span>
+                  </label>
+                </div>
+
+                <div class="form-grid-2" style="margin-bottom: 10px;">
+                  <div class="field">
+                    <label for="sel-ics-sync-calendar">Agenda cible pour les cours .ics</label>
+                    <select id="sel-ics-sync-calendar" class="input">
+                      <option value="primary">Agenda principal (recommandé pour iPhone / Calendrier Apple)</option>
+                    </select>
+                  </div>
+                  <div class="field" style="justify-content: flex-end;">
+                    <div class="btn-group">
+                      <button class="btn btn-secondary btn-sm" id="btn-sync-ics-google" type="button">
+                        <span class="btn-spinner hidden" id="sync-ics-spinner"></span>
+                        <span id="sync-ics-btn-label">Synchroniser mes cours .ics</span>
+                      </button>
+                      <button class="btn btn-ghost btn-sm" id="btn-sync-all-google" type="button">Tout synchroniser</button>
+                      <button class="btn btn-ghost btn-sm" id="btn-create-ics-calendar" type="button">Créer agenda EDT</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="card settings-card" id="card-voice-inbox">
@@ -1215,7 +1255,7 @@
               <div class="card-head-row">
                 <div>
                   <h2>Récurrents</h2>
-                  <p class="card-desc">
+                  <p class="card-desc" id="settings-recurring-desc">
                     Cours permanents ancrés sur ton EDT (ex. <strong>Cours Complétude avec Louanne</strong> chaque lundi après le dernier cours) et habitudes récurrentes.
                   </p>
                 </div>
@@ -1333,11 +1373,11 @@
               <div class="form-grid-3">
                 <div class="field">
                   <label>Adresse du domicile</label>
-                  <div class="readonly-info-pill">14 rue Jean Bernier, Valenciennes</div>
+                  <div class="readonly-info-pill" id="home-address-pill">14 rue Jean Bernier, Valenciennes</div>
                 </div>
                 <div class="field">
                   <label>Temps de trajet campus</label>
-                  <div class="readonly-info-pill">22 min porte-à-porte (9m + 9m tram + 4m)</div>
+                  <div class="readonly-info-pill" id="home-commute-pill">22 min porte-à-porte (9m + 9m tram + 4m)</div>
                 </div>
                 <div class="field">
                   <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
@@ -1384,13 +1424,60 @@
               </div>
 
               <div class="transit-route-box">
-                <span class="transit-step">14 rue Jean Bernier</span>
+                <span class="transit-step" id="transit-step-home">14 rue Jean Bernier</span>
                 <span class="transit-arrow">→</span>
-                <span class="transit-step">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
+                <span class="transit-step" id="transit-step-stop">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
                 <span class="transit-arrow">→</span>
-                <span class="transit-step transit-step-tram">Tram T1 / T2 <strong>(9 min)</strong></span>
+                <span class="transit-step transit-step-tram" id="transit-step-ride">Tram T1 / T2 <strong>(9 min)</strong></span>
                 <span class="transit-arrow">→</span>
-                <span class="transit-step">Campus Mont Houy INSA <strong>(4 min)</strong></span>
+                <span class="transit-step" id="transit-step-campus">Campus Mont Houy INSA <strong>(4 min)</strong></span>
+              </div>
+
+              <div class="form-grid-3 transport-options-grid">
+                <div class="field">
+                  <label for="input-transport-home-address">Domicile semaine</label>
+                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes" />
+                </div>
+                <div class="field">
+                  <label for="sel-transport-commute-mode">Mode de trajet campus</label>
+                  <select id="sel-transport-commute-mode" class="input">
+                    <option value="tram">Tram T1 / T2</option>
+                    <option value="walk">À pied</option>
+                    <option value="auto">Selon la destination (Claudin Le Jeune / Carpeaux)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="input-transport-tram-stop">Arrêt de tram proche</label>
+                  <input type="text" id="input-transport-tram-stop" class="input" placeholder="Ex : Chemin Vert ou Nungesser" />
+                </div>
+              </div>
+
+              <div class="form-grid-2 transport-dest-modes-row hidden" id="transport-dest-modes-row">
+                <div class="field">
+                  <label for="sel-mode-claudin">Vers Claudin Le Jeune</label>
+                  <select id="sel-mode-claudin" class="input">
+                    <option value="tram">En tram (T1 / T2)</option>
+                    <option value="walk">À pied</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="sel-mode-carpeaux">Vers Carpeaux</label>
+                  <select id="sel-mode-carpeaux" class="input">
+                    <option value="walk">À pied</option>
+                    <option value="tram">En tram (T1 / T2)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-grid-2 transport-parents-row">
+                <div class="field">
+                  <label for="input-parents-home-address">Domicile week-end / vacances (parents)</label>
+                  <input type="text" id="input-parents-home-address" class="input" placeholder="Ex : 4 rue Saint-Rémy, 54700 Maidières" />
+                </div>
+                <div class="field">
+                  <label for="input-main-train-route">Trajet train principal (SNCF Connect / Google Calendar)</label>
+                  <input type="text" id="input-main-train-route" class="input" placeholder="Ex : Lille Europe – Lorraine TGV" />
+                </div>
               </div>
 
               <div class="btn-group">
