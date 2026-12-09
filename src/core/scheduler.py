@@ -27,7 +27,11 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
-from src.core.fr_parser import classify_gemini_fallback_reason, parse_french_datetime
+from src.core.fr_parser import (
+    classify_gemini_fallback_reason,
+    is_matteo_gym_text,
+    parse_french_datetime,
+)
 from src.models import (
     AppConfig,
     CalendarEvent,
@@ -1243,14 +1247,18 @@ BASIC_FIT_LOCATION = "Basic-Fit, Avenue Villars, Valenciennes"
 _BASIC_FIT_RE = re.compile(r"\bbasic[\s\-]?fit\b", re.IGNORECASE)
 
 
-def is_basic_fit_text(text: str | None) -> bool:
-    """Détecte si un titre, lieu ou texte concerne une séance Basic-Fit."""
+def is_basic_fit_text(text: str | None, *, include_gym_synonyms: bool = False) -> bool:
+    """Détecte si un titre, lieu ou texte concerne une séance Basic-Fit (ou équivalent salle/muscu chez Mattéo)."""
     if not text:
         return False
-    return bool(_BASIC_FIT_RE.search(str(text)))
+    if _BASIC_FIT_RE.search(str(text)):
+        return True
+    if include_gym_synonyms:
+        return is_matteo_gym_text(text)
+    return False
 
 
-def is_basic_fit_event(ev: CalendarEvent) -> bool:
+def is_basic_fit_event(ev: CalendarEvent, *, include_gym_synonyms: bool = False) -> bool:
     """Retourne True si l'événement est une séance Basic-Fit (hors blocs trajet/contrainte)."""
     if ev.source == EventSource.CONSTRAINT or ev.is_all_day or ev.is_holiday:
         return False
@@ -1259,7 +1267,9 @@ def is_basic_fit_event(ev: CalendarEvent) -> bool:
         return False
     if title_low.startswith("trajet "):
         return False
-    return is_basic_fit_text(ev.title) or is_basic_fit_text(ev.location)
+    return is_basic_fit_text(ev.title, include_gym_synonyms=include_gym_synonyms) or is_basic_fit_text(
+        ev.location, include_gym_synonyms=include_gym_synonyms
+    )
 
 
 def build_basic_fit_commute_events(
@@ -1334,7 +1344,7 @@ def _build_basic_fit_commute_blocks(
     blocks: list[CalendarEvent] = []
     seen_keys: set[tuple[str, str]] = set()
     for idx, ev in enumerate(events):
-        if not is_basic_fit_event(ev):
+        if not is_basic_fit_event(ev, include_gym_synonyms=True):
             continue
         ev_s = ev.start.astimezone(tz)
         ev_e = ev.end.astimezone(tz)
@@ -2412,7 +2422,7 @@ def _is_interval_allowed_for_task(
     needs_home = is_home_required_task(check_text, task=task)
     explicit_weekday = task.preferred_weekday if task is not None else None
 
-    if basic_fit_commute_min > 0 and is_basic_fit_text(check_text):
+    if basic_fit_commute_min > 0 and is_basic_fit_text(check_text, include_gym_synonyms=True):
         bf_delta = timedelta(minutes=basic_fit_commute_min)
         bf_start = start - bf_delta
         bf_end = end + bf_delta
@@ -2582,7 +2592,7 @@ def _find_nearest_relocation(
             effective_sub_s = max(effective_sub_s, day_open)
             effective_sub_e = min(effective_sub_e, day_close)
 
-        if basic_fit_commute_min > 0 and is_basic_fit_text(check_text):
+        if basic_fit_commute_min > 0 and is_basic_fit_text(check_text, include_gym_synonyms=True):
             bf_delta = timedelta(minutes=basic_fit_commute_min)
             effective_sub_s = effective_sub_s + bf_delta
             effective_sub_e = effective_sub_e - bf_delta
@@ -2912,7 +2922,7 @@ def validate_and_repair_proposal(
             )
             if relocated is not None:
                 new_sid, new_start, new_end = relocated
-                if basic_fit_commute_min > 0 and is_basic_fit_text(task_text):
+                if basic_fit_commute_min > 0 and is_basic_fit_text(task_text, include_gym_synonyms=True):
                     bf_delta = timedelta(minutes=basic_fit_commute_min)
                     remaining = _carve_from_remaining(remaining, new_start - bf_delta, new_end + bf_delta)
                 else:
@@ -3061,7 +3071,7 @@ def _estimate_auto_duration(raw_text: str, *, profile_id: str = "default") -> in
     explicit = _extract_duration_from_text(raw_text, default_minutes=0)
     if explicit:
         return explicit
-    if profile_id == "matteo" and is_basic_fit_text(raw_text):
+    if profile_id == "matteo" and is_basic_fit_text(raw_text, include_gym_synonyms=True):
         return BASIC_FIT_DEFAULT_DURATION_MINUTES
     norm = _normalize_text(raw_text or "")
     for minutes, pattern in _AUTO_DURATION_PATTERNS:
@@ -3329,7 +3339,7 @@ def _fallback_deterministic_schedule(
             )
             if relocated is not None:
                 sid, new_start, new_end = relocated
-                if basic_fit_commute_min > 0 and is_basic_fit_text(task.raw_text):
+                if basic_fit_commute_min > 0 and is_basic_fit_text(task.raw_text, include_gym_synonyms=True):
                     bf_delta = timedelta(minutes=basic_fit_commute_min)
                     remaining = _carve_from_remaining(remaining, new_start - bf_delta, new_end + bf_delta)
                 else:
@@ -4273,7 +4283,7 @@ def schedule_task_immediately(
     desired_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, desired_dur))
     bf_commute_min = (
         BASIC_FIT_COMMUTE_MINUTES
-        if config.profile_id == "matteo" and is_basic_fit_text(task.raw_text)
+        if config.profile_id == "matteo" and is_basic_fit_text(task.raw_text, include_gym_synonyms=True)
         else 0
     )
     needed_total_dur = desired_dur + (2 * bf_commute_min)
@@ -4349,7 +4359,7 @@ def generate_schedule_proposal(
     regular_tasks: list[TaskInput] = []
 
     for task_obj in normalized_tasks:
-        parsed_fr = parse_french_datetime(task_obj.raw_text, now=current_now)
+        parsed_fr = parse_french_datetime(task_obj.raw_text, now=current_now, profile_id=config.profile_id)
         if is_party_or_social_task(task_obj.raw_text):
             party_tasks.append(task_obj)
         elif parsed_fr.is_fixed_event and parsed_fr.start is not None and parsed_fr.end is not None:
@@ -4498,13 +4508,24 @@ def generate_schedule_proposal(
             )
     else:
         try:
+            ai_context_notes = list(party_notes)
+            if config.profile_id == "matteo":
+                ai_context_notes.append(
+                    "Profil Mattéo — Activité salle de sport / Basic-Fit (Avenue Villars) : "
+                    "les libellés « Basic-Fit », « aller à la salle de sport », « salle de sport », "
+                    "« aller à la salle », « muscu », « musculation » ou « séance sport » "
+                    "(sans durée explicite) correspondent à une séance de 70 min + 27 min de trajet aller "
+                    "+ 27 min de trajet retour = 124 min totales requises. "
+                    "Ne propose JAMAIS un créneau libre de moins de 124 min pour ces tâches et laisse "
+                    "27 min libres avant le début et 27 min libres après la fin de la séance."
+                )
             raw_proposal = gemini_service.propose_schedule(
                 now=current_now,
                 tasks=regular_tasks,
                 free_slots=free_slots,
                 existing_events=events_with_routines,
                 break_minutes=config.scheduling.default_break_between_tasks_minutes,
-                extra_context_notes=party_notes,
+                extra_context_notes=ai_context_notes,
                 work_intensity=config.work_intensity,
                 cancel_event=cancel_event,
             )

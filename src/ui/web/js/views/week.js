@@ -1125,7 +1125,11 @@
     let activeEndIso = endIso;
     let activeGapDur = Math.max(10, Number(gapDurationMin || 30));
     const isMatteoProfile = Boolean(state.profileUi && state.profileUi.profile_id === "matteo");
-    const isMatteoBasicFit = isMatteoProfile && /\bbasic[\s-]?fit\b/i.test(taskObj.raw_text || "");
+    const isMatteoBasicFit =
+      isMatteoProfile
+      && /\b(?:basic[\s-]?fit|salle\s+de\s+sport|aller\s+[àa]\s+la\s+salle|muscu(?:lation)?|s[ée]ance\s+(?:de\s+)?sport)\b/i.test(
+        taskObj.raw_text || ""
+      );
     const bfCommuteMin = isMatteoBasicFit ? 27 : 0;
     const rawTaskDur = getTaskRemainingDuration(taskObj);
     const taskDur = isMatteoBasicFit && !taskObj.duration_minutes && !taskObj.remaining_minutes ? 70 : rawTaskDur;

@@ -1581,7 +1581,7 @@ class SmartPlannerBridge:
     ) -> list[LocalConfirmedEvent]:
         """Pour le profil Mattéo, synchronise les trajets aller/retour Basic-Fit (27 min) sur Google Calendar
         si connecté et retourne les LocalConfirmedEvent associés."""
-        if self._config.profile_id != "matteo" or not is_basic_fit_text(title):
+        if self._config.profile_id != "matteo" or not is_basic_fit_text(title, include_gym_synonyms=True):
             return []
         if not (self._google_service.is_authenticated() and self._config.auto_sync_to_google):
             return []
@@ -1847,7 +1847,7 @@ class SmartPlannerBridge:
             with self._lock:
                 tz = self._config.get_zoneinfo()
                 now_local = datetime.now(tz)
-                parsed = parse_french_datetime(raw_text, now=now_local)
+                parsed = parse_french_datetime(raw_text, now=now_local, profile_id=self._config.profile_id)
 
                 if parsed.is_fixed_event and parsed.start is not None and parsed.end is not None:
                     start_dt = parsed.start.astimezone(tz)
@@ -2011,7 +2011,10 @@ class SmartPlannerBridge:
                 if not title:
                     return _err("Tâche introuvable.")
 
-                is_matteo_basic_fit = self._config.profile_id == "matteo" and is_basic_fit_text(title)
+                is_matteo_basic_fit = (
+                    self._config.profile_id == "matteo"
+                    and is_basic_fit_text(title, include_gym_synonyms=True)
+                )
                 if is_matteo_basic_fit and not has_explicit_task_dur:
                     task_total_dur = BASIC_FIT_DEFAULT_DURATION_MINUTES
 
@@ -2272,7 +2275,7 @@ class SmartPlannerBridge:
         )
         if (
             self._config.profile_id == "matteo"
-            and is_basic_fit_text(target_title)
+            and is_basic_fit_text(target_title, include_gym_synonyms=True)
             and not is_target_commute
         ):
             s_dt: datetime | None = None
@@ -3133,7 +3136,12 @@ class SmartPlannerBridge:
                     start_dt = start_dt.replace(tzinfo=tz)
                 if end_dt is not None and end_dt.tzinfo is None:
                     end_dt = end_dt.replace(tzinfo=tz)
-                if start_dt is not None and end_dt is None and self._config.profile_id == "matteo" and is_basic_fit_text(clean_title):
+                if (
+                    start_dt is not None
+                    and end_dt is None
+                    and self._config.profile_id == "matteo"
+                    and is_basic_fit_text(clean_title, include_gym_synonyms=True)
+                ):
                     end_dt = start_dt + timedelta(minutes=BASIC_FIT_DEFAULT_DURATION_MINUTES)
                 if start_dt is not None and end_dt is not None and end_dt <= start_dt:
                     end_dt = end_dt + timedelta(days=1)

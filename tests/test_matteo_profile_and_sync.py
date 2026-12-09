@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from src.config_manager import ConfigManager
+from src.core.fr_parser import is_matteo_gym_text, parse_french_datetime
 from src.core.scheduler import (
     BASIC_FIT_COMMUTE_MINUTES,
     BASIC_FIT_DEFAULT_DURATION_MINUTES,
@@ -18,6 +19,7 @@ from src.core.scheduler import (
     build_constraint_blocks,
     compute_free_gaps,
     compute_ics_dismissal_key,
+    generate_schedule_proposal,
     is_basic_fit_text,
     is_in_matteo_closure_period,
     is_lorraine_bound_train,
@@ -1410,3 +1412,135 @@ def test_pre_train_tram_calculation_from_chemin_vert_and_from_campus_with_margin
     )
     for g in gaps:
         assert not (g.start < _dt(2026, 12, 11, 16, 25) and g.end > _dt(2026, 12, 11, 15, 57))
+
+
+# ---------------------------------------------------------------------------
+# 10. Synonymes salle de sport / muscu -> Basic-Fit (70 min + 27 min A/R = 124 min)
+#     sur profil Mattéo uniquement (fr_parser, scheduler et prompt IA Gemini/Ollama)
+# ---------------------------------------------------------------------------
+
+
+def test_matteo_gym_synonyms_fr_parser_scheduler_and_ai_prompt_only_for_matteo() -> None:
+    now = _dt(2026, 12, 9, 9, 0)
+    phrases = (
+        "aller à la salle de sport",
+        "salle de sport",
+        "aller à la salle",
+        "muscu",
+        "musculation",
+        "séance sport",
+    )
+
+    for phrase in phrases:
+        assert is_matteo_gym_text(phrase) is True
+        assert is_basic_fit_text(phrase, include_gym_synonyms=True) is True
+        # Profil Mattéo : 70 min automatiques dans fr_parser et scheduler
+        parsed_m = parse_french_datetime(phrase, now=now, profile_id="matteo")
+        assert parsed_m.duration_minutes == 70, f"Échec fr_parser Mattéo pour {phrase!r}"
+        assert _estimate_auto_duration(phrase, profile_id="matteo") == 70
+
+        # Profil Chloé (default) : inchangé (pas de 70 min forcés)
+        parsed_c = parse_french_datetime(phrase, now=now, profile_id="default")
+        assert parsed_c.duration_minutes is None, f"Profil default altéré pour {phrase!r}"
+        assert _estimate_auto_duration(phrase, profile_id="default") != 70
+
+    # Durée explicite respectée même sur Mattéo
+    assert parse_french_datetime("muscu 45 min", now=now, profile_id="matteo").duration_minutes is None
+    assert _estimate_auto_duration("muscu 45 min", profile_id="matteo") == 45
+
+    # Événement fixe avec heure simple : 70 min chez Mattéo, 60 min chez Chloé
+    fixed_m = parse_french_datetime("aller à la salle de sport demain à 17h", now=now, profile_id="matteo")
+    fixed_c = parse_french_datetime("aller à la salle de sport demain à 17h", now=now, profile_id="default")
+    assert fixed_m.is_fixed_event is True and fixed_m.duration_minutes == 70
+    assert fixed_c.is_fixed_event is True and fixed_c.duration_minutes == 60
+
+    # Trajets aller/retour 27 min générés pour "Aller à la salle de sport" sur Mattéo, PAS sur Chloé
+    matteo_cfg = build_profile_config("matteo")
+    chloe_cfg = AppConfig()
+    gym_ev = CalendarEvent(
+        id="gym-ev-1",
+        title="Aller à la salle de sport",
+        start=_dt(2026, 12, 9, 17, 0),
+        end=_dt(2026, 12, 9, 18, 10),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+    m_blocks = build_constraint_blocks(
+        events=[gym_ev],
+        window_start=_dt(2026, 12, 9, 0, 0),
+        window_end=_dt(2026, 12, 10, 0, 0),
+        config=matteo_cfg,
+    )
+    bf_commutes = [b for b in m_blocks if "basicfit" in b.id]
+    assert len(bf_commutes) == 2
+    assert {b.duration_minutes for b in bf_commutes} == {27}
+
+    c_blocks = build_constraint_blocks(
+        events=[gym_ev],
+        window_start=_dt(2026, 12, 9, 0, 0),
+        window_end=_dt(2026, 12, 10, 0, 0),
+        config=chloe_cfg,
+    )
+    assert not any("basicfit" in b.id for b in c_blocks)
+
+    # Planification locale : saute un trou de 90 min (< 124 min) et place la séance de 70 min dans un créneau >= 124 min
+    busy_morning = CalendarEvent(
+        id="busy-1",
+        title="Réunion",
+        start=_dt(2026, 12, 9, 10, 30),
+        end=_dt(2026, 12, 9, 12, 0),
+        source=EventSource.GOOGLE_PERSONAL,
+    )
+    res_local = generate_schedule_proposal(
+        tasks=[TaskInput(raw_text="aller à la salle de sport")],
+        events=[busy_morning],
+        config=matteo_cfg,
+        now=_dt(2026, 12, 9, 9, 0),
+        force_local=True,
+    )
+    assert len(res_local.proposed_events) == 1
+    placed = res_local.proposed_events[0]
+    assert placed.duration_minutes == 70
+    # Ne peut pas être dans le créneau 09:00-10:30 (90 min < 124 min requis)
+    assert placed.start >= _dt(2026, 12, 9, 13, 30)
+
+    # Contexte envoyé à l'IA (Ollama / Gemini) : inclut explicitement la règle 124 min chez Mattéo, absent chez Chloé
+    captured_matteo: dict[str, object] = {}
+
+    def _capture_matteo(**kwargs):
+        captured_matteo["notes"] = list(kwargs.get("extra_context_notes") or [])
+        raise GeminiServiceError("stop")
+
+    from src.services.gemini_service import GeminiServiceError
+
+    fake_ai_m = MagicMock(spec=GeminiSchedulerService)
+    fake_ai_m.propose_schedule.side_effect = _capture_matteo
+    generate_schedule_proposal(
+        tasks=[TaskInput(raw_text="aller à la salle de sport")],
+        events=[],
+        config=matteo_cfg,
+        gemini_service=fake_ai_m,
+        now=now,
+    )
+    joined_m = "\n".join(str(n) for n in captured_matteo.get("notes", []))
+    assert "124 min" in joined_m
+    assert "70 min" in joined_m
+    assert "27 min" in joined_m
+    assert "aller à la salle de sport" in joined_m
+
+    captured_chloe: dict[str, object] = {}
+
+    def _capture_chloe(**kwargs):
+        captured_chloe["notes"] = list(kwargs.get("extra_context_notes") or [])
+        raise GeminiServiceError("stop")
+
+    fake_ai_c = MagicMock(spec=GeminiSchedulerService)
+    fake_ai_c.propose_schedule.side_effect = _capture_chloe
+    generate_schedule_proposal(
+        tasks=[TaskInput(raw_text="aller à la salle de sport")],
+        events=[],
+        config=chloe_cfg,
+        gemini_service=fake_ai_c,
+        now=now,
+    )
+    joined_c = "\n".join(str(n) for n in captured_chloe.get("notes", []))
+    assert "124 min" not in joined_c
