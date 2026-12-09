@@ -99,6 +99,7 @@ from src.services.google_calendar import (
 )
 from src.services.google_tasks_sync import GoogleTasksSync
 from src.services.ics_service import ICSService
+from src.services.ollama_service import OllamaClient, RECOMMENDED_OLLAMA_MODELS
 from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.bridge")
@@ -293,12 +294,28 @@ class SmartPlannerBridge:
     # Helpers internes (préfixés `_` pour ne pas être exposés à JS)
     # ------------------------------------------------------------------
 
+    def _build_ollama_client(
+        self,
+        *,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> OllamaClient:
+        ollama_cfg = self._config.ollama
+        return OllamaClient(
+            base_url=base_url if base_url is not None else ollama_cfg.base_url,
+            model=model if model is not None else ollama_cfg.model,
+            timeout_seconds=timeout_seconds if timeout_seconds is not None else ollama_cfg.timeout_seconds,
+        )
+
     def _build_gemini_service(self) -> GeminiSchedulerService:
         if self._custom_gemini_service is not None:
             return self._custom_gemini_service
         return GeminiSchedulerService(
             api_key=self._config_manager.get_effective_gemini_api_key(self._config),
             model=self._config.gemini_model,
+            ai_provider=self._config.ai_provider,
+            ollama_client=self._build_ollama_client(),
         )
 
     def _build_scheduler(self) -> SmartScheduler:
@@ -4250,6 +4267,10 @@ class SmartPlannerBridge:
                         id_data = dict(merged_data.get("user_identity", {}))
                         id_data.update(val)
                         merged_data["user_identity"] = id_data
+                    elif key == "ollama" and isinstance(val, dict):
+                        ol_data = dict(merged_data.get("ollama", {}))
+                        ol_data.update(val)
+                        merged_data["ollama"] = ol_data
                     elif key == "ui_theme":
                         merged_data["ui_theme"] = val
                         if "theme_preset" not in config_dict:
@@ -4280,6 +4301,25 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de save_settings")
             return _err(f"Vérifie les valeurs saisies : {exc}")
+
+    def check_ollama_status(
+        self,
+        base_url: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Vérifie la disponibilité du serveur local Ollama et des modèles installés."""
+        try:
+            with self._lock:
+                client = self._build_ollama_client(
+                    base_url=base_url if base_url else None,
+                    model=model if model else None,
+                )
+            health = client.check_health()
+            health["recommended_models"] = list(RECOMMENDED_OLLAMA_MODELS)
+            return _ok(health)
+        except Exception as exc:
+            logger.exception("Erreur lors de check_ollama_status")
+            return _err(f"Impossible de vérifier Ollama : {exc}")
 
     def restore_default_gemini_key(self) -> dict[str, Any]:
         """Restaure la clé API Gemini embarquée par défaut."""

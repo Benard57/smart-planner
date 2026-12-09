@@ -161,6 +161,7 @@
     handleDisconnectGoogle,
     handleImportLocalIcs,
     handleRestoreDefaultKey,
+    handleTestOllama,
   } = SP.views.settings;
   const {
     closeGlobalQuickMenu,
@@ -755,10 +756,15 @@
       $("btn-settings-quick-louanne").addEventListener("click", handleAddPresetLouanne);
     }
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
+    if ($("btn-test-ollama")) {
+      $("btn-test-ollama").addEventListener("click", handleTestOllama);
+    }
     $("btn-save-settings").addEventListener("click", () => handleSaveSettings({ auto: false }));
 
     // Enregistrement automatique des réglages (selects, toggles, cases à cocher, champs texte)
     [
+      "sel-ai-provider",
+      "input-ollama-timeout",
       "sel-sleep-start",
       "sel-sleep-end",
       "sel-lunch-start",
@@ -804,6 +810,8 @@
     [
       "input-ics-url",
       "input-gemini-key",
+      "input-ollama-url",
+      "input-ollama-model",
       "input-party-keywords",
       "input-transport-home-address",
       "input-transport-tram-stop",

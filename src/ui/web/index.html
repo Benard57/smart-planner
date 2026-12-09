@@ -1506,6 +1506,55 @@
 
           <!-- Sous-onglet 5 : IA -->
           <div class="subtab-pane settings-subtab-pane" id="settings-pane-ai" role="tabpanel" hidden>
+            <div class="card settings-card" id="card-ai-provider">
+              <div class="card-head-row">
+                <div>
+                  <h2>Moteur IA &amp; Ollama local</h2>
+                  <p class="card-desc">Choisis entre Gemini, un modèle local Ollama (7B–14B) ou une cascade avec repli automatique. Le calcul des créneaux libres, trajets et contraintes reste toujours 100 % déterministe.</p>
+                </div>
+                <span class="pill pill-commute" id="settings-ollama-badge">Non testé</span>
+              </div>
+
+              <div class="form-grid-4">
+                <div class="field">
+                  <label for="sel-ai-provider">Mode IA</label>
+                  <select id="sel-ai-provider" class="input">
+                    <option value="gemini">Gemini (Cloud)</option>
+                    <option value="gemini_then_ollama">Gemini → repli Ollama local</option>
+                    <option value="ollama_then_gemini">Ollama local → repli Gemini</option>
+                    <option value="ollama">Ollama local uniquement</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="input-ollama-url">URL Ollama locale</label>
+                  <input type="url" id="input-ollama-url" class="input" placeholder="http://127.0.0.1:11434" value="http://127.0.0.1:11434" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="input-ollama-model">Modèle local (7B–14B)</label>
+                  <input type="text" id="input-ollama-model" class="input" list="ollama-model-suggestions" placeholder="qwen2.5:7b" value="qwen2.5:7b" autocomplete="off" />
+                  <datalist id="ollama-model-suggestions">
+                    <option value="qwen2.5:7b"></option>
+                    <option value="qwen2.5:14b"></option>
+                    <option value="llama3.1:8b"></option>
+                    <option value="mistral-nemo:12b"></option>
+                    <option value="gemma2:9b"></option>
+                  </datalist>
+                </div>
+                <div class="field">
+                  <label for="input-ollama-timeout">Timeout local (sec)</label>
+                  <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" />
+                </div>
+              </div>
+
+              <div class="btn-group" style="margin-top: 12px;">
+                <button class="btn btn-secondary btn-sm" id="btn-test-ollama" type="button">
+                  <span class="btn-spinner hidden" id="ollama-test-spinner"></span>
+                  <span>Tester la connexion Ollama</span>
+                </button>
+              </div>
+              <p class="hint-text" id="settings-ollama-status">Si Ollama est arrêté ou dépasse le timeout, SmartPlanner bascule automatiquement sur le placement local déterministe.</p>
+            </div>
+
             <div class="card settings-card">
               <div class="card-head-row">
                 <div>

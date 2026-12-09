@@ -194,14 +194,29 @@ class GeminiSchedulerService:
         model: str = DEFAULT_GEMINI_MODEL,
         *,
         client: Any | None = None,
+        ai_provider: str = "gemini",
+        ollama_client: Any | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self._model = resolve_gemini_model(model)
         self._client = client
+        raw_provider = str(ai_provider or "gemini").strip().lower()
+        self._ai_provider = (
+            raw_provider
+            if raw_provider in ("gemini", "ollama", "gemini_then_ollama", "ollama_then_gemini")
+            else "gemini"
+        )
+        self._ollama_client = ollama_client
 
     @property
     def model(self) -> str:
+        if self._ai_provider == "ollama" and self._ollama_client is not None:
+            return getattr(self._ollama_client, "model", self._model)
         return self._model
+
+    @property
+    def ai_provider(self) -> str:
+        return self._ai_provider
 
     def _get_client(self) -> Any:
         if self._client is not None:
@@ -330,7 +345,108 @@ class GeminiSchedulerService:
         candidates.sort(key=_rank_key)
         return candidates
 
+    def _call_ollama_json(
+        self,
+        *,
+        system_instruction: str,
+        prompt: str,
+        schema_cls: type[Any],
+        temperature: float = 0.1,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        """Délègue la génération structurée au client local Ollama."""
+        if self._ollama_client is None:
+            raise GeminiResponseError("Ollama local n'est pas configuré.")
+        return self._ollama_client.generate_structured_json(
+            system_instruction=system_instruction,
+            prompt=prompt,
+            schema_cls=schema_cls,
+            temperature=temperature,
+            cancel_event=cancel_event,
+        )
+
     def _call_gemini_json(
+        self,
+        *,
+        system_instruction: str,
+        prompt: str,
+        schema_cls: type[Any],
+        temperature: float = 0.1,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
+        """Route la génération JSON structurée selon `ai_provider` (Gemini, Ollama ou cascade)."""
+        if cancel_event is not None and cancel_event.is_set():
+            raise GeminiResponseError("Planification IA annulée par l'utilisatrice (mode rapide).")
+
+        if self._ai_provider == "ollama":
+            return self._call_ollama_json(
+                system_instruction=system_instruction,
+                prompt=prompt,
+                schema_cls=schema_cls,
+                temperature=temperature,
+                cancel_event=cancel_event,
+            )
+
+        if self._ai_provider == "ollama_then_gemini":
+            ollama_exc: Exception | None = None
+            try:
+                return self._call_ollama_json(
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    schema_cls=schema_cls,
+                    temperature=temperature,
+                    cancel_event=cancel_event,
+                )
+            except GeminiServiceError as exc:
+                ollama_exc = exc
+                if cancel_event is not None and cancel_event.is_set():
+                    raise
+                logger.warning("Ollama indisponible/invalide (%s) — repli automatique vers Gemini.", exc)
+            try:
+                return self._call_gemini_cloud_json(
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    schema_cls=schema_cls,
+                    temperature=temperature,
+                    cancel_event=cancel_event,
+                )
+            except GeminiServiceError:
+                if ollama_exc is not None and not self._api_key and self._client is None:
+                    raise ollama_exc
+                raise
+
+        if self._ai_provider == "gemini_then_ollama":
+            try:
+                return self._call_gemini_cloud_json(
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    schema_cls=schema_cls,
+                    temperature=temperature,
+                    cancel_event=cancel_event,
+                )
+            except GeminiServiceError as gemini_exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise
+                if self._ollama_client is None:
+                    raise
+                logger.warning("Gemini indisponible (%s) — repli automatique vers Ollama local.", gemini_exc)
+                return self._call_ollama_json(
+                    system_instruction=system_instruction,
+                    prompt=prompt,
+                    schema_cls=schema_cls,
+                    temperature=temperature,
+                    cancel_event=cancel_event,
+                )
+
+        return self._call_gemini_cloud_json(
+            system_instruction=system_instruction,
+            prompt=prompt,
+            schema_cls=schema_cls,
+            temperature=temperature,
+            cancel_event=cancel_event,
+        )
+
+    def _call_gemini_cloud_json(
         self,
         *,
         system_instruction: str,

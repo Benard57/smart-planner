@@ -270,11 +270,19 @@ def parse_french_datetime(raw_text: str, *, now: datetime) -> ParsedFrenchInput:
 
 
 def classify_gemini_fallback_reason(error_or_reason: str | Exception) -> str:
-    """Transforme une erreur Gemini brute en diagnostic court et transparent pour l'utilisatrice."""
+    """Transforme une erreur Gemini/Ollama brute en diagnostic court et transparent pour l'utilisatrice."""
     raw = str(error_or_reason or "").strip()
     low = raw.lower()
     if not raw or low in ("mode_instantane", "annule"):
         return "Mode rapide local demandé"
+    if "ollama" in low:
+        if any(k in low for k in ("timeout", "timed out", "délai", "delai")):
+            return "Ollama trop lent (timeout) — placement local utilisé"
+        if any(k in low for k in ("introuvable", "not found", "404")):
+            return "Modèle Ollama introuvable — lancez ollama pull"
+        if any(k in low for k in ("mal form", "non conforme", "json", "vide")):
+            return "Réponse Ollama invalide — placement local utilisé"
+        return "Ollama indisponible (service local arrêté)"
     if any(k in low for k in ("api_key", "api key", "clé api", "cle api", "missingapikey", "401", "403", "invalid_argument", "permission_denied")):
         return "Clé API manquante ou invalide"
     if any(k in low for k in ("429", "quota", "resource_exhausted", "rate limit", "too many requests")):

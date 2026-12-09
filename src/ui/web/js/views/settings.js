@@ -244,7 +244,15 @@
     }
 
     $("input-gemini-key").value = cfg.gemini_api_key || "";
-    $("settings-model-badge").textContent = cfg.gemini_model || "gemini-3.5-flash-lite";
+    const aiProvider = cfg.ai_provider || "gemini";
+    const ollamaCfg = cfg.ollama || {};
+    if ($("sel-ai-provider")) $("sel-ai-provider").value = aiProvider;
+    if ($("input-ollama-url")) $("input-ollama-url").value = ollamaCfg.base_url || "http://127.0.0.1:11434";
+    if ($("input-ollama-model")) $("input-ollama-model").value = ollamaCfg.model || "qwen2.5:7b";
+    if ($("input-ollama-timeout")) $("input-ollama-timeout").value = String(ollamaCfg.timeout_seconds ?? 20);
+    $("settings-model-badge").textContent = aiProvider === "ollama"
+      ? `Ollama · ${ollamaCfg.model || "qwen2.5:7b"}`
+      : (cfg.gemini_model || "gemini-3.5-flash-lite");
 
     state.uiTheme = cfg.ui_theme || cfg.theme_preset || "night-bordeaux";
     state.themePreset = state.uiTheme;
@@ -777,6 +785,12 @@
         google_ics_sync_calendar_id: ($("sel-ics-sync-calendar") && $("sel-ics-sync-calendar").value) || "primary",
         auto_sync_ics_to_google: Boolean($("toggle-auto-sync-ics-google") && $("toggle-auto-sync-ics-google").checked),
         gemini_api_key: $("input-gemini-key").value.trim(),
+        ai_provider: ($("sel-ai-provider") ? $("sel-ai-provider").value : "gemini") || "gemini",
+        ollama: {
+          base_url: ($("input-ollama-url") ? $("input-ollama-url").value.trim() : "") || "http://127.0.0.1:11434",
+          model: ($("input-ollama-model") ? $("input-ollama-model").value.trim() : "") || "qwen2.5:7b",
+          timeout_seconds: Math.max(5, Math.min(120, parseFloat($("input-ollama-timeout") ? $("input-ollama-timeout").value : "20") || 20)),
+        },
         course_start_grace_minutes: parseInt($("input-course-grace").value || "5", 10),
         constraints: {
           sleep_start: $("sel-sleep-start").value,
@@ -1036,6 +1050,51 @@
     }
   }
 
+  function renderOllamaStatus(health) {
+    const badge = $("settings-ollama-badge");
+    const statusEl = $("settings-ollama-status");
+    if (!badge || !statusEl || !health) return;
+    if (health.available && health.model_installed) {
+      badge.className = "pill pill-ai";
+      badge.textContent = "Ollama prêt ✓";
+      const count = Array.isArray(health.models) ? health.models.length : 0;
+      statusEl.textContent = `Connecté sur ${health.base_url} · Modèle « ${health.configured_model} » disponible (${count} modèle${count > 1 ? "s" : ""} installé${count > 1 ? "s" : ""}).`;
+    } else if (health.available) {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Modèle manquant";
+      statusEl.textContent = health.error || `Modèle « ${health.configured_model} » absent sur ${health.base_url}.`;
+    } else {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Ollama arrêté";
+      statusEl.textContent = health.error || `Serveur Ollama inaccessible sur ${health.base_url}. Repli déterministe actif.`;
+    }
+  }
+
+  async function handleTestOllama() {
+    const btn = $("btn-test-ollama");
+    const spinner = $("ollama-test-spinner");
+    const url = ($("input-ollama-url") ? $("input-ollama-url").value.trim() : "") || "http://127.0.0.1:11434";
+    const model = ($("input-ollama-model") ? $("input-ollama-model").value.trim() : "") || "qwen2.5:7b";
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+    try {
+      const health = await callApi("check_ollama_status", url, model);
+      renderOllamaStatus(health);
+      if (health.available && health.model_installed) {
+        showToast(`Ollama prêt avec « ${health.configured_model} » !`, "success", 3200);
+      } else if (health.available) {
+        showToast(health.error || "Modèle Ollama non installé.", "warn", 4500);
+      } else {
+        showToast(health.error || "Serveur Ollama non détecté.", "warn", 4500);
+      }
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (spinner) spinner.classList.add("hidden");
+    }
+  }
+
   async function handleRestoreDefaultKey() {
     try {
       const data = await callApi("restore_default_gemini_key");
@@ -1083,6 +1142,8 @@
     handleDisconnectGoogle,
     handleImportLocalIcs,
     handleRestoreDefaultKey,
+    renderOllamaStatus,
+    handleTestOllama,
   };
 
   sp.views = sp.views || {};

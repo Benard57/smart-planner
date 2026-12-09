@@ -4691,10 +4691,23 @@ class SmartScheduler:
         else:
             merged_events = list(events)
 
-        gemini = self._gemini_service or GeminiSchedulerService(
-            api_key=self._config.gemini_api_key,
-            model=self._config.gemini_model,
-        )
+        if self._gemini_service is not None:
+            gemini = self._gemini_service
+        else:
+            from src.services.ollama_service import OllamaClient
+
+            ollama_cfg = self._config.ollama
+            ollama_client = OllamaClient(
+                base_url=ollama_cfg.base_url,
+                model=ollama_cfg.model,
+                timeout_seconds=ollama_cfg.timeout_seconds,
+            )
+            gemini = GeminiSchedulerService(
+                api_key=self._config.gemini_api_key,
+                model=self._config.gemini_model,
+                ai_provider=self._config.ai_provider,
+                ollama_client=ollama_client,
+            )
         return generate_schedule_proposal(
             tasks=tasks,
             events=merged_events,

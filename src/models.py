@@ -1541,6 +1541,33 @@ class MobileInboxItem(BaseModel):
         return f"{int(h):02d}:{int(m):02d}"
 
 
+AIProviderMode = Literal["gemini", "ollama", "gemini_then_ollama", "ollama_then_gemini"]
+
+
+class OllamaConfig(BaseModel):
+    """Configuration du moteur IA local Ollama (modèle compact 7B–14B)."""
+
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen2.5:7b"
+    timeout_seconds: Annotated[float, Field(ge=2.0, le=120.0)] = 20.0
+
+    @field_validator("base_url")
+    @classmethod
+    def _clean_base_url(cls, value: str) -> str:
+        cleaned = str(value or "").strip().rstrip("/")
+        if not cleaned:
+            return "http://127.0.0.1:11434"
+        if not cleaned.startswith(("http://", "https://")):
+            cleaned = f"http://{cleaned}"
+        return cleaned
+
+    @field_validator("model")
+    @classmethod
+    def _clean_model(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        return cleaned or "qwen2.5:7b"
+
+
 class AppConfig(BaseModel):
     """Configuration complète de SmartPlanner enregistrée dans `config.json`."""
 
@@ -1560,6 +1587,8 @@ class AppConfig(BaseModel):
     gemini_api_key: str = ""
     gemini_api_key_overridden: bool = False
     gemini_model: str = "gemini-3.5-flash-lite"
+    ai_provider: AIProviderMode = "gemini"
+    ollama: OllamaConfig = Field(default_factory=OllamaConfig)
     course_start_grace_minutes: Annotated[int, Field(ge=0, le=30)] = 5
     constraints: ConstraintsConfig = Field(default_factory=ConstraintsConfig)
     transport: TransportConfig = Field(default_factory=TransportConfig)
@@ -1597,6 +1626,13 @@ class AppConfig(BaseModel):
                 seen_ids.add(rule.id)
                 combined.append(rule)
         return combined
+
+    @field_validator("ai_provider", mode="before")
+    @classmethod
+    def _validate_ai_provider(cls, value: object) -> str:
+        raw = str(value or "").strip().lower()
+        valid = {"gemini", "ollama", "gemini_then_ollama", "ollama_then_gemini"}
+        return raw if raw in valid else "gemini"
 
     @field_validator("work_intensity", mode="before")
     @classmethod
