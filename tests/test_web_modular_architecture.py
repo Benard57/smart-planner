@@ -79,6 +79,7 @@ def test_all_web_js_files_pass_node_syntax_check() -> None:
             ["node", "--check", str(js_file)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         assert res.returncode == 0, f"Erreur syntaxique JS dans {js_file}: {res.stderr}"
@@ -141,6 +142,7 @@ console.log(JSON.stringify({
         ["node", "-e", script, str(WEB_DIR)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     out = json.loads(res.stdout)
@@ -232,6 +234,7 @@ console.log(JSON.stringify({
         ["node", "-e", script, str(WEB_DIR)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     out = json.loads(res.stdout)
@@ -306,6 +309,7 @@ console.log(JSON.stringify({
         ["node", "-e", script, str(WEB_DIR)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     out = json.loads(res.stdout)
@@ -350,6 +354,7 @@ console.log(JSON.stringify({
         ["node", "-e", script, str(WEB_DIR)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     out = json.loads(res.stdout)
