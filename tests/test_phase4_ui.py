@@ -56,7 +56,7 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
 
     html_text = index_path.read_text(encoding="utf-8")
     css_text = css_path.read_text(encoding="utf-8")
-    js_text = js_path.read_text(encoding="utf-8")
+    js_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(index_path.parent.rglob("*.js")))
 
     parser = _SimpleHTMLValidator()
     parser.feed(html_text)
@@ -576,7 +576,7 @@ def test_bridge_android_voice_inbox_detection_creation_import_and_cleanup(tmp_pa
 
     # 1. Vérifier les éléments UI pour SmartPlanner Inbox dans index.html et app.js
     index_html = get_web_index_path().read_text(encoding="utf-8")
-    app_js = (get_web_index_path().parent / "app.js").read_text(encoding="utf-8")
+    app_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(get_web_index_path().parent.rglob("*.js")))
     assert "card-voice-inbox" in index_html
     assert "btn-create-voice-inbox" in index_html
     assert "SmartPlanner Inbox" in index_html
@@ -725,7 +725,7 @@ def test_v1_full_ui_integrity_and_edt_auto_import_on_startup_and_refresh(
 
     index_path = get_web_index_path()
     html = index_path.read_text(encoding="utf-8")
-    js = (index_path.parent / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(index_path.parent.rglob("*.js")))
 
     all_html_ids = re.findall(r'id="([^"]+)"', html)
     html_ids = set(all_html_ids)

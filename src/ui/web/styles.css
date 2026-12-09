@@ -5002,3 +5002,57 @@ select.input {
   opacity: 0.85;
   line-height: 1.35;
 }
+
+/* États vides guidés & actions claires sur Tâches (variables de thème uniquement) */
+.empty-state-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.empty-state-desc {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 440px;
+}
+
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.task-item {
+  border: 1px solid var(--border);
+}
+
+.task-item.is-editing {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.task-edit-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-actions {
+  gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+
+  .toast {
+    transition-duration: 0.01ms !important;
+  }
+}

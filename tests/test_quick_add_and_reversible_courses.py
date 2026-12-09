@@ -92,7 +92,7 @@ def test_single_course_cancel_exposes_dismissed_item_and_restores_louanne_locall
 def test_global_quick_add_has_eight_entries_and_unified_cancel_vocabulary() -> None:
     web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
     html = (web_dir / "index.html").read_text(encoding="utf-8")
-    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
 
     # Bouton + Ajouter visible en .btn-primary + 8 entrées dans #global-quick-menu
     assert "+ Ajouter" in html
@@ -291,8 +291,9 @@ def test_restore_course_recalculates_commutes_rules_and_asks_on_placed_task_conf
     assert any(it["title"] == "TD IoT" for it in mon_keep["items"])
     assert any(it["title"] == "Réviser IoT" for it in mon_keep["items"])
 
-    # 6. Vérifier le toast 8s « Cours annulé · » + « Annuler » et la modale de choix dans app.js
-    js_text = (Path(__file__).resolve().parents[1] / "src" / "ui" / "web" / "app.js").read_text(encoding="utf-8")
+    # 6. Vérifier le toast 8s « Cours annulé · » + « Annuler » et la modale de choix dans le frontend JS
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
+    js_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
     assert '"Cours annulé ·"' in js_text
     assert "8000" in js_text
     assert "La remettre dans la liste ou garder les deux ?" in js_text
@@ -393,8 +394,9 @@ def test_stable_ics_uid_date_key_survives_reimport_restart_and_series_cancel(tmp
     assert all("iot" not in it["title"].lower() for it in ag3["days"][0]["items"])
     assert all("iot" not in it["title"].lower() for it in ag3["days"][2]["items"])
 
-    # 4. Menu "⋯" dans app.js propose bien les 2 options
-    js_text = (Path(__file__).resolve().parents[1] / "src" / "ui" / "web" / "app.js").read_text(encoding="utf-8")
+    # 4. Menu "⋯" dans le frontend JS propose bien les 2 options
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
+    js_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
     assert "Annuler cette séance" in js_text
     assert "Annuler toutes les séances de ce cours" in js_text
 
@@ -403,7 +405,7 @@ def test_unified_cancel_vocabulary_and_settings_dismissed_courses_list(tmp_path:
     """Point 4 : vocabulaire unique 'Annuler ce cours' et liste détaillée 'Cours annulés (N)' + 'Tout rétablir' dans Réglages."""
     web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
     html = (web_dir / "index.html").read_text(encoding="utf-8")
-    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
 
     assert "Cours annulés (0)" in html
     assert 'id="settings-dismissed-courses-panel"' in html
@@ -454,7 +456,7 @@ def test_week_dismissed_courses_separated_and_masquer_contained(tmp_path: Path) 
     """Profil Chloé (default) : les cours annulés ne chevauchent pas la timeline active (tâches/trajets)
     et le bouton 'Masquer' reste aligné et contenu dans la carte sans déborder."""
     web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
-    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
     css = (web_dir / "styles.css").read_text(encoding="utf-8")
 
     # 1. Rendu Semaine : les cours annulés sont rendus dans la section dédiée `.day-dismissed-section`

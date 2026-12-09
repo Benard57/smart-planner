@@ -236,6 +236,6 @@ def test_week_free_gaps_labels_include_time_range_and_empty_days_show_free_day(t
     # Vérifier le style pointillé cliquable dans styles.css et le formateur dans app.js
     web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
     css = (web_dir / "styles.css").read_text(encoding="utf-8")
-    js = (web_dir / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
     assert "border: 1px dashed var(--border-strong);" in css
     assert "function formatFreeGapLabel(" in js
