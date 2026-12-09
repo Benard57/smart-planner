@@ -97,6 +97,8 @@
   --radius-control: 8px;
   --radius-pill: 8px;
   --ease: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 [data-theme="jungle-brass"] {
@@ -338,6 +340,8 @@ html, body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -417,6 +421,13 @@ textarea:disabled {
 input[type="date"],
 input[type="time"] {
   color-scheme: dark;
+}
+
+[data-theme="botanical-cream"] input[type="date"],
+[data-theme="botanical-cream"] input[type="time"],
+[data-theme="matcha-bone"] input[type="date"],
+[data-theme="matcha-bone"] input[type="time"] {
+  color-scheme: light;
 }
 
 [data-theme="botanical-cream"] input[type="date"],
@@ -614,13 +625,13 @@ input[type="color"] {
 }
 
 .status-dot.ok {
-  background: var(--ai);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.65);
+  background: var(--routine);
+  box-shadow: 0 0 0 3px var(--routine-bg);
 }
 
 .status-dot.warn {
-  background: var(--commute);
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.55);
+  background: var(--dynamic);
+  box-shadow: 0 0 0 3px var(--dynamic-bg);
 }
 
 .status-title {
@@ -715,16 +726,17 @@ input[type="color"] {
 }
 
 .page-header h1 {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 700;
-  line-height: 1.22;
-  letter-spacing: -0.02em;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
   color: var(--text-primary);
 }
 
 .page-subtitle {
-  margin-top: 3px;
+  margin-top: 4px;
   font-size: 13.5px;
+  line-height: 1.48;
   color: var(--text-secondary);
 }
 
@@ -754,7 +766,7 @@ input[type="color"] {
   font-family: inherit;
   font-size: 13.5px;
   outline: none;
-  transition: border-color var(--ease), box-shadow var(--ease);
+  transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .input-lg {
@@ -763,11 +775,17 @@ input[type="color"] {
 }
 
 .input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-secondary);
+  opacity: 0.72;
+}
+
+.input:hover:not(:disabled):not(:focus) {
+  border-color: var(--text-muted);
 }
 
 .input:focus {
   border-color: var(--accent);
+  background-color: var(--bg-surface);
   box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
@@ -789,11 +807,11 @@ select.input {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--ease), border-color var(--ease), color var(--ease), transform 90ms ease, opacity var(--ease);
+  transition: background 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 110ms var(--ease-out), opacity 150ms var(--ease-out);
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .btn:disabled {
@@ -864,7 +882,8 @@ select.input {
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.24);
+  background: var(--danger-bg);
+  border-color: var(--danger);
 }
 
 .btn-course-soft {
@@ -874,7 +893,8 @@ select.input {
 }
 
 .btn-course-soft:hover:not(:disabled) {
-  background: rgba(59, 130, 246, 0.24);
+  background: var(--course-bg);
+  border-color: var(--course);
 }
 
 /* Bouton final "Valider et ajouter à mon Google Agenda" : sobre -> Indigo */
@@ -2503,15 +2523,15 @@ select.input {
 }
 
 .task-meta-badge.heavy {
-  background: rgba(244, 63, 94, 0.14);
-  border-color: rgba(244, 63, 94, 0.35);
-  color: #FDA4AF;
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .task-meta-badge.light {
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #6EE7B7;
+  background: var(--routine-bg);
+  border-color: var(--routine-border);
+  color: var(--routine-text);
 }
 
 .pill-routine {
@@ -2637,7 +2657,11 @@ select.input {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.routine-day-btn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .routine-day-btn.is-today {
@@ -2645,9 +2669,9 @@ select.input {
 }
 
 .routine-day-btn.done {
-  background: rgba(16, 185, 129, 0.22);
-  border-color: #10B981;
-  color: #6EE7B7;
+  background: var(--routine-bg);
+  border-color: var(--routine-border);
+  color: var(--routine-text);
 }
 
 .routine-day-btn.off-target {
@@ -5047,12 +5071,218 @@ select.input {
   gap: 6px;
 }
 
+/* ==================== APPLE DESIGN CRAFT, PROFONDEUR & STABILITÉ ==================== */
+
+@keyframes apple-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes apple-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Stabilité de mise en page (zéro saut horizontal à l'apparition des scrollbars) */
+.panel-scroll,
+.settings-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* Hiérarchie typographique & alignement tabulaire */
+.panel-header h2,
+.card h2 {
+  letter-spacing: -0.015em;
+  line-height: 1.28;
+}
+
+.field-label,
+.task-opt-label,
+.today-section-label,
+.examples-label {
+  letter-spacing: 0.02em;
+}
+
+.subtab-count,
+.week-nav-label,
+.week-dismissed-count,
+.task-index,
+.event-time,
+.overview-event-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+/* États vides guidés : surface discrète, lisible et actionnable */
+.empty-state {
+  padding: 18px 16px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border-strong);
+  gap: 8px;
+}
+
+#proposals-list-container .empty-state {
+  padding: 14px 16px;
+}
+
+/* Robustesse aux contenus longs (break-ui) */
+.task-item {
+  align-items: flex-start;
+  padding: 11px 13px;
+}
+
+.task-index {
+  margin-top: 1px;
+}
+
+.task-text,
+.overview-todo-main,
+.proposal-body,
+.quick-menu-title,
+.quick-menu-sub {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.subtab-count,
+.overview-todo-primary-cta,
+.proposal-check {
+  flex-shrink: 0;
+}
+
+/* Réactivité tactile immédiate sur tous les contrôles interactifs */
+.nav-item,
+.chip,
+.dur-pill,
+.icon-btn,
+.quick-menu-item,
+.deadline-opt,
+.free-slot-pick-btn {
+  transition: background 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 110ms var(--ease-out);
+}
+
+.chip:active:not(:disabled),
+.dur-pill:active:not(:disabled),
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.nav-item:active:not(:disabled),
+.quick-menu-item:active:not(:disabled),
+.deadline-opt:active:not(:disabled),
+.free-slot-pick-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.icon-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+}
+
+/* Matériaux translucides & animations ancrées à l'origine */
+.quick-modal-backdrop {
+  backdrop-filter: blur(8px) saturate(135%);
+}
+
+.quick-modal {
+  transform-origin: center;
+  animation: apple-modal-in 200ms var(--ease-out);
+  border-color: var(--border-strong);
+}
+
+.quick-add-menu {
+  transform-origin: top right;
+  backdrop-filter: blur(16px) saturate(140%);
+  animation: apple-popover-in 160ms var(--ease-out);
+}
+
+.deadline-popover {
+  transform-origin: top right;
+  backdrop-filter: blur(14px) saturate(140%);
+  animation: apple-popover-in 150ms var(--ease-out);
+}
+
+.free-slot-popover {
+  transform-origin: top left;
+  backdrop-filter: blur(16px) saturate(140%);
+  animation: apple-popover-in 160ms var(--ease-out);
+}
+
+.toast {
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .btn:active:not(:disabled) {
+  .btn:active:not(:disabled),
+  .chip:active:not(:disabled),
+  .dur-pill:active:not(:disabled),
+  .icon-btn:active:not(:disabled),
+  .nav-item:active:not(:disabled),
+  .quick-menu-item:active:not(:disabled),
+  .deadline-opt:active:not(:disabled),
+  .free-slot-pick-btn:active:not(:disabled),
+  .routine-day-btn:active:not(:disabled) {
     transform: none;
   }
 
+  .quick-modal,
+  .quick-add-menu,
+  .deadline-popover,
+  .free-slot-popover,
   .toast {
+    animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .view {
+    transform: none !important;
+    transition: opacity 120ms ease, visibility 0s !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .quick-modal-backdrop,
+  .quick-add-menu,
+  .deadline-popover,
+  .free-slot-popover,
+  .toast {
+    backdrop-filter: none;
+  }
+
+  .quick-add-menu,
+  .deadline-popover,
+  .free-slot-popover,
+  .quick-modal {
+    background: var(--bg-card);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .card,
+  .task-item,
+  .input,
+  .btn-secondary,
+  .empty-state {
+    border-color: var(--border-strong);
+  }
+
+  .quick-modal-backdrop,
+  .quick-add-menu,
+  .deadline-popover,
+  .free-slot-popover,
+  .toast {
+    backdrop-filter: none;
   }
 }

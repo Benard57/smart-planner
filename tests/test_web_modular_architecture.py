@@ -362,3 +362,31 @@ console.log(JSON.stringify({
     assert out["hasDismissCourse"] is True
     assert out["hasOpenQuickModal"] is True
     assert out["hasCloseQuickModal"] is True
+
+
+def test_apple_design_css_craft_accessibility_and_zero_hardcoded_colors() -> None:
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Classes & variables de thème existantes strictement conservées
+    for token in (".btn-primary", ".btn-secondary", ".btn-ghost", ".tab", "--ease-out", "font-optical-sizing: auto"):
+        assert token in css, f"Token CSS manquant : {token}"
+
+    # 2. Zéro `transition: all` (Emil Kowalski / performance GPU)
+    assert re.search(r"transition\s*:\s*all\b", css) is None
+
+    # 3. Stabilité layout & accessibilité Apple Design
+    assert "scrollbar-gutter: stable;" in css
+    assert "color-scheme: light;" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert "@media (prefers-reduced-transparency: reduce)" in css
+    assert "@media (prefers-contrast: more)" in css
+    assert "transform-origin: top right;" in css
+    assert "transform-origin: top left;" in css
+
+    # 4. Zéro couleur en dur dans toute la section Apple Design & États vides guidés
+    marker = "/* États vides guidés & actions claires sur Tâches"
+    idx = css.find(marker)
+    assert idx != -1
+    tail_css = css[idx:]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b", tail_css) is None, "Couleur hex en dur détectée dans la section Apple Design !"
+    assert re.search(r"\brgba?\s*\(", tail_css) is None, "Couleur rgb/rgba en dur détectée dans la section Apple Design !"
