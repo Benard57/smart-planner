@@ -362,7 +362,9 @@ class SmartPlannerBridge:
             }
             return self._tasks_api_status
 
-        merged = merge_remote_tasks(list(self._config.todo_tasks), remote)
+        local_before = list(self._config.todo_tasks)
+        merged = merge_remote_tasks(local_before, remote)
+        catchup = client.push_local_catchup(local_before, remote)
         prev_dump = [t.model_dump(mode="json") for t in self._config.todo_tasks]
         next_dump = [t.model_dump(mode="json") for t in merged]
         if prev_dump != next_dump:
@@ -373,7 +375,7 @@ class SmartPlannerBridge:
             "available": True,
             "auth_ok": True,
             "base_url": client.base_url,
-            "tasks_count": len(remote),
+            "tasks_count": len(remote) + catchup.get("created", 0),
             "error": "",
         }
         return self._tasks_api_status
@@ -4449,12 +4451,15 @@ class SmartPlannerBridge:
                 remote = client.list_tasks()
                 if remote is not None:
                     with self._lock:
-                        merged = merge_remote_tasks(list(self._config.todo_tasks), remote)
+                        local_before = list(self._config.todo_tasks)
+                        merged = merge_remote_tasks(local_before, remote)
+                        catchup = client.push_local_catchup(local_before, remote)
                         prev_dump = [t.model_dump(mode="json") for t in self._config.todo_tasks]
                         next_dump = [t.model_dump(mode="json") for t in merged]
                         if prev_dump != next_dump:
                             updated_cfg = self._config.model_copy(update={"todo_tasks": merged})
                             self._config = self._config_manager.save(updated_cfg)
+                        health["tasks_count"] = len(remote) + catchup.get("created", 0)
                         health["todo_tasks"] = [t.model_dump(mode="json") for t in self._config.todo_tasks]
             with self._lock:
                 self._tasks_api_status = {

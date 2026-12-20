@@ -250,7 +250,7 @@
     if ($("input-ollama-url")) $("input-ollama-url").value = ollamaCfg.base_url || "http://127.0.0.1:11434";
     if ($("input-ollama-model")) $("input-ollama-model").value = ollamaCfg.model || "qwen2.5:7b";
     if ($("input-ollama-timeout")) $("input-ollama-timeout").value = String(ollamaCfg.timeout_seconds ?? 20);
-    if ($("input-tasks-api-url")) $("input-tasks-api-url").value = cfg.tasks_api_url || "https://nickel-ronald-browsing-heart.trycloudflare.com";
+    if ($("input-tasks-api-url")) $("input-tasks-api-url").value = cfg.tasks_api_url || "";
     if ($("input-tasks-api-token")) $("input-tasks-api-token").value = cfg.tasks_api_token || "";
     $("settings-model-badge").textContent = aiProvider === "ollama"
       ? `Ollama · ${ollamaCfg.model || "qwen2.5:7b"}`
@@ -793,7 +793,7 @@
           model: ($("input-ollama-model") ? $("input-ollama-model").value.trim() : "") || "qwen2.5:7b",
           timeout_seconds: Math.max(5, Math.min(120, parseFloat($("input-ollama-timeout") ? $("input-ollama-timeout").value : "20") || 20)),
         },
-        tasks_api_url: ($("input-tasks-api-url") ? $("input-tasks-api-url").value.trim() : "") || "https://nickel-ronald-browsing-heart.trycloudflare.com",
+        tasks_api_url: normalizeTasksApiUrl($("input-tasks-api-url") ? $("input-tasks-api-url").value : ""),
         tasks_api_token: ($("input-tasks-api-token") ? $("input-tasks-api-token").value.trim() : ""),
         course_start_grace_minutes: parseInt($("input-course-grace").value || "5", 10),
         constraints: {
@@ -825,6 +825,9 @@
 
       const data = await callApi("save_settings", payload);
       state.config = data.config;
+      if ($("input-tasks-api-url") && data.config) {
+        $("input-tasks-api-url").value = data.config.tasks_api_url || "";
+      }
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderTransportSummary();
       renderTransvillesStatus();
@@ -1099,6 +1102,13 @@
     }
   }
 
+  function normalizeTasksApiUrl(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!cleaned) return "";
+    const withScheme = cleaned.includes("://") ? cleaned : `http://${cleaned}`;
+    return withScheme.replace(/\/+$/, "");
+  }
+
   function renderTasksApiStatus(status) {
     const badge = $("settings-tasks-api-badge");
     const statusEl = $("settings-tasks-api-status");
@@ -1122,7 +1132,8 @@
   async function handleTestTasksApi() {
     const btn = $("btn-test-tasks-api");
     const spinner = $("tasks-api-test-spinner");
-    const url = ($("input-tasks-api-url") ? $("input-tasks-api-url").value.trim() : "") || "https://nickel-ronald-browsing-heart.trycloudflare.com";
+    const url = normalizeTasksApiUrl($("input-tasks-api-url") ? $("input-tasks-api-url").value : "");
+    if ($("input-tasks-api-url") && url) $("input-tasks-api-url").value = url;
     const token = ($("input-tasks-api-token") ? $("input-tasks-api-token").value.trim() : "");
     if (btn) btn.disabled = true;
     if (spinner) spinner.classList.remove("hidden");

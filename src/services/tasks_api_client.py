@@ -21,8 +21,18 @@ from src.models import TaskInput
 
 logger = logging.getLogger("smartplanner.tasks_api")
 
-DEFAULT_TASKS_API_URL = "https://nickel-ronald-browsing-heart.trycloudflare.com"
+DEFAULT_TASKS_API_URL = ""
 DEFAULT_TASKS_API_TIMEOUT = 2.5
+
+
+def normalize_tasks_api_url(raw: str | None) -> str:
+    """Normalise une URL d'API tâches (trim, ajout schéma http:// si absent, retrait slash final)."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    if "://" not in cleaned:
+        cleaned = f"http://{cleaned}"
+    return cleaned.rstrip("/")
 
 _IMPORTANCE_TO_PRIO = {"high": "P1", "normal": "P2", "low": "P3"}
 _PRIO_TO_IMPORTANCE = {"P0": "high", "P1": "high", "P2": "normal", "P3": "low"}
@@ -126,10 +136,20 @@ def merge_remote_tasks(local: list[TaskInput], remote_items: list[dict[str, Any]
         norm = _normalize_text(remote_task.raw_text)
         if remote_task.id in by_id:
             idx = by_id[remote_task.id]
+            local_task = merged[idx]
+            if local_task.completed and not remote_task.completed:
+                remote_task = remote_task.model_copy(
+                    update={"completed": True, "status": "done", "remaining_minutes": 0}
+                )
             merged[idx] = remote_task
             by_norm[norm] = idx
         elif norm and norm in by_norm:
             idx = by_norm[norm]
+            local_task = merged[idx]
+            if local_task.completed and not remote_task.completed:
+                remote_task = remote_task.model_copy(
+                    update={"completed": True, "status": "done", "remaining_minutes": 0}
+                )
             merged[idx] = remote_task
             by_id[remote_task.id] = idx
         else:
@@ -154,7 +174,7 @@ class TasksApiClient:
         env_token = os.environ.get("SMARTPLANNER_TASKS_API_TOKEN", "").strip()
 
         raw_url = (base_url if base_url is not None else env_url) or ""
-        self.base_url = raw_url.strip().rstrip("/")
+        self.base_url = normalize_tasks_api_url(raw_url)
         self.api_token = (api_token if api_token is not None else env_token).strip()
         self.timeout = max(0.5, float(timeout))
 
@@ -341,3 +361,48 @@ class TasksApiClient:
 
         result["synced"] = result["errors"] == 0
         return result
+
+    def push_local_catchup(
+        self,
+        local_tasks: list[TaskInput],
+        remote_items: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        """Rattrape vers l'API les tâches créées ou terminées hors ligne."""
+        stats = {"created": 0, "updated": 0, "errors": 0}
+        if not self.base_url:
+            return stats
+
+        remote_by_id: dict[str, dict[str, Any]] = {}
+        remote_by_norm: dict[str, dict[str, Any]] = {}
+        for item in remote_items:
+            if not isinstance(item, dict):
+                continue
+            rid = str(item.get("id") or "").strip()
+            rtext = str(item.get("raw_text") or item.get("title") or item.get("task") or "").strip()
+            rnorm = _normalize_text(rtext)
+            if rid:
+                remote_by_id[rid] = item
+            if rnorm:
+                remote_by_norm[rnorm] = item
+
+        for task in local_tasks:
+            tnorm = _normalize_text(task.raw_text)
+            matched = remote_by_id.get(task.id) or (remote_by_norm.get(tnorm) if tnorm else None)
+            if matched is None:
+                res = self.create_task(task)
+                if res is not None:
+                    stats["created"] += 1
+                else:
+                    stats["errors"] += 1
+            elif task.completed and not bool(matched.get("completed", False)):
+                target_id = str(matched.get("id") or task.id).strip()
+                res = self.patch_task(
+                    target_id,
+                    {"completed": True, "status": "done", "remaining_minutes": 0},
+                )
+                if res is not None:
+                    stats["updated"] += 1
+                else:
+                    stats["errors"] += 1
+
+        return stats

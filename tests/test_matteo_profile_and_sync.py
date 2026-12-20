@@ -389,8 +389,9 @@ def test_bridge_pushes_updates_and_deletes_events_on_google_and_hides_dismissed_
     fake_google.sync_ics_courses.return_value = {"created": 1, "updated": 0, "deleted": 0, "skipped": 0, "calendar_id": "primary"}
 
     ics_svc = ICSService(data_dir=data_dir)
-    tomorrow = (datetime.now(PARIS) + timedelta(days=1)).date()
-    d_str = tomorrow.strftime("%Y%m%d")
+    today = datetime.now(PARIS).date()
+    course_day = today if today.weekday() == 6 else (today + timedelta(days=1))
+    d_str = course_day.strftime("%Y%m%d")
     ics_svc.cache_path.write_bytes(
         f"""BEGIN:VCALENDAR
 VERSION:2.0

@@ -1590,8 +1590,18 @@ class AppConfig(BaseModel):
     gemini_model: str = "gemini-3.5-flash-lite"
     ai_provider: AIProviderMode = "gemini"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
-    tasks_api_url: str = "https://nickel-ronald-browsing-heart.trycloudflare.com"
+    tasks_api_url: str = ""
     tasks_api_token: str = ""
+
+    @field_validator("tasks_api_url", mode="before")
+    @classmethod
+    def _normalize_tasks_api_url(cls, value: Any) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            return ""
+        if "://" not in cleaned:
+            cleaned = f"http://{cleaned}"
+        return cleaned.rstrip("/")
     course_start_grace_minutes: Annotated[int, Field(ge=0, le=30)] = 5
     constraints: ConstraintsConfig = Field(default_factory=ConstraintsConfig)
     transport: TransportConfig = Field(default_factory=TransportConfig)
