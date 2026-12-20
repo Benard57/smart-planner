@@ -1555,6 +1555,35 @@
               <p class="hint-text" id="settings-ollama-status">Si Ollama est arrêté ou dépasse le timeout, SmartPlanner bascule automatiquement sur le placement local déterministe.</p>
             </div>
 
+            <div class="card settings-card" id="card-tasks-api">
+              <div class="card-head-row">
+                <div>
+                  <h2>Synchronisation des tâches (API serveur)</h2>
+                  <p class="card-desc">Centralise tes tâches en temps réel entre PC fixe, PC portable et iPhone (n8n) avec repli silencieux sur le cache local si hors ligne.</p>
+                </div>
+                <span class="pill pill-commute" id="settings-tasks-api-badge">Non testé</span>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="input-tasks-api-url">URL API tâches</label>
+                  <input type="url" id="input-tasks-api-url" class="input" placeholder="https://nickel-ronald-browsing-heart.trycloudflare.com" value="https://nickel-ronald-browsing-heart.trycloudflare.com" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="input-tasks-api-token">Token Bearer (API_TOKEN)</label>
+                  <input type="password" id="input-tasks-api-token" class="input" placeholder="Colle le token du serveur…" autocomplete="off" />
+                </div>
+              </div>
+
+              <div class="btn-group" style="margin-top: 12px;">
+                <button class="btn btn-secondary btn-sm" id="btn-test-tasks-api" type="button">
+                  <span class="btn-spinner hidden" id="tasks-api-test-spinner"></span>
+                  <span>Tester &amp; synchroniser</span>
+                </button>
+              </div>
+              <p class="hint-text" id="settings-tasks-api-status">En cas d'indisponibilité réseau, les tâches restent enregistrées localement dans config.json.</p>
+            </div>
+
             <div class="card settings-card">
               <div class="card-head-row">
                 <div>

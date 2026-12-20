@@ -89,7 +89,7 @@ from src.services.gemini_service import (
     classify_mobile_capture_local,
     merge_grocery_items,
 )
-from src.paths import get_app_data_dir, normalize_profile_id
+from src.paths import get_app_data_dir, get_default_tasks_api_token, normalize_profile_id
 from src.profiles import get_available_profiles, get_profile_ui_metadata
 from src.services.google_calendar import (
     GoogleCalendarService,
@@ -100,6 +100,7 @@ from src.services.google_calendar import (
 from src.services.google_tasks_sync import GoogleTasksSync
 from src.services.ics_service import ICSService
 from src.services.ollama_service import OllamaClient, RECOMMENDED_OLLAMA_MODELS
+from src.services.tasks_api_client import TasksApiClient, merge_remote_tasks
 from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.bridge")
@@ -208,9 +209,18 @@ class SmartPlannerBridge:
         booking_automation: BookingAutomationService | None = None,
         drive_automation: DriveAutomationService | None = None,
         tasks_sync: GoogleTasksSync | None = None,
+        tasks_api_client: TasksApiClient | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._window: Any | None = None
+        self._custom_tasks_api_client = tasks_api_client
+        self._tasks_api_status: dict[str, Any] = {
+            "available": False,
+            "auth_ok": False,
+            "base_url": "",
+            "tasks_count": 0,
+            "error": "",
+        }
         self._explicit_data_dir = Path(data_dir) if data_dir is not None else None
         self._profile = normalize_profile_id(profile) if profile is not None else "default"
         self._prompt_profile_on_launch = bool(prompt_profile_on_launch)
@@ -307,6 +317,90 @@ class SmartPlannerBridge:
             model=model if model is not None else ollama_cfg.model,
             timeout_seconds=timeout_seconds if timeout_seconds is not None else ollama_cfg.timeout_seconds,
         )
+
+    def _build_tasks_api_client(
+        self,
+        *,
+        base_url: str | None = None,
+        api_token: str | None = None,
+    ) -> TasksApiClient:
+        if self._custom_tasks_api_client is not None and base_url is None and api_token is None:
+            return self._custom_tasks_api_client
+        effective_token = (
+            api_token
+            if api_token is not None
+            else (self._config.tasks_api_token or get_default_tasks_api_token())
+        )
+        return TasksApiClient(
+            base_url=base_url if base_url is not None else self._config.tasks_api_url,
+            api_token=effective_token,
+        )
+
+    def _should_auto_sync_tasks_api(self) -> bool:
+        if self._custom_tasks_api_client is not None:
+            return True
+        if not (self._config.tasks_api_url or "").strip():
+            return False
+        # Évite les appels réseau parasites dans les tests unitaires isolés (tmp_path sans token)
+        if self._explicit_data_dir is not None and not (self._config.tasks_api_token or "").strip():
+            return False
+        return True
+
+    def _sync_tasks_from_api_internal(self) -> dict[str, Any]:
+        """Fusionne les tâches distantes dans `self._config.todo_tasks` avec repli silencieux."""
+        if not self._should_auto_sync_tasks_api():
+            return self._tasks_api_status
+        client = self._build_tasks_api_client()
+        remote = client.list_tasks()
+        if remote is None:
+            self._tasks_api_status = {
+                "available": False,
+                "auth_ok": False,
+                "base_url": client.base_url,
+                "tasks_count": len(self._config.todo_tasks),
+                "error": "API hors ligne ou token invalide (cache local actif).",
+            }
+            return self._tasks_api_status
+
+        merged = merge_remote_tasks(list(self._config.todo_tasks), remote)
+        prev_dump = [t.model_dump(mode="json") for t in self._config.todo_tasks]
+        next_dump = [t.model_dump(mode="json") for t in merged]
+        if prev_dump != next_dump:
+            updated_cfg = self._config.model_copy(update={"todo_tasks": merged})
+            self._config = self._config_manager.save(updated_cfg)
+
+        self._tasks_api_status = {
+            "available": True,
+            "auth_ok": True,
+            "base_url": client.base_url,
+            "tasks_count": len(remote),
+            "error": "",
+        }
+        return self._tasks_api_status
+
+    def _push_tasks_diff_to_api(self, previous: list[TaskInput], current: list[TaskInput]) -> dict[str, Any]:
+        """Pousse le diff local vers l'API sans jamais bloquer ni lever d'erreur."""
+        if not self._should_auto_sync_tasks_api():
+            return {"synced": False, "created": 0, "updated": 0, "deleted": 0, "errors": 0}
+        client = self._build_tasks_api_client()
+        res = client.sync_diff(previous, current)
+        if res.get("synced"):
+            self._tasks_api_status = {
+                "available": True,
+                "auth_ok": True,
+                "base_url": client.base_url,
+                "tasks_count": len(current),
+                "error": "",
+            }
+        elif res.get("errors", 0) > 0:
+            self._tasks_api_status = {
+                "available": False,
+                "auth_ok": False,
+                "base_url": client.base_url,
+                "tasks_count": len(current),
+                "error": "API hors ligne : tâches enregistrées localement.",
+            }
+        return res
 
     def _build_gemini_service(self) -> GeminiSchedulerService:
         if self._custom_gemini_service is not None:
@@ -1110,6 +1204,12 @@ class SmartPlannerBridge:
         try:
             with self._lock:
                 self._config = self._config_manager.load()
+                if not self._config.tasks_api_token and self._explicit_data_dir is None:
+                    default_tasks_token = get_default_tasks_api_token()
+                    if default_tasks_token:
+                        self._config = self._config.model_copy(update={"tasks_api_token": default_tasks_token})
+                if not fast_boot:
+                    self._sync_tasks_from_api_internal()
                 auto_imported = self._check_auto_import_ics()
                 agenda = (
                     self._load_cached_events_internal()
@@ -1146,6 +1246,7 @@ class SmartPlannerBridge:
                         "routines": agenda["routines"],
                         "last_reset_date": agenda["last_reset_date"],
                         "grocery_items": agenda["grocery_items"],
+                        "tasks_api_status": dict(self._tasks_api_status),
                         "agenda": agenda,
                     }
                 )
@@ -2471,11 +2572,12 @@ class SmartPlannerBridge:
 
                 title = loc_target.title if loc_target is not None else ev_target.title  # type: ignore[union-attr]
                 linked_tid = loc_target.task_id if loc_target is not None else None
+                prev_todos = list(self._config.todo_tasks)
                 updated_todos = [
                     t.model_copy(update={"completed": True, "status": "done", "remaining_minutes": 0})
                     if ((linked_tid and t.id == linked_tid) or t.raw_text.strip().lower() == title.strip().lower())
                     else t
-                    for t in self._config.todo_tasks
+                    for t in prev_todos
                 ]
                 self._config = self._config_manager.save(
                     self._config.model_copy(
@@ -2485,6 +2587,7 @@ class SmartPlannerBridge:
                         }
                     )
                 )
+                self._push_tasks_diff_to_api(prev_todos, list(self._config.todo_tasks))
                 agenda = self._build_agenda_payload()
                 return _ok(
                     {
@@ -4329,6 +4432,43 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de check_ollama_status")
             return _err(f"Impossible de vérifier Ollama : {exc}")
 
+    def check_tasks_api_status(
+        self,
+        base_url: str | None = None,
+        api_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Vérifie la connexion à l'API centralisée des tâches et synchronise si joignable."""
+        try:
+            with self._lock:
+                client = self._build_tasks_api_client(
+                    base_url=base_url if base_url is not None else None,
+                    api_token=api_token if api_token is not None else None,
+                )
+            health = client.check_health()
+            if health.get("available") and health.get("auth_ok"):
+                remote = client.list_tasks()
+                if remote is not None:
+                    with self._lock:
+                        merged = merge_remote_tasks(list(self._config.todo_tasks), remote)
+                        prev_dump = [t.model_dump(mode="json") for t in self._config.todo_tasks]
+                        next_dump = [t.model_dump(mode="json") for t in merged]
+                        if prev_dump != next_dump:
+                            updated_cfg = self._config.model_copy(update={"todo_tasks": merged})
+                            self._config = self._config_manager.save(updated_cfg)
+                        health["todo_tasks"] = [t.model_dump(mode="json") for t in self._config.todo_tasks]
+            with self._lock:
+                self._tasks_api_status = {
+                    "available": bool(health.get("available")),
+                    "auth_ok": bool(health.get("auth_ok")),
+                    "base_url": str(health.get("base_url") or ""),
+                    "tasks_count": int(health.get("tasks_count", 0) or 0),
+                    "error": str(health.get("error") or ""),
+                }
+            return _ok(health)
+        except Exception as exc:
+            logger.exception("Erreur lors de check_tasks_api_status")
+            return _err(f"Impossible de vérifier l'API des tâches : {exc}")
+
     def restore_default_gemini_key(self) -> dict[str, Any]:
         """Restaure la clé API Gemini embarquée par défaut."""
         try:
@@ -4527,11 +4667,15 @@ class SmartPlannerBridge:
                 return _err("Liste de tâches invalide.")
             parsed_tasks, _ = self._parse_tasks_payload(tasks_list)
             with self._lock:
+                previous_tasks = list(self._config.todo_tasks)
                 updated_cfg = self._config.model_copy(update={"todo_tasks": parsed_tasks})
                 self._config = self._config_manager.save(updated_cfg)
+                api_sync = self._push_tasks_diff_to_api(previous_tasks, list(self._config.todo_tasks))
                 return _ok(
                     {
                         "todo_tasks": [t.model_dump(mode="json") for t in self._config.todo_tasks],
+                        "tasks_api_sync": api_sync,
+                        "tasks_api_status": dict(self._tasks_api_status),
                     }
                 )
         except Exception as exc:
@@ -4586,11 +4730,13 @@ class SmartPlannerBridge:
                     return _err("Idée introuvable.")
                 new_task = TaskInput(raw_text=match.text)
                 remaining_ideas = [n for n in self._config.idea_notes if n.id != target]
-                updated_tasks = [*list(self._config.todo_tasks), new_task]
+                prev_tasks = list(self._config.todo_tasks)
+                updated_tasks = [*prev_tasks, new_task]
                 updated_cfg = self._config.model_copy(
                     update={"idea_notes": remaining_ideas, "todo_tasks": updated_tasks}
                 )
                 self._config = self._config_manager.save(updated_cfg)
+                self._push_tasks_diff_to_api(prev_tasks, list(self._config.todo_tasks))
                 return _ok(
                     {
                         "task": new_task.model_dump(mode="json"),

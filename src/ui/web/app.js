@@ -162,6 +162,8 @@
     handleImportLocalIcs,
     handleRestoreDefaultKey,
     handleTestOllama,
+    renderTasksApiStatus,
+    handleTestTasksApi,
   } = SP.views.settings;
   const {
     closeGlobalQuickMenu,
@@ -758,6 +760,9 @@
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
     if ($("btn-test-ollama")) {
       $("btn-test-ollama").addEventListener("click", handleTestOllama);
+    }
+    if ($("btn-test-tasks-api")) {
+      $("btn-test-tasks-api").addEventListener("click", handleTestTasksApi);
     }
     $("btn-save-settings").addEventListener("click", () => handleSaveSettings({ auto: false }));
 
@@ -1599,6 +1604,9 @@
         applyAgendaPayload(initData.agenda);
       }
       populateSettingsForm(state.config);
+      if (initData.tasks_api_status && initData.tasks_api_status.base_url) {
+        renderTasksApiStatus(initData.tasks_api_status);
+      }
       applyProfileUi();
       renderGroceryQuickAdds();
       restoreAllSubtabs();

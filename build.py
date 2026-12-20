@@ -21,7 +21,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.paths import get_default_gemini_api_key  # noqa: E402
+from src.paths import get_default_gemini_api_key, get_default_tasks_api_token  # noqa: E402
 
 SPEC_FILE = ROOT_DIR / "SmartPlanner.spec"
 EMBEDDED_SECRETS_FILE = ROOT_DIR / "src" / "_embedded_secrets.py"
@@ -29,12 +29,14 @@ CREDENTIALS_FILE = ROOT_DIR / "credentials.json"
 ICON_FILE = ROOT_DIR / "assets" / "icon.ico"
 WEB_INDEX_FILE = ROOT_DIR / "src" / "ui" / "web" / "index.html"
 DIST_EXE = ROOT_DIR / "dist" / "SmartPlanner.exe"
+DIST_ONEDIR_EXE = ROOT_DIR / "dist" / "SmartPlanner" / "SmartPlanner.exe"
 
 
-def _write_embedded_secrets(api_key: str) -> None:
+def _write_embedded_secrets(api_key: str, tasks_api_token: str = "") -> None:
     content = (
         '"""Secrets embarqués au build PyInstaller (généré par build.py, ignoré par Git)."""\n\n'
         f"DEFAULT_GEMINI_API_KEY = {api_key!r}\n"
+        f"DEFAULT_TASKS_API_TOKEN = {tasks_api_token!r}\n"
     )
     EMBEDDED_SECRETS_FILE.write_text(content, encoding="utf-8", newline="\n")
 
@@ -61,12 +63,14 @@ def build(*, strict: bool = False) -> Path:
         raise FileNotFoundError(f"Interface web pywebview introuvable : {WEB_INDEX_FILE}")
 
     api_key = get_default_gemini_api_key()
+    tasks_api_token = get_default_tasks_api_token()
     has_creds = CREDENTIALS_FILE.is_file()
 
     print(f"[build] Icône détectée            : {ICON_FILE.relative_to(ROOT_DIR)}")
     print(f"[build] Interface web détectée    : {WEB_INDEX_FILE.relative_to(ROOT_DIR)}")
     print(f"[build] credentials.json détecté  : {'oui' if has_creds else 'non'}")
     print(f"[build] Clé Gemini par défaut     : {'oui' if api_key else 'non'}")
+    print(f"[build] Token API tâches          : {'oui' if tasks_api_token else 'non'}")
 
     if strict and not has_creds:
         raise RuntimeError("Mode --strict : credentials.json requis à la racine du projet.")
@@ -74,8 +78,8 @@ def build(*, strict: bool = False) -> Path:
         raise RuntimeError("Mode --strict : DEFAULT_GEMINI_API_KEY requise (env ou .env).")
 
     try:
-        if api_key:
-            _write_embedded_secrets(api_key)
+        if api_key or tasks_api_token:
+            _write_embedded_secrets(api_key, tasks_api_token)
             print("[build] Module temporaire src/_embedded_secrets.py généré.")
 
         cmd = [
@@ -92,12 +96,13 @@ def build(*, strict: bool = False) -> Path:
         _cleanup_embedded_secrets()
         print("[build] Nettoyage de src/_embedded_secrets.py terminé.")
 
-    if not DIST_EXE.is_file():
-        raise RuntimeError(f"Compilation terminée mais {DIST_EXE} est introuvable.")
+    built_exe = DIST_EXE if DIST_EXE.is_file() else (DIST_ONEDIR_EXE if DIST_ONEDIR_EXE.is_file() else None)
+    if built_exe is None:
+        raise RuntimeError(f"Compilation terminée mais ni {DIST_EXE} ni {DIST_ONEDIR_EXE} n'a été trouvé.")
 
-    size_mb = DIST_EXE.stat().st_size / (1024 * 1024)
-    print(f"[build] Succès ! Exécutable prêt : {DIST_EXE} ({size_mb:.1f} Mo)")
-    return DIST_EXE
+    size_mb = built_exe.stat().st_size / (1024 * 1024)
+    print(f"[build] Succès ! Exécutable prêt : {built_exe} ({size_mb:.1f} Mo)")
+    return built_exe
 
 
 def main() -> None:

@@ -250,6 +250,8 @@
     if ($("input-ollama-url")) $("input-ollama-url").value = ollamaCfg.base_url || "http://127.0.0.1:11434";
     if ($("input-ollama-model")) $("input-ollama-model").value = ollamaCfg.model || "qwen2.5:7b";
     if ($("input-ollama-timeout")) $("input-ollama-timeout").value = String(ollamaCfg.timeout_seconds ?? 20);
+    if ($("input-tasks-api-url")) $("input-tasks-api-url").value = cfg.tasks_api_url || "https://nickel-ronald-browsing-heart.trycloudflare.com";
+    if ($("input-tasks-api-token")) $("input-tasks-api-token").value = cfg.tasks_api_token || "";
     $("settings-model-badge").textContent = aiProvider === "ollama"
       ? `Ollama · ${ollamaCfg.model || "qwen2.5:7b"}`
       : (cfg.gemini_model || "gemini-3.5-flash-lite");
@@ -791,6 +793,8 @@
           model: ($("input-ollama-model") ? $("input-ollama-model").value.trim() : "") || "qwen2.5:7b",
           timeout_seconds: Math.max(5, Math.min(120, parseFloat($("input-ollama-timeout") ? $("input-ollama-timeout").value : "20") || 20)),
         },
+        tasks_api_url: ($("input-tasks-api-url") ? $("input-tasks-api-url").value.trim() : "") || "https://nickel-ronald-browsing-heart.trycloudflare.com",
+        tasks_api_token: ($("input-tasks-api-token") ? $("input-tasks-api-token").value.trim() : ""),
         course_start_grace_minutes: parseInt($("input-course-grace").value || "5", 10),
         constraints: {
           sleep_start: $("sel-sleep-start").value,
@@ -1095,6 +1099,53 @@
     }
   }
 
+  function renderTasksApiStatus(status) {
+    const badge = $("settings-tasks-api-badge");
+    const statusEl = $("settings-tasks-api-status");
+    if (!badge || !statusEl || !status) return;
+    if (status.available && status.auth_ok) {
+      badge.className = "pill pill-ai";
+      badge.textContent = "API connectée ✓";
+      const count = Number(status.tasks_count || 0);
+      statusEl.textContent = `Connectée sur ${status.base_url} · ${count} tâche${count > 1 ? "s" : ""} sur le serveur.`;
+    } else if (status.available && !status.auth_ok) {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Token invalide";
+      statusEl.textContent = status.error || `Authentification refusée sur ${status.base_url}.`;
+    } else {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Hors ligne";
+      statusEl.textContent = status.error || `API inaccessible sur ${status.base_url || "le serveur"}. Cache local actif.`;
+    }
+  }
+
+  async function handleTestTasksApi() {
+    const btn = $("btn-test-tasks-api");
+    const spinner = $("tasks-api-test-spinner");
+    const url = ($("input-tasks-api-url") ? $("input-tasks-api-url").value.trim() : "") || "https://nickel-ronald-browsing-heart.trycloudflare.com";
+    const token = ($("input-tasks-api-token") ? $("input-tasks-api-token").value.trim() : "");
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+    try {
+      const res = await callApi("check_tasks_api_status", url, token);
+      renderTasksApiStatus(res);
+      if (Array.isArray(res.todo_tasks)) {
+        state.tasks = res.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));
+        renderTasksList();
+      }
+      if (res.available && res.auth_ok) {
+        showToast("API tâches connectée et synchronisée !", "success", 3200);
+      } else {
+        showToast(res.error || "API tâches hors ligne.", "warn", 4500);
+      }
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (spinner) spinner.classList.add("hidden");
+    }
+  }
+
   async function handleRestoreDefaultKey() {
     try {
       const data = await callApi("restore_default_gemini_key");
@@ -1144,6 +1195,8 @@
     handleRestoreDefaultKey,
     renderOllamaStatus,
     handleTestOllama,
+    renderTasksApiStatus,
+    handleTestTasksApi,
   };
 
   sp.views = sp.views || {};

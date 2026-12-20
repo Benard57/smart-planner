@@ -25,6 +25,8 @@ PROFILE_ENV_VAR = "SMARTPLANNER_PROFILE"
 LOCAL_PROFILE_FILENAME = "profile.local.json"
 DEFAULT_GEMINI_ENV_VAR = "DEFAULT_GEMINI_API_KEY"
 FALLBACK_GEMINI_ENV_VAR = "GEMINI_API_KEY"
+DEFAULT_TASKS_API_TOKEN_ENV_VAR = "SMARTPLANNER_TASKS_API_TOKEN"
+FALLBACK_TASKS_API_TOKEN_ENV_VAR = "TASKS_API_TOKEN"
 _PROFILE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -316,6 +318,35 @@ def get_default_gemini_api_key(env_path: Path | None = None) -> str:
         embedded_key,
         os.environ.get(FALLBACK_GEMINI_ENV_VAR, ""),
         bundled_env.get(FALLBACK_GEMINI_ENV_VAR, ""),
+    )
+    for candidate in candidates:
+        cleaned = candidate.strip()
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def _load_embedded_tasks_api_token() -> str:
+    """Lit le token Bearer de l'API tâches injecté au build dans `src/_embedded_secrets.py` (si présent)."""
+    try:
+        from src import _embedded_secrets  # type: ignore[import-not-found]
+    except ImportError:
+        return ""
+    raw = getattr(_embedded_secrets, "DEFAULT_TASKS_API_TOKEN", "")
+    return str(raw).strip() if raw else ""
+
+
+def get_default_tasks_api_token(env_path: Path | None = None) -> str:
+    """Récupère le token Bearer par défaut de l'API tâches (env, `.env` ou secret embarqué au build)."""
+    bundled_env = load_bundled_env(env_path=env_path)
+    embedded_token = "" if env_path is not None else _load_embedded_tasks_api_token()
+
+    candidates = (
+        os.environ.get(DEFAULT_TASKS_API_TOKEN_ENV_VAR, ""),
+        bundled_env.get(DEFAULT_TASKS_API_TOKEN_ENV_VAR, ""),
+        embedded_token,
+        os.environ.get(FALLBACK_TASKS_API_TOKEN_ENV_VAR, ""),
+        bundled_env.get(FALLBACK_TASKS_API_TOKEN_ENV_VAR, ""),
     )
     for candidate in candidates:
         cleaned = candidate.strip()

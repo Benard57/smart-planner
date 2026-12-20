@@ -324,6 +324,7 @@ class TaskInput(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     raw_text: str = Field(..., min_length=1)
     description: str = ""
+    project: str = ""
     importance: Literal["high", "normal", "low"] = "normal"
     due_date: str | None = None
     completed: bool = False
@@ -1589,6 +1590,8 @@ class AppConfig(BaseModel):
     gemini_model: str = "gemini-3.5-flash-lite"
     ai_provider: AIProviderMode = "gemini"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
+    tasks_api_url: str = "https://nickel-ronald-browsing-heart.trycloudflare.com"
+    tasks_api_token: str = ""
     course_start_grace_minutes: Annotated[int, Field(ge=0, le=30)] = 5
     constraints: ConstraintsConfig = Field(default_factory=ConstraintsConfig)
     transport: TransportConfig = Field(default_factory=TransportConfig)
