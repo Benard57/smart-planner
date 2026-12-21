@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, time, timedelta
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -905,13 +905,15 @@ class SchedulingConfig(BaseModel):
 
 
 class TransportConfig(BaseModel):
-    """Configuration du trajet automatique Transvilles — Ligne T1 (ou à pied selon la destination)."""
+    """Configuration du trajet automatique (domicile local, transports à proximité et pack campus optionnel)."""
 
     enabled: bool = True
-    home_address: str = "14 rue Jean Bernier, Valenciennes"
+    home_address: str = ""
+    home_city: str = ""
+    home_postcode: str = ""
     tram_line: str = "T1"
-    nearest_tram_stop: str = "Nungesser"
-    campus_stop: str = "Campus Mont Houy"
+    nearest_tram_stop: str = ""
+    campus_stop: str = ""
     walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 9
     campus_walk_minutes: Annotated[int, Field(ge=0, le=60)] = 4
     tram_ride_minutes: Annotated[int, Field(ge=1, le=60)] = 9
@@ -923,18 +925,37 @@ class TransportConfig(BaseModel):
     train_station_margin_minutes: Annotated[int, Field(ge=0, le=60)] = 10
     home_lat: float | None = None
     home_lon: float | None = None
+    campus_pack: Literal["auto", "insa_hdf_valenciennes", "none"] = "auto"
+    transport_provider: str = ""
+    nearby_stops: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator(
         "home_address",
+        "home_city",
+        "home_postcode",
         "tram_line",
         "nearest_tram_stop",
         "campus_stop",
         "parents_home_address",
         "main_train_route",
+        "transport_provider",
     )
     @classmethod
     def _clean_transport_strings(cls, value: str) -> str:
         return (value or "").strip()
+
+    @field_validator("campus_pack", mode="before")
+    @classmethod
+    def _normalize_campus_pack(cls, value: object) -> str:
+        raw = str(value or "").strip().lower()
+        return raw if raw in ("auto", "insa_hdf_valenciennes", "none") else "auto"
+
+    @field_validator("nearby_stops", mode="before")
+    @classmethod
+    def _normalize_nearby_stops(cls, value: object) -> list[dict[str, Any]]:
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, dict) and item.get("name")][:20]
 
     @field_validator("commute_mode", mode="before")
     @classmethod
@@ -1098,7 +1119,7 @@ def default_valenciennes_stores() -> list[GroceryStore]:
         ),
         GroceryStore(
             name="E.Leclerc Express",
-            area="12-16 Rue Michel Moriamez, Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)",
+            area="Aulnoy-lez-Valenciennes (Zone Chemin Vert, Arrêt Tram T1)",
             lat=50.334,
             lon=3.520,
             avg_shop_minutes=15,
@@ -1383,8 +1404,8 @@ class GrocerySlotRecommendation(BaseModel):
 class GroceryOptimizationProposal(BaseModel):
     """Sortie structurée de l'IA pour l'optimisation des courses par rayons et itinéraire."""
 
-    departure_label: str = "14 rue Jean Bernier, Valenciennes"
-    return_label: str = "14 rue Jean Bernier, Valenciennes"
+    departure_label: str = "Domicile"
+    return_label: str = "Domicile"
     route_summary: str = ""
     total_travel_minutes: int = Field(default=0, ge=0)
     total_shop_minutes: int = Field(default=0, ge=0)
@@ -1592,6 +1613,7 @@ class AppConfig(BaseModel):
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
     tasks_api_url: str = ""
     tasks_api_token: str = ""
+    update_manifest_url: str = ""
 
     @field_validator("tasks_api_url", mode="before")
     @classmethod

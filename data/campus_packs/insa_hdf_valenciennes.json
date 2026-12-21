@@ -1,0 +1,64 @@
+{
+  "id": "insa_hdf_valenciennes",
+  "name": "INSA Hauts-de-France — Campus Mont Houy (Valenciennes)",
+  "cities": [
+    "valenciennes",
+    "aulnoy-lez-valenciennes",
+    "famars",
+    "marly",
+    "anzin"
+  ],
+  "postcodes": [
+    "59300",
+    "59220"
+  ],
+  "transit_network": "Transvilles",
+  "default_campus_stop": "Campus Mont Houy",
+  "buildings": {
+    "carpeaux": {
+      "label": "Carpeaux",
+      "aliases": [
+        "carpeaux"
+      ],
+      "tram_stop": "Campus Mont Houy",
+      "extra_ride_minutes": 0,
+      "default_walk_minutes": 8
+    },
+    "claudin_lejeune": {
+      "label": "Claudin Le Jeune",
+      "aliases": [
+        "clj",
+        "clj1",
+        "clj2",
+        "clj3",
+        "claudin le jeune",
+        "claudin lejeune"
+      ],
+      "tram_stop": "Moriamez Recherche",
+      "extra_ride_minutes": 2,
+      "default_walk_minutes": 15
+    },
+    "abel_de_pujol_1_2": {
+      "label": "Abel de Pujol 1/2",
+      "aliases": [
+        "ab1",
+        "ab2",
+        "abel de pujol 1",
+        "abel de pujol 2"
+      ],
+      "tram_stop": "Moriamez Recherche",
+      "extra_ride_minutes": 2,
+      "default_walk_minutes": 14
+    },
+    "abel_de_pujol_3": {
+      "label": "Abel de Pujol 3",
+      "aliases": [
+        "ab3",
+        "abel de pujol 3"
+      ],
+      "tram_stop": "Université",
+      "extra_ride_minutes": 3,
+      "default_walk_minutes": 16
+    }
+  }
+}

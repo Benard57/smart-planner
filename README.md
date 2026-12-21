@@ -1,19 +1,36 @@
 # SmartPlanner — Assistant planning
 
-**SmartPlanner** (*Assistant planning*) est une application desktop Windows en Python conçue pour une utilisatrice finale non-technique. Elle synchronise **Google Calendar** et un **emploi du temps scolaire (`.ics`)**, applique automatiquement les contraintes du quotidien (sommeil, repas, trajets officiels en tram T1 avant/après les cours, tampon « lendemain de soirée ») et place intelligemment des tâches saisies en langage naturel grâce à **Google Gemini (`google-genai`)** — avec prévisualisation visuelle avant toute écriture dans Google Calendar.
+**SmartPlanner** est une application desktop Windows (Python + `pywebview`) dédiée à la gestion du planning, des tâches et des routines au quotidien. Elle synchronise **Google Calendar**, un **emploi du temps `.ics`** et une **liste de tâches locale** (avec synchronisation API distante optionnelle et repli hors-ligne), applique les contraintes de la journée (sommeil, repas, trajets, tampon lendemain de soirée) et place les tâches en langage naturel via **Google Gemini** ou **Ollama local** — toujours avec prévisualisation avant écriture.
 
 ---
 
 ## Fonctionnalités clés
 
-- **Interface moderne « Midnight Slate »** (`pywebview` / Edge WebView2 accéléré GPU, thème sombre inspiré de Linear & Cron) avec navigation latérale compacte (*Tâches & IA*, *Planning 7 jours*, *Réglages*) et indicateur de connexion Google Calendar.
-- **Synchronisation bidirectionnelle Google Calendar** (OAuth 2.0 Desktop App, jeton stocké dans `%LOCALAPPDATA%\SmartPlanner\token.json`).
-- **Import d'emploi du temps scolaire `.ics`** via URL avec gestion complète des événements récurrents (`icalendar` + `recurring-ical-events`) et cache local hors-ligne.
-- **Moteur de planification intelligent (`scheduler.py`)** :
-  - Calcul déterministe des créneaux libres sur 7 jours tenant compte du sommeil, des repas, des trajets autour du 1er/dernier cours et du tampon *lendemain de soirée*.
-  - Placement IA via `google-genai` en sortie JSON structurée (`Pydantic`) à partir de phrases naturelles (*ex. « Ficher la chimie 2h avant jeudi »*).
-  - Validation anti-chevauchement et prévisualisation visuelle avant envoi vers Google Calendar.
-- **Prêt pour Windows (`.exe`)** : résolution des ressources compatible `sys._MEIPASS` et stockage persistant dans `%LOCALAPPDATA%\SmartPlanner\`.
+- **Planning & tâches desktop** : vue d'ensemble, grille semaine 7 jours, liste de tâches avec persistance locale (`config.json`), courses & routines, profils isolés.
+- **Synchronisation Google Calendar & `.ics`** : OAuth 2.0 Desktop App, import d'emploi du temps `.ics` (URL ou dossier local `EDT/`) avec cache hors-ligne.
+- **Adresse générique & transports à proximité (zéro adresse en dur)** :
+  - Saisie de l'adresse du domicile dans **Réglages → Transports** (stockée uniquement en local dans `config.json`, jamais versionnée).
+  - Géocodage public via l'**API BAN** (`api-adresse.data.gouv.fr`) en `(lat, lon, ville, code postal)`.
+  - Détection des arrêts de transport à proximité (bus, tram, métro, RER, train) via **OpenStreetMap Overpass** et découverte des réseaux locaux via **`transport.data.gouv.fr`**.
+- **Pack campus optionnel (Valenciennes)** : les bâtiments spécifiques de l'INSA Hauts-de-France (`data/campus_packs/insa_hdf_valenciennes.json`) ne s'activent automatiquement que si la ville détectée correspond (Valenciennes / Aulnoy-lez-Valenciennes) ou sur sélection explicite dans les Réglages.
+- **Moteur déterministe + IA** : calcul déterministe des créneaux libres et placement assisté via Gemini (`google-genai`) ou Ollama local.
+
+---
+
+## Installation & mises à jour (Windows)
+
+### Première installation (Installeur Windows)
+
+1. Téléchargez **`SmartPlanner-Setup-0.2.0.exe`** depuis la page [GitHub Releases](https://github.com/Benard57/smart-planner/releases/latest).
+2. Lancez l'installeur (Inno Setup, installation sans droits administrateur dans `%LOCALAPPDATA%\Programs\SmartPlanner`).
+3. Au premier lancement, ouvrez **Réglages → Transports** pour renseigner votre adresse locale et détecter vos transports à proximité.
+
+### Mises à jour OTA (automatiques)
+
+- Dans l'application, ouvrez **Réglages → À propos & mises à jour** puis cliquez sur **Vérifier les mises à jour**.
+- SmartPlanner interroge le manifeste distant `latest.json` sur GitHub Releases, vérifie strictement l'empreinte **SHA-256** de l'archive téléchargée, crée une sauvegarde du binaire courant et applique la mise à jour automatiquement.
+- Un script autonome **`update.bat`** est également installé à côté de `SmartPlanner.exe` pour lancer ou relancer une mise à jour OTA en ligne de commande.
+- **Préservation des données** : les mises à jour et désinstallations ne touchent jamais à vos données ni profils utilisateur stockés dans `%LOCALAPPDATA%\SmartPlanner\` (`config.json`, `token.json`, `profiles/`, `cache/`).
 
 ---
 
@@ -21,48 +38,58 @@
 
 ```text
 smart-planner/
-├── assets/
-│   ├── icons/          # Icônes UI & icône de l'application (.ico)
-│   └── themes/         # Thème CustomTkinter Midnight Slate
+├── assets/                   # Icônes UI & icône Windows (.ico)
+├── data/
+│   └── campus_packs/         # Packs campus optionnels (ex. insa_hdf_valenciennes.json)
+├── scripts/                  # Scripts de release & génération de latest.json
 ├── src/
-│   ├── core/           # Moteur de planification (scheduler.py)
-│   ├── services/       # Google Calendar, import .ics, client google-genai
-│   ├── ui/             # Vues & composants CustomTkinter
-│   └── main.py         # Point d'entrée de l'application
-├── requirements.txt
-└── .gitignore
+│   ├── core/                 # Moteur de planification & parseur FR
+│   ├── services/             # Google Calendar, .ics, BAN/Overpass, Gemini, Ollama, sync tâches
+│   ├── ui/                   # Bridge pywebview & interface web modulaire (HTML/CSS/JS)
+│   ├── updater.py            # Client OTA (vérification manifeste, SHA-256, remplacement sûr)
+│   ├── version.py            # Source de vérité unique APP_VERSION
+│   └── main.py               # Point d'entrée de l'application
+├── updater/
+│   └── update.bat            # Script Windows de mise à jour OTA
+├── installer.iss             # Script Inno Setup (Windows)
+├── SmartPlanner.spec         # Configuration PyInstaller (onedir)
+└── build.py                  # Script de compilation Windows
 ```
 
 ---
 
-## Installation locale (Développement Windows)
+## Développement local (Windows)
 
 1. **Créer et activer l'environnement virtuel** :
    ```powershell
-   python -m venv venv
-   .\venv\Scripts\Activate.ps1
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    ```
 
-2. **Configurer Google Calendar OAuth 2.0** :
-   - Créez un identifiant OAuth 2.0 de type **Application de bureau** dans Google Cloud Console (API *Google Calendar API* activée).
-   - Téléchargez le fichier et placez-le à la racine du projet sous le nom `credentials.json` *(exclu de Git via `.gitignore`)*.
+2. **Configurer Google Calendar OAuth 2.0 (optionnel)** :
+   - Créez un identifiant OAuth 2.0 **Application de bureau** dans Google Cloud Console (*Google Calendar API*).
+   - Placez le fichier `credentials.json` à la racine du projet *(ignoré par Git)*.
 
-3. **Lancer l'application** :
+3. **Lancer l'application et les tests** :
    ```powershell
    python -m src.main
+   pytest -q
    ```
 
 ---
 
-## Compilation en exécutable Windows (`.exe`)
-
-Avec `credentials.json` et `.env` (`DEFAULT_GEMINI_API_KEY=...`) présents à la racine du projet :
+## Compilation & publication d'une release
 
 ```powershell
-.\venv\Scripts\python.exe build.py
+# 1. Compiler le bundle Windows (dist\SmartPlanner\)
+.\.venv\Scripts\python.exe build.py
+
+# 2. Générer l'archive OTA (dist\SmartPlanner-win64.zip) et dist\latest.json (SHA-256)
+.\scripts\make_release.ps1 -Notes "Notes de version"
+
+# 3. Compiler l'installeur Windows (Inno Setup 6)
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.2.0 installer.iss
 ```
 
-Le script injecte temporairement la clé API par défaut dans `src/_embedded_secrets.py` (ignoré par Git et supprimé en fin de compilation), embarque `assets/` et `credentials.json` via `SmartPlanner.spec`, et produit l'exécutable autonome `dist\SmartPlanner.exe` (`--onefile --windowed`).
-
-Les réglages et le jeton OAuth de l'utilisatrice sont conservés dans `%LOCALAPPDATA%\SmartPlanner\` (`config.json`, `token.json`).
+La publication d'un tag `v*` (ex. `v0.2.0`) déclenche également le workflow GitHub Actions `.github/workflows/build-exe.yml` qui exécute la suite `pytest`, compile l'application et publie automatiquement l'archive OTA et `latest.json` sur GitHub Releases.

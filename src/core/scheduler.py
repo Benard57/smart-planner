@@ -57,6 +57,7 @@ from src.services.gemini_service import (
 )
 from src.services.google_calendar import GoogleCalendarService, detect_is_train_event
 from src.services.ics_service import ICSService
+from src.services.location_transport_service import is_campus_pack_active, resolve_campus_building
 from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.scheduler")
@@ -533,14 +534,25 @@ def _build_sleep_blocks(
     return blocks
 
 
-def _resolve_course_destination_key(location_hint: str, campus: str | None) -> tuple[str, str]:
-    """Identifie le bâtiment campus (Claudin Le Jeune / Carpeaux / générique) pour choisir tram ou marche."""
-    norm = _normalize_text(f"{location_hint or ''} {campus or ''}")
-    if re.search(r"\bclj\s*[123]?\b|claudin\s+le\s*jeune", norm):
-        return ("claudin_lejeune", "Claudin Le Jeune")
-    if "carpeaux" in norm:
-        return ("carpeaux", "Carpeaux")
-    return ("default", campus or "Campus Mont Houy")
+def _resolve_course_destination_key(
+    location_hint: str,
+    campus: str | None,
+    *,
+    campus_pack_active: bool = True,
+) -> tuple[str, str]:
+    """Identifie le bâtiment campus depuis le pack campus optionnel (si actif), sinon générique."""
+    if campus_pack_active:
+        combined = f"{location_hint or ''} {campus or ''}".strip()
+        building = resolve_campus_building(combined)
+        if building is not None:
+            return (str(building["key"]), str(building.get("label") or building["key"]))
+        norm = _normalize_text(combined)
+        if re.search(r"\bclj\s*[123]?\b|claudin\s+le\s*jeune", norm):
+            return ("claudin_lejeune", "Claudin Le Jeune")
+        if "carpeaux" in norm:
+            return ("carpeaux", "Carpeaux")
+        return ("default", campus or "Campus Mont Houy")
+    return ("default", campus or "Campus")
 
 
 def _resolve_commute_mode_for_course(
@@ -787,11 +799,19 @@ def _build_commute_blocks(
         if use_t1:
             walk_home = transport.walk_to_tram_minutes if transport is not None else 9
             walk_campus = transport.campus_walk_minutes if transport is not None else 4
-            home_addr = transport.home_address if transport is not None else "14 rue Jean Bernier, Valenciennes"
-            origin_stop = transport.nearest_tram_stop if transport is not None else "Nungesser"
+            home_addr = (transport.home_address if transport is not None else "") or "Domicile"
+            pack_active = True if transport is None else is_campus_pack_active(transport)
+            origin_stop = (
+                (transport.nearest_tram_stop if transport is not None else "")
+                or ("Nungesser" if pack_active else "Arrêt proche")
+            )
 
             first_loc_hint = f"{first_course.location or ''} {first_course.title or ''}".strip()
-            first_dest_key, first_dest_label = _resolve_course_destination_key(first_loc_hint, first_course.campus)
+            first_dest_key, first_dest_label = _resolve_course_destination_key(
+                first_loc_hint,
+                first_course.campus,
+                campus_pack_active=pack_active,
+            )
             first_mode = _resolve_commute_mode_for_course(transport, first_dest_key)
 
             if first_mode == "walk":
@@ -845,7 +865,11 @@ def _build_commute_blocks(
                     )
 
             last_loc_hint = f"{last_course.location or ''} {last_course.title or ''}".strip()
-            last_dest_key, last_dest_label = _resolve_course_destination_key(last_loc_hint, last_course.campus)
+            last_dest_key, last_dest_label = _resolve_course_destination_key(
+                last_loc_hint,
+                last_course.campus,
+                campus_pack_active=pack_active,
+            )
             last_mode = _resolve_commute_mode_for_course(transport, last_dest_key)
 
             if skip_campus_return:
@@ -1281,8 +1305,8 @@ def build_basic_fit_commute_events(
 ) -> tuple[CalendarEvent, CalendarEvent]:
     """Construit les blocs trajet aller et retour Basic-Fit (Avenue Villars) pour le profil Mattéo.
 
-    - Aller (27 min) : 14 Rue Michel Moriamez -> 2 min marche Chemin Vert -> ~10 min tram Porte de Paris -> 15 min marche Basic-Fit.
-    - Retour (27 min) : 15 min marche Basic-Fit -> Porte de Paris -> ~10 min tram Chemin Vert -> 2 min marche 14 Rue Michel Moriamez.
+    - Aller (27 min) : Domicile -> 2 min marche Chemin Vert -> ~10 min tram Porte de Paris -> 15 min marche Basic-Fit.
+    - Retour (27 min) : 15 min marche Basic-Fit -> Porte de Paris -> ~10 min tram Chemin Vert -> 2 min marche Domicile.
     """
     s_local = session_start.astimezone(tz) if session_start.tzinfo else session_start.replace(tzinfo=tz)
     e_local = session_end.astimezone(tz) if session_end.tzinfo else session_end.replace(tzinfo=tz)
@@ -1297,7 +1321,7 @@ def build_basic_fit_commute_events(
         constraint_kind=ConstraintKind.COMMUTE,
         location=BASIC_FIT_LOCATION,
         description=(
-            "14 Rue Michel Moriamez → 2 min à pied vers Chemin Vert → Tram vers Porte de Paris (~10 min) "
+            "Domicile → 2 min à pied vers Chemin Vert → Tram vers Porte de Paris (~10 min) "
             "→ 15 min à pied jusqu'à Basic-Fit Avenue Villars."
         ),
     )
@@ -1308,10 +1332,10 @@ def build_basic_fit_commute_events(
         end=e_local + commute_delta,
         source=EventSource.CONSTRAINT,
         constraint_kind=ConstraintKind.COMMUTE,
-        location="14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes",
+        location="Domicile",
         description=(
             "15 min à pied depuis Basic-Fit Avenue Villars vers Porte de Paris → Tram vers Chemin Vert (~10 min) "
-            "→ 2 min à pied jusqu'au 14 Rue Michel Moriamez."
+            "→ 2 min à pied jusqu'au domicile."
         ),
     )
     return aller, retour

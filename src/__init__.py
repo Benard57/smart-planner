@@ -1,3 +1,6 @@
 """SmartPlanner — Application desktop de planification intelligente."""
 
-__version__ = "0.1.0"
+from src.version import APP_VERSION
+
+__version__ = APP_VERSION
+

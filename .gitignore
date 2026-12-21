@@ -35,6 +35,12 @@ EDT/*.ics
 # Journaux & fichiers temporaires
 *.log
 *.tmp
+report.xml
+
+# Bases de données & profils locaux
+*.db
+*.sqlite*
+profiles/
 
 # Système & IDE
 .DS_Store

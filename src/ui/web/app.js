@@ -134,6 +134,7 @@
   const {
     renderTransvillesStatus,
     handleUpdateTransvilles,
+    handleGeocodeAddress,
     renderDynamicRulesList,
     renderDynamicOccurrencesSummary,
     populateSettingsForm,
@@ -164,6 +165,10 @@
     handleTestOllama,
     renderTasksApiStatus,
     handleTestTasksApi,
+    renderUpdateStatus,
+    handleCheckForUpdates,
+    handleStartUpdateDownload,
+    handleApplyUpdate,
   } = SP.views.settings;
   const {
     closeGlobalQuickMenu,
@@ -732,6 +737,9 @@
     }
     $("btn-create-voice-inbox").addEventListener("click", handleCreateVoiceInbox);
     $("btn-update-transvilles").addEventListener("click", handleUpdateTransvilles);
+    if ($("btn-geocode-address")) {
+      $("btn-geocode-address").addEventListener("click", handleGeocodeAddress);
+    }
     $("btn-import-ics").addEventListener("click", handleImportLocalIcs);
     $("btn-open-uphf").addEventListener("click", () => callApi("open_uphf_portal").catch((e) => showToast(e.message, "error")));
     if ($("btn-restore-dismissed-ics")) {
@@ -764,6 +772,15 @@
     if ($("btn-test-tasks-api")) {
       $("btn-test-tasks-api").addEventListener("click", handleTestTasksApi);
     }
+    if ($("btn-check-updates")) {
+      $("btn-check-updates").addEventListener("click", handleCheckForUpdates);
+    }
+    if ($("btn-download-update")) {
+      $("btn-download-update").addEventListener("click", handleStartUpdateDownload);
+    }
+    if ($("btn-apply-update")) {
+      $("btn-apply-update").addEventListener("click", handleApplyUpdate);
+    }
     $("btn-save-settings").addEventListener("click", () => handleSaveSettings({ auto: false }));
 
     // Enregistrement automatique des réglages (selects, toggles, cases à cocher, champs texte)
@@ -782,6 +799,7 @@
       "toggle-auto-sync-ics-google",
       "sel-ics-sync-calendar",
       "sel-transport-commute-mode",
+      "sel-transport-campus-pack",
       "sel-mode-claudin",
       "sel-mode-carpeaux",
       "sel-train-station-margin",
@@ -1593,6 +1611,8 @@
     try {
       // 1. Démarrage cache-first instantané (< 100 ms, zéro blocage réseau Google)
       const initData = await callApi("get_initial_state", true);
+      state.appVersion = initData.version || "0.2.0";
+      renderUpdateStatus({ status: "idle", current_version: state.appVersion });
       state.config = initData.config;
       state.profileUi = initData.profile_ui || null;
       state.availableProfiles = initData.available_profiles || [];

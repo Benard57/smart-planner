@@ -3,10 +3,10 @@ Voici les 60 tests. Je les ai écrits pour qu'un agent de code puisse les exécu
 ## Conventions communes
 
 ```bash
-BASE=http://100.100.220.99:8090
-PUB=https://nickel-ronald-browsing-heart.trycloudflare.com
+BASE=http://127.0.0.1:8090
+PUB=https://votre-tunnel.exemple.invalid
 # Token chargé depuis le .env serveur, jamais affiché ni écrit dans un log ni un test
-export API_TOKEN=$(grep '^API_TOKEN=' /home/benard/smart-planner-api/.env | cut -d= -f2-)
+export API_TOKEN=$(grep '^API_TOKEN=' /chemin/vers/smart-planner-api/.env | cut -d= -f2-)
 H="Authorization: Bearer $API_TOKEN"
 ```
 
@@ -37,10 +37,10 @@ H="Authorization: Bearer $API_TOKEN"
 |---|---|---|---|
 | [x] T13 🤖 | — | GET, POST, PATCH, DELETE sur `/tasks` sans en-tête | 401 sur toutes les routes |
 | [x] T14 🤖 | — | Token faux, vide, `Bearer` sans valeur, schéma `Basic` | 401 (jamais 500), aucun détail interne dans le message |
-| [x] T15 🤖 | Code serveur accessible | `grep -rn "compare_digest" /home/benard/smart-planner-api` | Comparaison du token en temps constant (`hmac.compare_digest`) |
+| [x] T15 🤖 | Code serveur accessible | `grep -rn "compare_digest" /chemin/vers/smart-planner-api` | Comparaison du token en temps constant (`hmac.compare_digest`) |
 | [x] T16 🤖 | — | `GET /tasks?token=$API_TOKEN` sans en-tête | 401 (le token en query string est refusé) |
 | [x] T17 🤖 | — | `curl -i -X OPTIONS $BASE/tasks -H "Origin: https://example.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: authorization,content-type"` | `access-control-allow-origin: *`, `authorization` autorisé, **pas** de `allow-credentials: true` |
-| [x] T18 🤖 | Accès shell serveur | `stat -c "%a %U" .env` ; `git check-ignore .env` ; `docker run --rm --entrypoint ls <image> -la /app` | `600 benard` ; `.env` ignoré par Git ; `.env` absent de l'image Docker |
+| [x] T18 🤖 | Accès shell serveur | `stat -c "%a %U" .env` ; `git check-ignore .env` ; `docker run --rm --entrypoint ls <image> -la /app` | `600 <user>` ; `.env` ignoré par Git ; `.env` absent de l'image Docker |
 | [x] T19 🤖 | — | `raw_text:"'; DROP TABLE tasks;--"`, `GET ?project=' OR 1=1 --` | Texte stocké tel quel, filtre sans effet, table intacte |
 | [x] T20 🤖 | — | `raw_text` de 1 Mo ; 500 requêtes à token invalide en rafale | 413/422 sur le gros payload, aucune trace de stack dans la réponse, API toujours répondante ensuite |
 
@@ -109,7 +109,7 @@ Automatisation possible avec Playwright sur `index.html` et un `bridge` simulé 
 | [ ] (MANUEL) T55 👀 | Windows Sandbox ou PC sans Python | Lancer l'exe, ouvrir Réglages, tester la sync | Fonctionne sans Python installé, assets web (HTML/JS) bien embarqués |
 | [x] T56 🤖 | Repo local | `gitleaks detect` ; `git log -p -S"$API_TOKEN" --all` | Aucune fuite, y compris dans l'historique |
 | [x] T57 🤖 | — | Vérifier `AppConfig` par défaut ; `grep -rl "$API_TOKEN" dist/` ; `git check-ignore config.json` | `tasks_api_url` et `tasks_api_token` vides par défaut ; token absent du build ; `config.json` utilisateur non suivi |
-| [x] T58 🤖 | Accès serveur | `git -C /home/benard/homelab ls-files`, recherche du token dans Gitea et dans la branche `homelab-backup` de GitHub | `.env` de `smart-planner-api` absent de tous les dépôts ; token introuvable |
+| [x] T58 🤖 | Accès serveur | `git -C /chemin/vers/homelab ls-files`, recherche du token dans les dépôts distants | `.env` de `smart-planner-api` absent de tous les dépôts ; token introuvable |
 | [x] T59 🤖 | Tests terminés | Supprimer toutes les tâches `__qa__` (API), retirer les lignes `QA_` de `inbox_tasks.md`, restaurer `config.json` | `GET /tasks?project=__qa__` renvoie `[]` ; nombre total de tâches identique à l'état initial |
 | [x] T60 🤖 | T01–T59 terminés | `pytest --junitxml=report.xml` ; comparer `sqlite3 tasks.db .dump` avant/après (hors `__qa__`) | Code retour 0, rapport JUnit généré, base identique à l'état initial |
 

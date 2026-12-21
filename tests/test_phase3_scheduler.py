@@ -659,7 +659,9 @@ def test_course_start_grace_minutes_default_5min_shifts_aller_to_08h05() -> None
 
 
 def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
-    cfg = AppConfig()  # Ligne T1 active par défaut (9 min Nungesser + 9 min T1 + 4 min INSA, marge 5 min)
+    cfg = AppConfig()  # Ligne T1 active avec pack campus Valenciennes + arrêt Nungesser
+    cfg.transport.home_city = "Valenciennes"
+    cfg.transport.nearest_tram_stop = "Nungesser"
 
     # Vendredi 4 déc 2026 : 1er cours 08:00 à AB2-014 (Moriamez Recherche) -> dernier cours finit à 16:00 à CLJ1
     c_start = CalendarEvent(

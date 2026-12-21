@@ -200,8 +200,9 @@
     const t = cfg.transport || {};
     $("toggle-tram-enabled").checked = t.enabled !== false;
     if ($("input-transport-home-address")) $("input-transport-home-address").value = t.home_address || "";
-    if ($("input-transport-tram-stop")) $("input-transport-tram-stop").value = t.nearest_tram_stop || "Nungesser";
+    if ($("input-transport-tram-stop")) $("input-transport-tram-stop").value = t.nearest_tram_stop || "";
     if ($("sel-transport-commute-mode")) $("sel-transport-commute-mode").value = t.commute_mode || "tram";
+    if ($("sel-transport-campus-pack")) $("sel-transport-campus-pack").value = t.campus_pack || "auto";
     const destModes = t.destination_modes || {};
     if ($("sel-mode-claudin")) $("sel-mode-claudin").value = destModes.claudin_lejeune || "tram";
     if ($("sel-mode-carpeaux")) $("sel-mode-carpeaux").value = destModes.carpeaux || "walk";
@@ -218,6 +219,7 @@
     }
     renderTransportSummary();
     renderTransvillesStatus();
+    renderNearbyStops(t);
 
     const dynRulesA = Array.isArray(cfg.dynamic_rules) ? cfg.dynamic_rules : [];
     const dynRulesB = Array.isArray(cfg.recurring_dynamic_events) ? cfg.recurring_dynamic_events : [];
@@ -754,15 +756,16 @@
         enabled: $("toggle-tram-enabled").checked,
       };
       if ($("input-transport-home-address")) {
-        const addr = $("input-transport-home-address").value.trim();
-        if (addr) transportPayload.home_address = addr;
+        transportPayload.home_address = $("input-transport-home-address").value.trim();
       }
       if ($("input-transport-tram-stop")) {
-        const stop = $("input-transport-tram-stop").value.trim();
-        if (stop) transportPayload.nearest_tram_stop = stop;
+        transportPayload.nearest_tram_stop = $("input-transport-tram-stop").value.trim();
       }
       if ($("sel-transport-commute-mode")) {
         transportPayload.commute_mode = $("sel-transport-commute-mode").value || "tram";
+      }
+      if ($("sel-transport-campus-pack")) {
+        transportPayload.campus_pack = $("sel-transport-campus-pack").value || "auto";
       }
       if ($("sel-mode-claudin") && $("sel-mode-carpeaux")) {
         transportPayload.destination_modes = {
@@ -1171,11 +1174,237 @@
     }
   }
 
+  function _stopUpdatePolling() {
+    if (state.updatePollTimer) {
+      clearInterval(state.updatePollTimer);
+      state.updatePollTimer = null;
+    }
+  }
+
+  function renderUpdateStatus(info) {
+    const versionBadge = $("settings-version-badge");
+    const badge = $("settings-update-badge");
+    const statusEl = $("settings-update-status");
+    const notesEl = $("settings-update-notes");
+    const btnCheck = $("btn-check-updates");
+    const spinner = $("check-updates-spinner");
+    const btnDownload = $("btn-download-update");
+    const btnApply = $("btn-apply-update");
+    const progressWrap = $("update-progress-wrap");
+    const progressBar = $("update-progress-bar");
+    const progressLabel = $("update-progress-label");
+
+    const curVer = (info && info.current_version) || state.appVersion || "0.2.0";
+    if (versionBadge) versionBadge.textContent = `v${curVer}`;
+    if (!badge || !statusEl) return;
+
+    const status = (info && info.status) || "idle";
+    const latest = (info && info.latest_version) || "";
+    const notes = (info && info.notes) || "";
+    const progress = Number((info && info.progress) || 0);
+    const errMsg = (info && info.error) || "";
+    const canApply = info ? info.can_apply !== false : true;
+
+    if (spinner) spinner.classList.toggle("hidden", status !== "checking");
+    if (btnCheck) btnCheck.disabled = status === "checking" || status === "downloading" || status === "applying";
+    if (btnDownload) btnDownload.classList.toggle("hidden", status !== "update_available");
+    if (btnApply) {
+      btnApply.classList.toggle("hidden", status !== "ready_to_apply" || !canApply);
+    }
+    if (notesEl) {
+      const showNotes = Boolean(notes) && (status === "update_available" || status === "ready_to_apply");
+      notesEl.classList.toggle("hidden", !showNotes);
+      notesEl.textContent = showNotes ? notes : "";
+    }
+    if (progressWrap && progressBar && progressLabel) {
+      const showProgress = status === "downloading" || status === "ready_to_apply";
+      progressWrap.classList.toggle("hidden", !showProgress);
+      const clamped = Math.max(0, Math.min(100, Math.round(progress)));
+      progressBar.style.width = `${clamped}%`;
+      progressLabel.textContent = status === "ready_to_apply" ? "100 % — vérifié (SHA-256)" : `${clamped} %`;
+    }
+
+    if (status === "checking") {
+      badge.className = "pill pill-neutral";
+      badge.textContent = "Vérification…";
+      statusEl.textContent = "Recherche d'une nouvelle version en cours…";
+    } else if (status === "up_to_date") {
+      badge.className = "pill pill-routine";
+      badge.textContent = "À jour";
+      statusEl.textContent = `SmartPlanner v${curVer} est la dernière version.`;
+    } else if (status === "update_available") {
+      badge.className = "pill pill-ai";
+      badge.textContent = `Mise à jour disponible v${latest}`;
+      statusEl.textContent = `La version v${latest} est prête à être téléchargée.`;
+    } else if (status === "downloading") {
+      badge.className = "pill pill-ai";
+      badge.textContent = "Téléchargement…";
+      statusEl.textContent = `Téléchargement de la version v${latest} en cours…`;
+    } else if (status === "ready_to_apply") {
+      badge.className = "pill pill-routine";
+      badge.textContent = "Prête à installer";
+      statusEl.textContent = canApply
+        ? `La version v${latest} est téléchargée et vérifiée. Clique sur « Redémarrer et mettre à jour ».`
+        : `La version v${latest} est téléchargée et vérifiée (application automatique active uniquement dans SmartPlanner.exe).`;
+    } else if (status === "applying") {
+      badge.className = "pill pill-ai";
+      badge.textContent = "Installation…";
+      statusEl.textContent = "Fermeture et redémarrage automatique de SmartPlanner…";
+    } else if (status === "error") {
+      badge.className = "pill pill-party";
+      badge.textContent = "Erreur";
+      statusEl.textContent = errMsg || "Impossible de vérifier les mises à jour pour le moment.";
+    } else {
+      badge.className = "pill pill-commute";
+      badge.textContent = "Non vérifié";
+      statusEl.textContent = "Clique sur « Vérifier les mises à jour » pour rechercher une nouvelle version.";
+    }
+  }
+
+  async function handleCheckForUpdates() {
+    if (state.isCheckingUpdates) return;
+    state.isCheckingUpdates = true;
+    renderUpdateStatus({ status: "checking", current_version: state.appVersion });
+    try {
+      const info = await callApi("check_for_updates");
+      state.updateStatus = info;
+      renderUpdateStatus(info);
+      if (info.status === "update_available") {
+        showToast(`Mise à jour v${info.latest_version} disponible !`, "info", 4200);
+      } else if (info.status === "up_to_date") {
+        showToast("SmartPlanner est déjà à jour.", "success", 2800);
+      } else if (info.status === "error") {
+        showToast(info.error || "Erreur réseau lors de la vérification.", "warn", 5000);
+      }
+    } catch (err) {
+      renderUpdateStatus({ status: "error", current_version: state.appVersion, error: err.message });
+      showToast(err.message, "error", 5000);
+    } finally {
+      state.isCheckingUpdates = false;
+    }
+  }
+
+  async function handleStartUpdateDownload() {
+    try {
+      const info = await callApi("start_update_download");
+      state.updateStatus = info;
+      renderUpdateStatus(info);
+      _stopUpdatePolling();
+      state.updatePollTimer = setInterval(async () => {
+        try {
+          const polled = await callApi("get_update_status");
+          state.updateStatus = polled;
+          renderUpdateStatus(polled);
+          if (polled.status !== "downloading") {
+            _stopUpdatePolling();
+            if (polled.status === "ready_to_apply") {
+              showToast("Mise à jour téléchargée et vérifiée !", "success", 4000);
+            } else if (polled.status === "error") {
+              showToast(polled.error || "Échec du téléchargement.", "error", 5500);
+            }
+          }
+        } catch (_e) {
+          _stopUpdatePolling();
+        }
+      }, 350);
+    } catch (err) {
+      renderUpdateStatus({ status: "error", current_version: state.appVersion, error: err.message });
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleApplyUpdate() {
+    try {
+      renderUpdateStatus({
+        ...(state.updateStatus || {}),
+        status: "applying",
+        current_version: state.appVersion,
+      });
+      await callApi("apply_pending_update");
+      showToast("Redémarrage pour installer la mise à jour…", "info", 3000);
+    } catch (err) {
+      renderUpdateStatus({
+        ...(state.updateStatus || {}),
+        status: "error",
+        current_version: state.appVersion,
+        error: err.message,
+      });
+      showToast(err.message, "error", 5500);
+    }
+  }
+
+
+  function renderNearbyStops(transport) {
+    const statusEl = $("settings-geocode-status");
+    const listEl = $("settings-nearby-stops");
+    const t = transport || (state.config && state.config.transport) || {};
+    if (statusEl) {
+      if (t.home_lat != null && t.home_lon != null) {
+        const cityPart = [t.home_postcode, t.home_city].filter(Boolean).join(" ");
+        const providerPart = t.transport_provider ? ` · Réseau : ${t.transport_provider}` : "";
+        statusEl.textContent = `Localisé : ${cityPart || t.home_address || "Domicile"} (${Number(t.home_lat).toFixed(4)}, ${Number(t.home_lon).toFixed(4)})${providerPart}`;
+      } else {
+        statusEl.textContent = "Saisis ton adresse puis clique sur « Localiser & détecter les transports » (API BAN + OpenStreetMap).";
+      }
+    }
+    if (listEl) {
+      const stops = Array.isArray(t.nearby_stops) ? t.nearby_stops : [];
+      if (stops.length === 0) {
+        listEl.innerHTML = "";
+      } else {
+        const summary = stops
+          .slice(0, 6)
+          .map((s) => `${escapeHtml(s.name)} (${escapeHtml(s.mode || "bus")}, ${escapeHtml(s.walk_minutes || "?")} min)`)
+          .join(" · ");
+        listEl.innerHTML = `Arrêts détectés : ${summary}`;
+      }
+    }
+  }
+
+  async function handleGeocodeAddress() {
+    const input = $("input-transport-home-address");
+    const address = input ? input.value.trim() : "";
+    if (!address) {
+      showToast("Saisis d'abord une adresse dans le champ Domicile.", "warn");
+      return;
+    }
+    const btn = $("btn-geocode-address");
+    const spinner = $("geocode-spinner");
+    const label = $("geocode-btn-label");
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+    if (label) label.textContent = "Localisation en cours…";
+
+    try {
+      const data = await callApi("geocode_and_discover_transport", address);
+      if (data.config) {
+        state.config = data.config;
+        populateSettingsForm(state.config);
+      }
+      if (data.agenda) applyAgendaPayload(data.agenda);
+      const count = Array.isArray(data.nearby_stops) ? data.nearby_stops.length : 0;
+      const packMsg = data.campus_pack_active ? " · Pack campus activé" : "";
+      showToast(
+        `Adresse géocodée (${data.geocoded && data.geocoded.city ? data.geocoded.city : "OK"}) · ${count} arrêt(s) détecté(s)${packMsg}.`,
+        "success",
+        4200
+      );
+    } catch (err) {
+      showToast(err.message, "error", 6000);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (spinner) spinner.classList.add("hidden");
+      if (label) label.textContent = "Localiser & détecter les transports";
+    }
+  }
+
 
   const settingsView = {
     configure,
     renderTransvillesStatus,
     handleUpdateTransvilles,
+    renderNearbyStops,
+    handleGeocodeAddress,
     renderDynamicRulesList,
     renderDynamicOccurrencesSummary,
     populateSettingsForm,
@@ -1208,6 +1437,10 @@
     handleTestOllama,
     renderTasksApiStatus,
     handleTestTasksApi,
+    renderUpdateStatus,
+    handleCheckForUpdates,
+    handleStartUpdateDownload,
+    handleApplyUpdate,
   };
 
   sp.views = sp.views || {};

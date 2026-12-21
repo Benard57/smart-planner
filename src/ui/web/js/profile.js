@@ -23,8 +23,8 @@
   const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 
   const DEFAULT_PROFILES = [
-    { id: "matteo", label: "Mattéo", subtitle: "14 Rue Michel Moriamez · Aulnoy-lez-Valenciennes" },
-    { id: "default", label: "Chloé", subtitle: "14 rue Jean Bernier · Valenciennes" },
+    { id: "matteo", label: "Mattéo", subtitle: "Profil secondaire · adresse locale" },
+    { id: "default", label: "Chloé", subtitle: "Profil principal · adresse locale" },
   ];
 
   let _hooks = {};
@@ -46,8 +46,8 @@
     const c = (config && config.constraints) || {};
     const ui = profileUi || {};
     const isMatteo = ui.profile_id === "matteo";
-    const homeAddr = t.home_address || "14 rue Jean Bernier, Valenciennes";
-    const stopName = t.nearest_tram_stop || "Nungesser";
+    const homeAddr = t.home_address || "Non configurée (Réglages → Transports)";
+    const stopName = t.nearest_tram_stop || "Arrêt proche";
     const walkToStop = t.walk_to_tram_minutes ?? 9;
     const rideMin = t.tram_ride_minutes ?? 9;
     const campusWalk = t.campus_walk_minutes ?? 4;

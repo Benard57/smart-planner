@@ -380,10 +380,11 @@ def test_app_config_grace_transport_and_dynamic_rules_persistence(
 
     cfg = AppConfig()
     assert cfg.course_start_grace_minutes == 5
-    assert cfg.transport.home_address == "14 rue Jean Bernier, Valenciennes"
+    assert cfg.transport.home_address == ""
     assert cfg.transport.tram_line == "T1"
-    assert cfg.transport.nearest_tram_stop == "Nungesser"
-    assert cfg.transport.campus_stop == "Campus Mont Houy"
+    assert cfg.transport.nearest_tram_stop == ""
+    assert cfg.transport.campus_stop == ""
+    assert cfg.transport.campus_pack == "auto"
     assert cfg.transport.walk_to_tram_minutes == 9
     assert cfg.transport.campus_walk_minutes == 4
     assert cfg.transport.tram_ride_minutes == 9
@@ -460,7 +461,7 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
     stores_by_name = {s.name: s for s in cfg.favorite_stores}
     assert "Chemin Vert" in stores_by_name["Picard"].area
     assert "Aulnoy-lez-Valenciennes" in stores_by_name["Picard"].area
-    assert "12-16 Rue Michel Moriamez" in stores_by_name["E.Leclerc Express"].area
+    assert "Zone Chemin Vert" in stores_by_name["E.Leclerc Express"].area
     assert "Aulnoy-lez-Valenciennes" in stores_by_name["E.Leclerc Express"].area
 
     with pytest.raises(ValidationError):
@@ -530,4 +531,4 @@ def test_config_manager_migrates_legacy_downtown_picard_and_adds_leclerc_express
     assert "Chemin Vert" in by_name["Picard"].area
     assert by_name["Picard"].lat == pytest.approx(50.332)
     assert "E.Leclerc Express" in by_name
-    assert "12-16 Rue Michel Moriamez" in by_name["E.Leclerc Express"].area
+    assert "Zone Chemin Vert" in by_name["E.Leclerc Express"].area

@@ -22,6 +22,7 @@ import webview
 
 from src import __version__
 from src.config_manager import ConfigManager
+from src.updater import UpdateError, UpdaterManager
 from src.core.fr_parser import parse_french_datetime
 from src.core.scheduler import (
     BASIC_FIT_COMMUTE_MINUTES,
@@ -81,6 +82,12 @@ from src.services.drive_automation import (
     DriveAutomationService,
     collect_drive_cart_items,
     prepare_recurring_cart_reminder,
+)
+from src.services.location_transport_service import (
+    LocationTransportError,
+    is_campus_pack_active,
+    list_available_campus_packs,
+    resolve_local_transport,
 )
 from src.services.gemini_service import (
     GeminiSchedulerService,
@@ -284,6 +291,7 @@ class SmartPlannerBridge:
         self._last_auto_imported_ics: dict[str, Any] | None = None
         self._cancel_generation_event = threading.Event()
         self._generation_seq: int = 0
+        self._updater = UpdaterManager(current_version=__version__)
 
     def _check_auto_import_ics(self) -> dict[str, Any] | None:
         """Détecte et importe automatiquement tout nouveau `.ics` déposé dans le dossier `EDT/`."""
@@ -1245,6 +1253,8 @@ class SmartPlannerBridge:
                         "voice_inbox_tasks": agenda["voice_inbox_tasks"],
                         "mobile_inbox": agenda["mobile_inbox"],
                         "transvilles_status": agenda["transvilles_status"],
+                        "campus_packs": list_available_campus_packs(),
+                        "campus_pack_active": is_campus_pack_active(self._config.transport),
                         "routines": agenda["routines"],
                         "last_reset_date": agenda["last_reset_date"],
                         "grocery_items": agenda["grocery_items"],
@@ -3459,7 +3469,7 @@ class SmartPlannerBridge:
                     round_start=True,
                 )
 
-                home_addr = self._config.transport.home_address or "14 rue Jean Bernier, Valenciennes"
+                home_addr = self._config.transport.home_address or "Domicile"
                 if (
                     self._config.transport.home_lat is not None
                     and self._config.transport.home_lon is not None
@@ -3729,6 +3739,57 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de update_transvilles_schedule")
             return _err(f"Impossible de mettre à jour les horaires Transvilles T1 / T2 : {exc}")
+
+    def geocode_and_discover_transport(self, address: str) -> dict[str, Any]:
+        """Géocode l'adresse locale (API BAN) et détecte les arrêts / réseaux de transport autour."""
+        try:
+            with self._lock:
+                cleaned = str(address or "").strip()
+                if not cleaned:
+                    return _err("Saisis une adresse avant de lancer la localisation.")
+
+                result = resolve_local_transport(
+                    cleaned,
+                    campus_pack_pref=self._config.transport.campus_pack,
+                )
+                geo = result["geocoded"]
+                nearest = result.get("nearest_stop")
+
+                t_updates: dict[str, Any] = {
+                    "home_address": geo["label"],
+                    "home_city": geo["city"],
+                    "home_postcode": geo["postcode"],
+                    "home_lat": geo["lat"],
+                    "home_lon": geo["lon"],
+                    "nearby_stops": result["nearby_stops"],
+                    "transport_provider": result["provider_label"],
+                }
+                if nearest and nearest.get("name"):
+                    t_updates["nearest_tram_stop"] = str(nearest["name"])
+                    t_updates["walk_to_tram_minutes"] = max(1, min(60, int(nearest.get("walk_minutes") or 5)))
+
+                new_transport = self._config.transport.model_copy(update=t_updates)
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"transport": new_transport})
+                )
+                agenda = self._sync_events_internal()
+                return _ok(
+                    {
+                        "config": self._config.model_dump(mode="json"),
+                        "geocoded": geo,
+                        "nearby_stops": result["nearby_stops"],
+                        "providers": result["providers"],
+                        "provider_label": result["provider_label"],
+                        "active_campus_pack": result["active_campus_pack"],
+                        "campus_pack_active": result["campus_pack_active"],
+                        "agenda": agenda,
+                    }
+                )
+        except LocationTransportError as exc:
+            return _err(str(exc))
+        except Exception as exc:
+            logger.exception("Erreur lors de geocode_and_discover_transport")
+            return _err(f"Impossible de localiser cette adresse : {exc}")
 
     def create_voice_inbox_calendar(self) -> dict[str, Any]:
         """Crée le sous-calendrier Google `SmartPlanner Inbox` pour les commandes vocales Android."""
@@ -5189,3 +5250,58 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de launch_drive_cart_automation")
             return _err(f"Erreur lors du remplissage du panier Drive : {exc}")
+
+    # ------------------------------------------------------------------
+    # Mises à jour OTA légères (Windows)
+    # ------------------------------------------------------------------
+
+    def check_for_updates(self, manifest_url: str = "") -> dict[str, Any]:
+        """Vérifie le manifeste distant (`latest.json`) et retourne l'état de mise à jour."""
+        try:
+            url = (manifest_url or "").strip() or (self._config.update_manifest_url or "").strip() or None
+            status = self._updater.check(manifest_url=url)
+            return _ok(status)
+        except Exception as exc:
+            logger.exception("Erreur lors de check_for_updates")
+            return _err(f"Impossible de vérifier les mises à jour : {exc}")
+
+    def start_update_download(self) -> dict[str, Any]:
+        """Démarre en arrière-plan le téléchargement de la mise à jour vérifiée."""
+        try:
+            status = self._updater.start_download()
+            return _ok(status)
+        except UpdateError as exc:
+            return _err(str(exc))
+        except Exception as exc:
+            logger.exception("Erreur lors de start_update_download")
+            return _err(f"Impossible de démarrer le téléchargement : {exc}")
+
+    def get_update_status(self) -> dict[str, Any]:
+        """Retourne l'état courant et la progression du téléchargement OTA."""
+        try:
+            return _ok(self._updater.get_status())
+        except Exception as exc:
+            logger.exception("Erreur lors de get_update_status")
+            return _err(f"Impossible de lire l'état de la mise à jour : {exc}")
+
+    def apply_pending_update(self) -> dict[str, Any]:
+        """Sauvegarde le binaire, lance le script de remplacement différé et ferme l'application."""
+        try:
+            result = self._updater.apply_update()
+            win = self._window
+            if win is not None and hasattr(win, "destroy"):
+                def _close_later() -> None:
+                    try:
+                        win.destroy()
+                    except Exception:
+                        pass
+
+                timer = threading.Timer(0.4, _close_later)
+                timer.daemon = True
+                timer.start()
+            return _ok(result)
+        except UpdateError as exc:
+            return _err(str(exc))
+        except Exception as exc:
+            logger.exception("Erreur lors de apply_pending_update")
+            return _err(f"Impossible d'appliquer la mise à jour : {exc}")

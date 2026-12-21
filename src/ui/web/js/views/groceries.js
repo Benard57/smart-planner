@@ -382,7 +382,7 @@
   const STORE_PRESETS = [
     { name: "Otera", area: "Aulnoy-lez-Valenciennes (Zone Mont Houy)" },
     { name: "Picard", area: "Zone Chemin Vert / Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)" },
-    { name: "E.Leclerc Express", area: "12-16 Rue Michel Moriamez, Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)" },
+    { name: "E.Leclerc Express", area: "Aulnoy-lez-Valenciennes (Zone Chemin Vert, Arrêt Tram T1)" },
     { name: "Auchan", area: "Petite-Forêt (C.C. Aushopping)" },
     { name: "Carrefour City", area: "Valenciennes Centre (Place d'Armes)" },
     { name: "Lidl", area: "Valenciennes / Saint-Waast (Rue Ernest Macarez)" },

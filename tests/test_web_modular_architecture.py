@@ -185,7 +185,7 @@ const apptTarget = navMod.resolveNavigationTarget("appointments");
 const matteoVm = profMod.computeTransportSummaryViewModel(
   {
     transport: {
-      home_address: "14 Rue Michel Moriamez, 59300 Aulnoy-lez-Valenciennes",
+      home_address: "10 Rue Exemple, 59300 Aulnoy-lez-Valenciennes",
       nearest_tram_stop: "Chemin Vert",
       walk_to_tram_minutes: 2,
       tram_ride_minutes: 4,
@@ -200,7 +200,7 @@ const matteoVm = profMod.computeTransportSummaryViewModel(
 const chloeVm = profMod.computeTransportSummaryViewModel(
   {
     transport: {
-      home_address: "14 rue Jean Bernier, Valenciennes",
+      home_address: "20 Avenue Exemple, Valenciennes",
       nearest_tram_stop: "Nungesser",
       walk_to_tram_minutes: 9,
       tram_ride_minutes: 9,

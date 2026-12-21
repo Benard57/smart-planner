@@ -20,9 +20,9 @@ from src.models import (
 )
 from src.paths import normalize_profile_id
 
-MATTEO_HOME_ADDRESS = "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
-MATTEO_PARENTS_ADDRESS = "4 rue Saint-Rémy, 54700 Maidières"
-MATTEO_TRAIN_ROUTE = "Lille Europe – Lorraine TGV"
+MATTEO_HOME_ADDRESS = ""
+MATTEO_PARENTS_ADDRESS = ""
+MATTEO_TRAIN_ROUTE = ""
 
 
 def get_available_profiles() -> list[dict[str, str]]:
@@ -31,12 +31,12 @@ def get_available_profiles() -> list[dict[str, str]]:
         {
             "id": "matteo",
             "label": "Mattéo",
-            "subtitle": "14 Rue Michel Moriamez · Chemin Vert (tram ou à pied)",
+            "subtitle": "Profil secondaire · adresse et transports configurés en local",
         },
         {
             "id": "default",
             "label": "Chloé",
-            "subtitle": "14 rue Jean Bernier · Nungesser (Tram T1/T2)",
+            "subtitle": "Profil principal · adresse et transports configurés en local",
         },
     ]
 
@@ -46,7 +46,7 @@ def default_matteo_stores() -> list[GroceryStore]:
     return [
         GroceryStore(
             name="E.Leclerc",
-            area="12 Rue Michel Moriamez, Aulnoy-lez-Valenciennes (Auto-clé / Drive, en bas de chez moi)",
+            area="Aulnoy-lez-Valenciennes (Zone Chemin Vert, Auto-clé / Drive)",
             lat=50.334,
             lon=3.520,
             avg_shop_minutes=12,
@@ -191,7 +191,7 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
             "appointment_provider_placeholder": "Ex : Cabinet / Coiffeur Valenciennes",
             "default_drive_provider": "E.Leclerc Drive",
             "apple_calendar_hint": "Les événements et cours synchronisés sur ton Google Calendar remontent automatiquement sur ton iPhone / Calendrier Apple.",
-            "transit_desc": "Trajets depuis le 14 Rue Michel Moriamez : arrêt Chemin Vert à 2 min à pied (Tram T1/T2), ou à pied (8 min Carpeaux, 15 min Claudin Lejeune).",
+            "transit_desc": "Configure ton adresse locale pour détecter automatiquement les arrêts à proximité (bus, tram, métro, train) et le pack campus optionnel.",
         }
 
     return {
@@ -231,5 +231,5 @@ def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
         "appointment_provider_placeholder": "Ex : Institut Valenciennes",
         "default_drive_provider": "Picnic",
         "apple_calendar_hint": "",
-        "transit_desc": "Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.",
+        "transit_desc": "Configure ton adresse locale pour géocoder ton domicile et détecter les transports autour de chez toi (pack campus Valenciennes activé automatiquement si concernée).",
     }

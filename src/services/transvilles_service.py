@@ -1,9 +1,8 @@
 """Service horaire officiel des lignes de tramway T1 & T2 Transvilles (Valenciennes).
 
 Modélise les passages réels entre :
-- **Nungesser** (à 9 min à pied du 14 rue Jean Bernier, Valenciennes)
-- **Campus Mont Houy** (à 4 min à pied des bâtiments INSA Hauts-de-France :
-  Claudin Le Jeune, Abel de Pujol, Carpeaux)
+- **Nungesser** (ou l'arrêt configuré par l'utilisateur)
+- **Campus Mont Houy** (bâtiments définis dans le pack campus optionnel `insa_hdf_valenciennes`)
 
 Durée de rame officielle : **9 minutes** entre Nungesser et Campus Mont Houy.
 Lignes prises en charge :
@@ -39,6 +38,7 @@ import requests
 from pydantic import BaseModel, Field, field_validator
 
 from src.paths import get_cache_dir
+from src.services.location_transport_service import resolve_campus_building
 
 logger = logging.getLogger("smartplanner.transvilles")
 
@@ -52,7 +52,7 @@ CHEMIN_VERT_STOP_NAME = "Chemin Vert"
 CAMPUS_STOP_NAME = "Campus Mont Houy"
 MORIAMEZ_STOP_NAME = "Moriamez Recherche"
 UNIVERSITE_STOP_NAME = "Université"
-DEFAULT_HOME_ADDRESS = "14 rue Jean Bernier, Valenciennes"
+DEFAULT_HOME_ADDRESS = "Domicile"
 OFFICIAL_T1_RIDE_MINUTES = 9
 CHEMIN_VERT_OFFSET_FROM_NUNGESSER_MINUTES = 7
 DEFAULT_WALK_TO_STOP_MINUTES = 9
@@ -86,17 +86,26 @@ _RE_MORIAMEZ_BUILDING = re.compile(
 def resolve_campus_stop(
     location_or_title: str | None = None,
     campus: str | None = None,
+    *,
+    campus_pack_active: bool = True,
 ) -> tuple[str, int]:
-    """Détermine l'arrêt tram T1/T2 optimal sur le campus et le surcroît de temps de rame après Campus Mont Houy.
+    """Détermine l'arrêt tram T1/T2 optimal sur le campus via le pack `insa_hdf_valenciennes`.
 
-    - `Campus Mont Houy` (+0 min -> 9 min depuis Nungesser) : Carpeaux, Mabuse, Louise d'Épinay, ou générique.
-    - `Moriamez Recherche` (+2 min -> 11 min depuis Nungesser) : Claudin Le Jeune (CLJ1/2/3), Abel de Pujol 1 & 2 (AB1/AB2).
-    - `Université` (+3 min -> 12 min depuis Nungesser) : Abel de Pujol 3 (AB3).
+    Si le pack campus est désactivé, retourne l'arrêt générique `("Campus", 0)`.
     """
-    combined = _normalize_ascii(f"{location_or_title or ''} {campus or ''}")
-    if _RE_UNIVERSITE_BUILDING.search(combined):
+    if not campus_pack_active:
+        return (campus or "Campus", 0)
+    combined = f"{location_or_title or ''} {campus or ''}".strip()
+    building = resolve_campus_building(combined)
+    if building is not None:
+        return (
+            str(building.get("tram_stop") or CAMPUS_STOP_NAME),
+            int(building.get("extra_ride_minutes") or 0),
+        )
+    norm = _normalize_ascii(combined)
+    if _RE_UNIVERSITE_BUILDING.search(norm):
         return (UNIVERSITE_STOP_NAME, 3)
-    if _RE_MORIAMEZ_BUILDING.search(combined):
+    if _RE_MORIAMEZ_BUILDING.search(norm):
         return (MORIAMEZ_STOP_NAME, 2)
     return (CAMPUS_STOP_NAME, 0)
 

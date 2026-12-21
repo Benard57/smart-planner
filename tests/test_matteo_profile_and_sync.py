@@ -91,13 +91,13 @@ def test_profile_isolation_paths_and_local_resolver(tmp_path: Path, monkeypatch:
 
 
 def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path) -> None:
-    # Le profil par défaut (Chloé) reste strictement inchangé
+    # Le profil par défaut (Chloé) n'embarque aucune adresse perso en dur
     chloe_cfg = AppConfig()
     assert chloe_cfg.profile_id == "default"
-    assert chloe_cfg.transport.home_address == "14 rue Jean Bernier, Valenciennes"
-    assert chloe_cfg.transport.nearest_tram_stop == "Nungesser"
+    assert chloe_cfg.transport.home_address == ""
+    assert chloe_cfg.transport.nearest_tram_stop == ""
 
-    # Le profil Mattéo s'initialise avec ses adresses, magasins, habitudes et palette par défaut intacte
+    # Le profil Mattéo s'initialise sans adresse perso en dur, avec ses magasins, habitudes et palette intacte
     matteo_dir = tmp_path / "matteo_data"
     mgr = ConfigManager(data_dir=matteo_dir, env_path=tmp_path / "missing.env", profile="matteo")
     cfg = mgr.load()
@@ -110,7 +110,7 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
     assert cfg.course_start_grace_minutes == 8
     assert cfg.constraints.noisy_task_start == "09:00"
     assert cfg.constraints.noisy_task_end == "23:00"
-    assert cfg.transport.home_address == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+    assert cfg.transport.home_address == ""
     assert cfg.transport.nearest_tram_stop == "Chemin Vert"
     assert cfg.transport.walk_to_tram_minutes == 2
     assert cfg.transport.walk_minutes_by_destination["carpeaux"] == 8
@@ -118,12 +118,12 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
     assert cfg.transport.commute_mode == "auto"
     assert cfg.transport.destination_modes["carpeaux"] == "walk"
     assert cfg.transport.destination_modes["claudin_lejeune"] == "tram"
-    assert cfg.transport.parents_home_address == "4 rue Saint-Rémy, 54700 Maidières"
-    assert cfg.transport.main_train_route == "Lille Europe – Lorraine TGV"
+    assert cfg.transport.parents_home_address == ""
+    assert cfg.transport.main_train_route == ""
 
-    # Magasins nettoyés : uniquement E.Leclerc (12 Rue Michel Moriamez), Auchan, Picard
+    # Magasins nettoyés : uniquement E.Leclerc (Zone Chemin Vert), Auchan, Picard
     assert [s.name for s in cfg.favorite_stores] == ["E.Leclerc", "Auchan", "Picard"]
-    assert "12 Rue Michel Moriamez" in cfg.favorite_stores[0].area
+    assert "Zone Chemin Vert" in cfg.favorite_stores[0].area
     assert cfg.last_drive_provider == "E.Leclerc Drive"
 
     # Clarinette (banda) disponible en routine souple ; pas d'automatisation rigide pour le sport ni de créneaux permanents
@@ -132,7 +132,7 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
 
     # Rechargement : les migrations Chloé ne doivent jamais écraser le profil Mattéo
     reloaded = mgr.load(force_reload=True)
-    assert reloaded.transport.home_address == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+    assert reloaded.transport.home_address == ""
     assert reloaded.transport.nearest_tram_stop == "Chemin Vert"
     assert reloaded.transport.walk_to_tram_minutes == 2
     assert reloaded.course_start_grace_minutes == 8
@@ -167,6 +167,7 @@ def test_matteo_profile_config_is_isolated_and_preserves_defaults(tmp_path: Path
 
 def test_chemin_vert_tram_and_walk_by_destination() -> None:
     cfg = build_profile_config("matteo")
+    cfg.transport.home_city = "Aulnoy-lez-Valenciennes"
     t1_svc = TransvillesT1Service()
 
     # Lundi 7 déc 2026 : 1er cours à Carpeaux (à pied), dernier cours à Claudin Le Jeune 2 (tram Chemin Vert)
@@ -502,7 +503,7 @@ def test_profile_launch_picker_and_isolated_hot_switch(tmp_path: Path) -> None:
     sw_chloe = bridge.switch_profile("default")
     assert sw_chloe["ok"] is True
     assert sw_chloe["data"]["profile_id"] == "default"
-    assert sw_chloe["data"]["config"]["transport"]["home_address"] == "14 rue Jean Bernier, Valenciennes"
+    assert sw_chloe["data"]["config"]["transport"]["home_address"] == ""
     assert sw_chloe["data"]["config"]["todo_tasks"] == []
 
     # Enregistre une tâche côté Chloé et rebascule sur Mattéo
@@ -510,7 +511,7 @@ def test_profile_launch_picker_and_isolated_hot_switch(tmp_path: Path) -> None:
     sw_back = bridge.switch_profile("matteo")
     assert sw_back["ok"] is True
     assert sw_back["data"]["profile_id"] == "matteo"
-    assert sw_back["data"]["config"]["transport"]["home_address"] == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+    assert sw_back["data"]["config"]["transport"]["nearest_tram_stop"] == "Chemin Vert"
     assert [t["raw_text"] for t in sw_back["data"]["config"]["todo_tasks"]] == ["Session MOO"]
 
 
@@ -520,18 +521,18 @@ def test_matteo_legacy_config_migration(tmp_path: Path) -> None:
     legacy = build_profile_config("matteo")
     legacy.course_start_grace_minutes = 5
     legacy.constraints.noisy_task_end = "20:00"
-    legacy.transport.home_address = "14 rue Michel Moriamé, 59300 Aulnoy-lez-Valenciennes"
+    legacy.transport.home_address = "10 Rue Exemple, 59300 Aulnoy-lez-Valenciennes"
     legacy.transport.walk_to_tram_minutes = 4
     legacy.transport.walk_minutes_by_destination = {"carpeaux": 11, "claudin_lejeune": 16, "default": 12}
     legacy.favorite_stores = [
-        GroceryStore(name="E.Leclerc", area="12 rue Michel Moriamé", priority=1),
+        GroceryStore(name="E.Leclerc", area="Zone Exemple", priority=1),
         GroceryStore(name="Carrefour City", area="Valenciennes Centre", priority=2),
         GroceryStore(name="Otera", area="Zone Mont Houy", priority=3),
     ]
     mgr.save(legacy)
 
     migrated = mgr.load(force_reload=True)
-    assert migrated.transport.home_address == "14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes"
+    assert migrated.transport.home_address == "10 Rue Exemple, 59300 Aulnoy-lez-Valenciennes"
     assert migrated.transport.walk_to_tram_minutes == 2
     assert migrated.transport.walk_minutes_by_destination["carpeaux"] == 8
     assert migrated.transport.walk_minutes_by_destination["claudin_lejeune"] == 15

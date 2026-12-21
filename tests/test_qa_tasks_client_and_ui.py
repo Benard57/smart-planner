@@ -1,4 +1,4 @@
-"""Suite QA automatisée couvrant T36–T46, T50, T51 et T57 (AppConfig) du TEST_PLAN.md."""
+"""Suite QA automatisée couvrant le client API tâches, le repli hors-ligne et la configuration AppConfig."""
 
 from __future__ import annotations
 

@@ -721,7 +721,7 @@
                 <label class="field-label" for="sel-grocery-departure">Point de départ</label>
                 <select id="sel-grocery-departure" class="input input-compact">
                   <option value="auto">Départ auto (fin de cours ou domicile)</option>
-                  <option value="home" id="opt-grocery-departure-home">Départ : 14 rue Jean Bernier</option>
+                  <option value="home" id="opt-grocery-departure-home">Départ : Domicile</option>
                 </select>
               </div>
               <div class="grocery-route-banner hidden" id="grocery-route-banner"></div>
@@ -1086,6 +1086,43 @@
                 </div>
               </div>
             </div>
+
+            <div class="card settings-card" id="card-about-updates">
+              <div class="card-head-row">
+                <div>
+                  <h2>À propos &amp; mises à jour</h2>
+                  <p class="card-desc">Vérifie si une nouvelle version de SmartPlanner est disponible. Tes données et ton profil restent toujours conservés.</p>
+                </div>
+                <span class="pill pill-neutral" id="settings-version-badge">v0.2.0</span>
+              </div>
+
+              <div class="update-status-row">
+                <span class="pill pill-commute" id="settings-update-badge">Non vérifié</span>
+                <span class="hint-text" id="settings-update-status">Clique sur « Vérifier les mises à jour » pour rechercher une nouvelle version.</span>
+              </div>
+
+              <p class="update-notes hidden" id="settings-update-notes"></p>
+
+              <div class="update-progress-wrap hidden" id="update-progress-wrap" aria-live="polite">
+                <div class="update-progress-track">
+                  <div class="update-progress-bar" id="update-progress-bar" style="width: 0%;"></div>
+                </div>
+                <span class="hint-text" id="update-progress-label">0 %</span>
+              </div>
+
+              <div class="btn-group" style="margin-top: 12px;">
+                <button class="btn btn-secondary" id="btn-check-updates" type="button">
+                  <span class="btn-spinner hidden" id="check-updates-spinner"></span>
+                  <span>Vérifier les mises à jour</span>
+                </button>
+                <button class="btn btn-primary hidden" id="btn-download-update" type="button">
+                  Télécharger la mise à jour
+                </button>
+                <button class="btn btn-primary hidden" id="btn-apply-update" type="button">
+                  Redémarrer et mettre à jour
+                </button>
+              </div>
+            </div>
           </div>
 
           <!-- Sous-onglet 2 : Agenda & EDT -->
@@ -1377,7 +1414,7 @@
               <div class="form-grid-3">
                 <div class="field">
                   <label>Adresse du domicile</label>
-                  <div class="readonly-info-pill" id="home-address-pill">14 rue Jean Bernier, Valenciennes</div>
+                  <div class="readonly-info-pill" id="home-address-pill">Non configurée (Réglages → Transports)</div>
                 </div>
                 <div class="field">
                   <label>Temps de trajet campus</label>
@@ -1417,8 +1454,8 @@
             <div class="card settings-card" id="card-transit">
               <div class="card-head-row">
                 <div>
-                  <h2 id="transit-section-title">Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)</h2>
-                  <p class="card-desc" id="transit-section-desc">Choisit le dernier tram T1 ou T2 (prolongé Université) à Nungesser avant tes cours à l'INSA Mont Houy, puis le premier tram retour.</p>
+                  <h2 id="transit-section-title">Adresse locale &amp; Transports à proximité</h2>
+                  <p class="card-desc" id="transit-section-desc">Configure ton adresse (stockée uniquement en local) pour géocoder ton domicile via la BAN et détecter les transports autour de chez toi.</p>
                 </div>
                 <label class="toggle-control">
                   <input type="checkbox" id="toggle-tram-enabled" checked />
@@ -1428,33 +1465,49 @@
               </div>
 
               <div class="transit-route-box">
-                <span class="transit-step" id="transit-step-home">14 rue Jean Bernier</span>
+                <span class="transit-step" id="transit-step-home">Domicile</span>
                 <span class="transit-arrow">→</span>
-                <span class="transit-step" id="transit-step-stop">Arrêt Nungesser <strong>(9 min à pied)</strong></span>
+                <span class="transit-step" id="transit-step-stop">Arrêt proche <strong>(à détecter)</strong></span>
                 <span class="transit-arrow">→</span>
-                <span class="transit-step transit-step-tram" id="transit-step-ride">Tram T1 / T2 <strong>(9 min)</strong></span>
+                <span class="transit-step transit-step-tram" id="transit-step-ride">Transport <strong>(9 min)</strong></span>
                 <span class="transit-arrow">→</span>
-                <span class="transit-step" id="transit-step-campus">Campus Mont Houy INSA <strong>(4 min)</strong></span>
+                <span class="transit-step" id="transit-step-campus">Destination <strong>(4 min)</strong></span>
               </div>
 
               <div class="form-grid-3 transport-options-grid">
                 <div class="field">
-                  <label for="input-transport-home-address">Domicile semaine</label>
-                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 14 Rue Michel Moriamez, Aulnoy-lez-Valenciennes" />
+                  <label for="input-transport-home-address">Adresse du domicile (locale uniquement)</label>
+                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 10 Rue de la République, 59300 Valenciennes" />
                 </div>
                 <div class="field">
-                  <label for="sel-transport-commute-mode">Mode de trajet campus</label>
+                  <label for="sel-transport-commute-mode">Mode de trajet</label>
                   <select id="sel-transport-commute-mode" class="input">
-                    <option value="tram">Tram T1 / T2</option>
+                    <option value="tram">Transports en commun</option>
                     <option value="walk">À pied</option>
-                    <option value="auto">Selon la destination (Claudin Le Jeune / Carpeaux)</option>
+                    <option value="auto">Selon la destination (pack campus)</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="input-transport-tram-stop">Arrêt de tram proche</label>
-                  <input type="text" id="input-transport-tram-stop" class="input" placeholder="Ex : Chemin Vert ou Nungesser" />
+                  <label for="input-transport-tram-stop">Arrêt principal proche</label>
+                  <input type="text" id="input-transport-tram-stop" class="input" placeholder="Ex : arrêt bus, tram, métro ou gare" />
                 </div>
               </div>
+
+              <div class="btn-group" style="margin-top: 10px;">
+                <button class="btn btn-primary btn-sm" id="btn-geocode-address" type="button">
+                  <span class="btn-spinner hidden" id="geocode-spinner"></span>
+                  <span id="geocode-btn-label">Localiser &amp; détecter les transports</span>
+                </button>
+                <div class="field" style="margin: 0; min-width: 240px;">
+                  <select id="sel-transport-campus-pack" class="input" aria-label="Pack campus optionnel">
+                    <option value="auto">Pack campus : Auto (selon la ville)</option>
+                    <option value="insa_hdf_valenciennes">Pack campus : INSA HdF (Valenciennes)</option>
+                    <option value="none">Pack campus : Désactivé</option>
+                  </select>
+                </div>
+              </div>
+              <p class="hint-text" id="settings-geocode-status">Saisis ton adresse puis clique sur « Localiser &amp; détecter les transports » (API BAN + OpenStreetMap).</p>
+              <div class="hint-text" id="settings-nearby-stops"></div>
 
               <div class="form-grid-2 transport-dest-modes-row hidden" id="transport-dest-modes-row">
                 <div class="field">
@@ -1476,7 +1529,7 @@
               <div class="form-grid-2 transport-parents-row">
                 <div class="field">
                   <label for="input-parents-home-address">Domicile week-end / vacances (parents)</label>
-                  <input type="text" id="input-parents-home-address" class="input" placeholder="Ex : 4 rue Saint-Rémy, 54700 Maidières" />
+                  <input type="text" id="input-parents-home-address" class="input" placeholder="Ex : 5 Avenue Victor Hugo, 54000 Nancy" />
                 </div>
                 <div class="field">
                   <label for="input-main-train-route">Trajet train principal (SNCF Connect / Google Calendar)</label>
@@ -1567,7 +1620,7 @@
               <div class="form-grid-2">
                 <div class="field">
                   <label for="input-tasks-api-url">URL API tâches</label>
-                  <input type="text" inputmode="url" id="input-tasks-api-url" class="input" placeholder="http://100.100.220.99:8090" value="" autocomplete="off" />
+                  <input type="text" inputmode="url" id="input-tasks-api-url" class="input" placeholder="http://127.0.0.1:8090" value="" autocomplete="off" />
                 </div>
                 <div class="field">
                   <label for="input-tasks-api-token">Token Bearer (API_TOKEN)</label>

@@ -863,9 +863,9 @@ class GeminiSchedulerService:
         items: Sequence[GroceryItemInput],
         stores: Sequence[GroceryStore],
         free_slots: Sequence[FreeSlot],
-        departure_label: str = "14 rue Jean Bernier, Valenciennes",
+        departure_label: str = "Domicile",
         departure_coords: tuple[float, float] = (50.357, 3.516),
-        home_address: str = "14 rue Jean Bernier, Valenciennes",
+        home_address: str = "Domicile",
         home_coords: tuple[float, float] = (50.357, 3.516),
         temperature: float = 0.1,
     ) -> GroceryOptimizationProposal:
@@ -896,7 +896,7 @@ class GeminiSchedulerService:
             "",
             "=== CONTEXTE GÉOGRAPHIQUE VALENCIENNES / TRAM T1 ===",
             f"Sur le trajet retour depuis Campus Mont Houy (INSA) vers le domicile ({home_address}) :",
-            "- Zone Mont Houy / Arrêt Tram T1 Chemin Vert (Aulnoy-lez-Valenciennes) : E.Leclerc (12 Rue Michel Moriamez / Auto-clé & Drive), "
+            "- Zone Mont Houy / Arrêt Tram T1 Chemin Vert (Aulnoy-lez-Valenciennes) : E.Leclerc (Zone Chemin Vert / Auto-clé & Drive), "
             "Picard (Zone Chemin Vert), Otera (Zone Mont Houy).",
             "- Petite-Forêt : Auchan (C.C. Aushopping), à enchaîner logiquement sans aller-retour inutile.",
             "",

@@ -112,18 +112,17 @@ class ConfigManager:
         return config.model_copy(update={"favorite_stores": updated_stores}), True
 
     def _migrate_transport_config(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Migre l'ancien trajet (5 min vers Saint-Waast) vers Nungesser (9 min depuis Jean Bernier)."""
+        """Migre les anciens noms d'arrêts Transvilles hérités vers Nungesser si configuré."""
         if normalize_profile_id(config.profile_id) != "default" or self._profile != "default":
             return config, False
         transport = config.transport
-        home_lower = (transport.home_address or "").lower()
         stop_lower = (transport.nearest_tram_stop or "").lower()
 
         updates: dict[str, Any] = {}
-        if "jean bernier" in home_lower and transport.walk_to_tram_minutes == 5:
-            updates["walk_to_tram_minutes"] = 9
         if "saint-waast" in stop_lower or "pont jacob" in stop_lower:
             updates["nearest_tram_stop"] = "Nungesser"
+            if transport.walk_to_tram_minutes == 5:
+                updates["walk_to_tram_minutes"] = 9
 
         if not updates:
             return config, False
@@ -143,9 +142,8 @@ class ConfigManager:
         return config, False
 
     def _migrate_matteo_profile(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Met à jour un profil Mattéo déjà créé sur disque avec les précisions exactes
-        (14 Rue Michel Moriamez, 2m Chemin Vert, 8m Carpeaux, 15m Claudin Lejeune,
-        tolérance 8 min, tâches bruyantes 09:00–23:00, magasins E.Leclerc/Auchan/Picard).
+        """Met à jour un profil Mattéo déjà créé sur disque avec les paramètres locaux par défaut
+        (temps de marche, tolérance 8 min, tâches bruyantes 09:00–23:00, magasins E.Leclerc/Auchan/Picard).
         """
         if normalize_profile_id(config.profile_id) != "matteo" and self._profile != "matteo":
             return config, False
@@ -155,9 +153,6 @@ class ConfigManager:
 
         transport = config.transport
         t_updates: dict[str, Any] = {}
-        addr_low = (transport.home_address or "").lower()
-        if "moriamé" in addr_low or "jean bernier" in addr_low or not addr_low:
-            t_updates["home_address"] = MATTEO_HOME_ADDRESS
         if transport.walk_to_tram_minutes in (3, 4, 9):
             t_updates["walk_to_tram_minutes"] = 2
         if transport.campus_walk_minutes == 4:

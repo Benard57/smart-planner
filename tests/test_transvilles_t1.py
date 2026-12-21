@@ -170,7 +170,7 @@ def test_transvilles_t1_outbound_weekend_saturday_and_sunday(tmp_path: Path) -> 
 
 
 def test_transvilles_t1_return_trip_weekday_and_sunday(tmp_path: Path) -> None:
-    """Retour depuis Campus Mont Houy vers 14 rue Jean Bernier (4 min marche + attente + 9 min tram + 9 min marche)."""
+    """Retour depuis Campus Mont Houy vers Domicile (4 min marche + attente + 9 min tram + 9 min marche)."""
     service = TransvillesT1Service(data_dir=tmp_path)
 
     # Semaine pointe 17:30 : à l'arrêt 17:34 -> renfort Tram T2 17:37 -> Nungesser 17:46 -> domicile 17:55 (3 min attente)
@@ -258,6 +258,8 @@ def test_scheduler_and_bridge_expose_exact_t1_trip_and_update_endpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = AppConfig()
+    cfg.transport.home_city = "Valenciennes"
+    cfg.transport.nearest_tram_stop = "Nungesser"
     service = TransvillesT1Service(data_dir=tmp_path)
 
     # Cours à 10:15 -> 12:15 en semaine à Claudin Le Jeune 2 -> arrêt Moriamez Recherche (11 min de rame)
@@ -327,7 +329,7 @@ def test_campus_stop_mapping_and_9min_walk_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Vérifie le mapping des 3 arrêts campus (Mont Houy / Moriamez Recherche / Université)
-    et la migration automatique de 5 min -> 9 min pour Jean Bernier."""
+    et la migration automatique de 5 min (Saint-Waast) -> 9 min (Nungesser)."""
     assert resolve_campus_stop("CLJ2-AMPHI") == ("Moriamez Recherche", 2)
     assert resolve_campus_stop("AB2-014 E (ABEL DE PUJOL2)") == ("Moriamez Recherche", 2)
     assert resolve_campus_stop("AB1-206 S") == ("Moriamez Recherche", 2)
@@ -386,7 +388,7 @@ def test_campus_stop_mapping_and_9min_walk_migration(
             {
                 "transport": {
                     "enabled": True,
-                    "home_address": "14 rue Jean Bernier, Valenciennes",
+                    "home_address": "10 Rue Exemple, Valenciennes",
                     "nearest_tram_stop": "Saint-Waast / Pont Jacob (Ligne T1)",
                     "walk_to_tram_minutes": 5,
                 }

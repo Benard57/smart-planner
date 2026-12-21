@@ -54,16 +54,45 @@ jobs:
           DEFAULT_GEMINI_API_KEY: ${{ secrets.DEFAULT_GEMINI_API_KEY }}
         run: python build.py
 
-      - name: Upload SmartPlanner.exe artifact
+      - name: Package release asset & generate latest.json
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag.StartsWith("v")) {
+            $ver = $tag.Substring(1)
+          } else {
+            $ver = python -c "from src.version import APP_VERSION; print(APP_VERSION)"
+            $tag = "v$ver"
+          }
+          if (Test-Path "dist/SmartPlanner.exe") {
+            $asset = "dist/SmartPlanner.exe"
+            $assetName = "SmartPlanner.exe"
+          } elseif (Test-Path "dist/SmartPlanner/SmartPlanner.exe") {
+            $asset = "dist/SmartPlanner-win64.zip"
+            $assetName = "SmartPlanner-win64.zip"
+            if (Test-Path $asset) { Remove-Item $asset -Force }
+            Compress-Archive -Path "dist/SmartPlanner" -DestinationPath $asset
+          } else {
+            throw "Aucun exécutable trouvé dans dist/"
+          }
+          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$assetName"
+          python scripts/generate_update_manifest.py $asset --version $ver --url $url --notes "Release $tag" --output "dist/latest.json"
+          Write-Host "RELEASE_ASSET=$asset" >> $env:GITHUB_ENV
+
+      - name: Upload SmartPlanner release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SmartPlanner-Windows-exe
-          path: dist/SmartPlanner.exe
+          name: SmartPlanner-Windows-release
+          path: |
+            ${{ env.RELEASE_ASSET }}
+            dist/latest.json
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag v*
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/SmartPlanner.exe
+          files: |
+            ${{ env.RELEASE_ASSET }}
+            dist/latest.json
           generate_release_notes: true

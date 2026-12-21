@@ -110,13 +110,13 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "E.Leclerc Express" in js_text
     assert "Chemin Vert" in js_text
 
-    # Vérifier la fiche Transvilles T1 & T2 et l'absence de Tertiales / durées manuelles par campus
-    assert "Trajet automatique Transvilles — Lignes T1 &amp; T2 (renfort Université)" in html_text
-    assert "Tram T1 / T2 <strong>(9 min)</strong>" in html_text
+    # Vérifier la fiche Transports généralisée + pack campus optionnel et l'absence de Tertiales / durées manuelles par campus
+    assert "Adresse locale &amp; Transports à proximité" in html_text
+    assert "btn-geocode-address" in html_text
+    assert "sel-transport-campus-pack" in html_text
     assert "Mettre à jour les horaires Transvilles T1 / T2" in html_text
     assert '<span class="toggle-label">Actif</span>' in html_text
     assert "white-space: nowrap;" in css_text
-    assert "Nungesser" in html_text
     assert "Campus Mont Houy" in html_text
     assert "tertiales" not in html_text.lower()
     assert "tertiales" not in js_text.lower()
@@ -399,8 +399,8 @@ def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None
     assert init_resp["ok"] is True
     assert init_resp["data"]["config"]["course_start_grace_minutes"] == 5
     assert init_resp["data"]["config"]["transport"]["tram_line"] == "T1"
-    assert init_resp["data"]["config"]["transport"]["nearest_tram_stop"] == "Nungesser"
-    assert init_resp["data"]["config"]["transport"]["campus_stop"] == "Campus Mont Houy"
+    assert init_resp["data"]["config"]["transport"]["nearest_tram_stop"] == ""
+    assert init_resp["data"]["config"]["transport"]["campus_pack"] == "auto"
     assert init_resp["data"]["transvilles_status"]["ride_minutes"] == 9
 
     save_resp = bridge.save_settings(
@@ -507,9 +507,9 @@ def test_bridge_groceries_optimization_and_appearance_presets(tmp_path: Path) ->
     fake_gemini_client.interactions.create.return_value = SimpleNamespace(
         output_text=json.dumps(
             {
-                "departure_label": "14 rue Jean Bernier, Valenciennes",
-                "return_label": "14 rue Jean Bernier, Valenciennes",
-                "route_summary": "14 rue Jean Bernier → Picard → Otera → 14 rue Jean Bernier",
+                "departure_label": "10 Rue Exemple, Valenciennes",
+                "return_label": "10 Rue Exemple, Valenciennes",
+                "route_summary": "10 Rue Exemple → Picard → Otera → 10 Rue Exemple",
                 "total_travel_minutes": 20,
                 "total_shop_minutes": 25,
                 "total_duration_minutes": 45,
