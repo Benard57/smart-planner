@@ -30,8 +30,15 @@
   }
 
   function resolveSettingsSubtab(tabKey) {
-    const valid = { appearance: 1, agenda: 1, daily: 1, transport: 1, ai: 1 };
-    return valid[tabKey] ? tabKey : "appearance";
+    const aliases = {
+      profile: "profile",
+      daily: "profile",
+      transport: "transport",
+      agenda: "transport",
+      appearance: "appearance",
+      ai: "appearance",
+    };
+    return aliases[tabKey] || "profile";
   }
 
   function resolveNavigationTarget(viewKey, subtab = null) {
@@ -87,11 +94,9 @@
       });
     }
     const panes = {
-      appearance: $("settings-pane-appearance"),
-      agenda: $("settings-pane-agenda"),
-      daily: $("settings-pane-daily"),
+      profile: $("settings-pane-profile"),
       transport: $("settings-pane-transport"),
-      ai: $("settings-pane-ai"),
+      appearance: $("settings-pane-appearance"),
     };
     Object.keys(panes).forEach((k) => {
       applyExclusivePaneState(panes[k], k === key);
@@ -136,7 +141,7 @@
   function restoreAllSubtabs() {
     setTasksSubtab(restoreSubtabSession("tasks", "todo"));
     setGroceriesSubtab(restoreSubtabSession("groceries", "list"));
-    setSettingsSubtab(restoreSubtabSession("settings", "appearance"));
+    setSettingsSubtab(restoreSubtabSession("settings", "profile"));
   }
 
   const navigationModule = {

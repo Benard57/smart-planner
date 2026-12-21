@@ -26,6 +26,8 @@
     applyProfileUi,
     openProfilePickerModal,
     closeProfilePickerModal,
+    setSelectedOnboardGeo,
+    handleCompleteOnboarding,
     handleSwitchProfile,
     handlePickFlexibleActivity,
   } = SP.profile;
@@ -267,27 +269,84 @@
     });
     $("sidebar-status-card").addEventListener("click", () => navigate("settings", "agenda"));
     if ($("btn-switch-profile")) {
-      $("btn-switch-profile").addEventListener("click", () => openProfilePickerModal(true));
+      $("btn-switch-profile").addEventListener("click", () => navigate("settings", "profile"));
     }
+    if ($("btn-reopen-onboarding")) {
+      $("btn-reopen-onboarding").addEventListener("click", () => openProfilePickerModal(true));
+    }
+    if ($("onboarding-form")) {
+      $("onboarding-form").addEventListener("submit", handleCompleteOnboarding);
+    }
+
+    // Auto-complétion d'adresse BAN (Onboarding + Réglages Transports)
+    function attachBanAutocomplete(inputId, listId, onSelect) {
+      const inp = $(inputId);
+      const list = $(listId);
+      if (!inp || !list) return;
+      let debounceTimer = null;
+      inp.addEventListener("input", () => {
+        const q = inp.value.trim();
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (q.length < 3) {
+          list.innerHTML = "";
+          list.classList.add("hidden");
+          return;
+        }
+        debounceTimer = setTimeout(async () => {
+          try {
+            const res = await callApi("autocomplete_address_ban", q);
+            const items = (res && Array.isArray(res.suggestions)) ? res.suggestions : [];
+            if (items.length === 0) {
+              list.innerHTML = "";
+              list.classList.add("hidden");
+              return;
+            }
+            list.innerHTML = items
+              .map((it, idx) => `<button type="button" class="ban-suggestion-item" data-idx="${idx}">${escapeHtml(it.label)}</button>`)
+              .join("");
+            list._items = items;
+            list.classList.remove("hidden");
+          } catch (_e) {
+            list.classList.add("hidden");
+          }
+        }, 250);
+      });
+      list.addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".ban-suggestion-item");
+        if (!btn) return;
+        const item = (list._items || [])[parseInt(btn.dataset.idx, 10)];
+        if (item) {
+          inp.value = item.label;
+          list.classList.add("hidden");
+          if (typeof onSelect === "function") onSelect(item);
+        }
+      });
+      document.addEventListener("click", (ev) => {
+        if (!inp.contains(ev.target) && !list.contains(ev.target)) {
+          list.classList.add("hidden");
+        }
+      });
+    }
+    attachBanAutocomplete("input-onboard-address", "onboard-address-suggestions", (item) => {
+      setSelectedOnboardGeo(item);
+    });
+    attachBanAutocomplete("input-transport-home-address", "transport-address-suggestions", () => {
+      handleGeocodeAddress();
+    });
     if ($("btn-profile-modal-close")) {
       $("btn-profile-modal-close").addEventListener("click", closeProfilePickerModal);
     }
     if ($("profile-launch-backdrop")) {
       $("profile-launch-backdrop").addEventListener("click", (ev) => {
         if (ev.target === $("profile-launch-backdrop")) {
-          closeProfilePickerModal();
+          const closeBtn = $("btn-profile-modal-close");
+          if (!closeBtn || !closeBtn.classList.contains("hidden")) {
+            closeProfilePickerModal();
+          }
         }
       });
     }
-    if ($("profile-picker-grid")) {
-      $("profile-picker-grid").addEventListener("click", (ev) => {
-        const btn = ev.target.closest("button[data-profile-id]");
-        if (btn && btn.dataset.profileId) {
-          handleSwitchProfile(btn.dataset.profileId);
-        }
-      });
-    }
-    $("btn-planning-open-settings").addEventListener("click", () => navigate("settings", "agenda"));
+    $("btn-planning-open-settings").addEventListener("click", () => navigate("settings", "transport"));
     $("btn-refresh-agenda").addEventListener("click", () => refreshAgenda(false));
 
     // Actions des états vides compacts (1 phrase + 1 bouton)
@@ -1611,7 +1670,7 @@
     try {
       // 1. Démarrage cache-first instantané (< 100 ms, zéro blocage réseau Google)
       const initData = await callApi("get_initial_state", true);
-      state.appVersion = initData.version || "0.2.0";
+      state.appVersion = initData.version || "0.3.0";
       renderUpdateStatus({ status: "idle", current_version: state.appVersion });
       state.config = initData.config;
       state.profileUi = initData.profile_ui || null;
@@ -1630,8 +1689,8 @@
       applyProfileUi();
       renderGroceryQuickAdds();
       restoreAllSubtabs();
-      if (initData.prompt_profile_on_launch) {
-        openProfilePickerModal(true);
+      if (initData.needs_onboarding) {
+        openProfilePickerModal(false);
       }
       if (initData.auto_imported_ics && initData.auto_imported_ics.file_name) {
         showToast(

@@ -559,15 +559,31 @@ def _resolve_commute_mode_for_course(
     transport: TransportConfig | None,
     dest_key: str,
 ) -> str:
-    """Retourne `walk` ou `tram` selon la préférence globale et par destination."""
+    """Retourne le mode de trajet (`walk`, `bike`, `car`, `transit`, `tram`) selon la préférence."""
     if transport is None:
         return "tram"
-    if transport.commute_mode == "walk":
-        return "walk"
-    if transport.commute_mode == "tram":
-        return "tram"
+    if transport.commute_mode in ("walk", "bike", "car", "transit", "tram"):
+        return transport.commute_mode
     # Mode `auto` : choisit par destination (ex: Carpeaux à pied, Claudin Le Jeune en tram)
     return transport.destination_modes.get(dest_key, "tram")
+
+
+def _resolve_direct_mode_minutes(
+    mode: str,
+    transport: TransportConfig | None,
+    constraints: ConstraintsConfig,
+    dest_key: str,
+) -> tuple[int, str]:
+    """Retourne `(duree_min, libelle_mode)` pour les modes directs (marche, vélo, voiture)."""
+    if mode == "walk":
+        return (_resolve_walk_minutes(transport, dest_key), "À pied")
+    if mode == "bike":
+        mins = max(5, int(constraints.commute_minutes or 12))
+        return (mins, "À vélo")
+    if mode == "car":
+        mins = max(5, int(constraints.commute_minutes or 15))
+        return (mins, "En voiture")
+    return (_resolve_walk_minutes(transport, dest_key), "À pied")
 
 
 def _resolve_walk_minutes(transport: TransportConfig | None, dest_key: str) -> int:
@@ -814,25 +830,27 @@ def _build_commute_blocks(
             )
             first_mode = _resolve_commute_mode_for_course(transport, first_dest_key)
 
-            if first_mode == "walk":
-                walk_min = _resolve_walk_minutes(transport, first_dest_key)
+            if first_mode in ("walk", "bike", "car"):
+                direct_min, mode_label = _resolve_direct_mode_minutes(
+                    first_mode, transport, constraints, first_dest_key
+                )
                 aller_end = min(first_start + grace_delta, first_end)
-                aller_start = aller_end - timedelta(minutes=walk_min)
+                aller_start = aller_end - timedelta(minutes=direct_min)
                 clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
                 if clipped is not None:
                     blocks.append(
                         CalendarEvent(
                             id=f"constraint-commute-aller-{day.isoformat()}",
-                            title=f"Trajet aller · À pied ({walk_min} min → {first_dest_label})",
+                            title=f"Trajet aller · {mode_label} ({direct_min} min → {first_dest_label})",
                             start=clipped[0],
                             end=clipped[1],
                             source=EventSource.CONSTRAINT,
                             constraint_kind=ConstraintKind.COMMUTE,
-                            campus=first_course.campus or "Campus Mont Houy",
+                            campus=first_course.campus or ("Campus Mont Houy" if pack_active else "Campus"),
                             location=first_course.location,
                             description=(
-                                f"À pied · Départ {clipped[0].strftime('%H:%M')} ({home_addr}) "
-                                f"→ {first_dest_label} {clipped[1].strftime('%H:%M')} ({walk_min} min)"
+                                f"{mode_label} · Départ {clipped[0].strftime('%H:%M')} ({home_addr}) "
+                                f"→ {first_dest_label} {clipped[1].strftime('%H:%M')} ({direct_min} min)"
                             ),
                         )
                     )
@@ -874,25 +892,27 @@ def _build_commute_blocks(
 
             if skip_campus_return:
                 pass
-            elif last_mode == "walk":
-                walk_min = _resolve_walk_minutes(transport, last_dest_key)
+            elif last_mode in ("walk", "bike", "car"):
+                direct_min, mode_label = _resolve_direct_mode_minutes(
+                    last_mode, transport, constraints, last_dest_key
+                )
                 retour_start = last_end
-                retour_end = last_end + timedelta(minutes=walk_min)
+                retour_end = last_end + timedelta(minutes=direct_min)
                 clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
                 if clipped_ret is not None:
                     blocks.append(
                         CalendarEvent(
                             id=f"constraint-commute-retour-{day.isoformat()}",
-                            title=f"Trajet retour · À pied ({walk_min} min ← {last_dest_label})",
+                            title=f"Trajet retour · {mode_label} ({direct_min} min ← {last_dest_label})",
                             start=clipped_ret[0],
                             end=clipped_ret[1],
                             source=EventSource.CONSTRAINT,
                             constraint_kind=ConstraintKind.COMMUTE,
-                            campus=last_course.campus or "Campus Mont Houy",
+                            campus=last_course.campus or ("Campus Mont Houy" if pack_active else "Campus"),
                             location=last_course.location,
                             description=(
-                                f"À pied · Sortie {last_dest_label} {clipped_ret[0].strftime('%H:%M')} "
-                                f"→ Domicile {clipped_ret[1].strftime('%H:%M')} ({walk_min} min)"
+                                f"{mode_label} · Sortie {last_dest_label} {clipped_ret[0].strftime('%H:%M')} "
+                                f"→ Domicile {clipped_ret[1].strftime('%H:%M')} ({direct_min} min)"
                             ),
                         )
                     )

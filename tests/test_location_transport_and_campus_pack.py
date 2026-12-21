@@ -224,3 +224,158 @@ def test_bridge_geocode_and_discover_transport_persists_locally(tmp_path: Path) 
     assert reloaded.transport.home_address == "10 Place d'Armes 59300 Valenciennes"
     assert reloaded.transport.home_lat == pytest.approx(50.357)
     assert reloaded.transport.home_lon == pytest.approx(3.523)
+
+
+def test_v030_universal_onboarding_ban_autocomplete_and_local_profile(tmp_path: Path) -> None:
+    from src.version import APP_VERSION
+
+    assert APP_VERSION == "0.3.0"
+
+    bridge = SmartPlannerBridge(data_dir=tmp_path, profile="default")
+    init = bridge.get_initial_state(fast_boot=True)
+    assert init["ok"] is True
+    assert init["data"]["version"] == "0.3.0"
+    assert init["data"]["needs_onboarding"] is True
+
+    ban_suggestions = {
+        "features": [
+            {
+                "geometry": {"type": "Point", "coordinates": [4.8357, 45.764]},
+                "properties": {
+                    "label": "10 Rue de la République 69001 Lyon",
+                    "city": "Lyon",
+                    "postcode": "69001",
+                    "score": 0.95,
+                },
+            }
+        ]
+    }
+    with patch(
+        "src.services.location_transport_service.requests.get",
+        return_value=_mock_json_response(ban_suggestions),
+    ):
+        ac = bridge.autocomplete_address_ban("10 rue de la République")
+    assert ac["ok"] is True
+    assert len(ac["data"]["suggestions"]) == 1
+    assert ac["data"]["suggestions"][0]["city"] == "Lyon"
+
+    with (
+        patch("src.services.location_transport_service.requests.post", return_value=_mock_json_response({"elements": []})),
+        patch("src.services.location_transport_service.requests.get", return_value=_mock_json_response([])),
+    ):
+        onboard = bridge.complete_onboarding(
+            {
+                "first_name": "Camille",
+                "address": "10 Rue de la République 69001 Lyon",
+                "lat": 45.764,
+                "lon": 4.8357,
+                "city": "Lyon",
+                "postcode": "69001",
+                "school_or_workplace": "Université Lyon 1",
+                "commute_mode": "bike",
+            }
+        )
+    assert onboard["ok"] is True
+    assert onboard["data"]["onboarding_completed"] is True
+    assert onboard["data"]["campus_pack_active"] is False
+    assert onboard["data"]["config"]["profile_label"] == "Camille"
+    assert onboard["data"]["config"]["school_or_workplace"] == "Université Lyon 1"
+    assert onboard["data"]["config"]["transport"]["commute_mode"] == "bike"
+    assert (tmp_path / "profile.local.json").is_file()
+
+    init_after = bridge.get_initial_state(fast_boot=True)
+    assert init_after["data"]["needs_onboarding"] is False
+
+
+def test_v030_generic_commute_modes_ai_proxy_and_settings_layout() -> None:
+    from src.services.gemini_service import GeminiSchedulerService
+
+    cfg = AppConfig(ai_proxy_url="https://proxy.exemple.fr/")
+    assert cfg.ai_provider == "gemini"
+    assert cfg.ai_proxy_url == "https://proxy.exemple.fr"
+
+    for mode in ("walk", "bike", "car", "transit"):
+        t = TransportConfig(commute_mode=mode)
+        assert t.commute_mode == mode
+
+    # GeminiSchedulerService accepte ai_proxy_url sans clé locale embarquée
+    svc = GeminiSchedulerService(api_key="", ai_proxy_url="https://proxy.exemple.fr")
+    with patch("src.services.gemini_service.genai.Client") as mock_client:
+        svc._get_client()
+        mock_client.assert_called_once()
+        kwargs = mock_client.call_args.kwargs
+        assert kwargs["api_key"] == "proxy"
+        assert kwargs["http_options"].base_url == "https://proxy.exemple.fr"
+
+    # Vérifie les 3 sections de Réglages + accordéon Avancé replié par défaut dans index.html
+    html = Path("src/ui/web/index.html").read_text(encoding="utf-8")
+    assert 'data-settings-subtab="profile"' in html
+    assert 'data-settings-subtab="transport"' in html
+    assert 'data-settings-subtab="appearance"' in html
+    assert 'id="settings-advanced-accordion"' in html
+    assert '<details class="card settings-card advanced-accordion" id="settings-advanced-accordion">' in html
+    assert 'id="input-ai-proxy-url"' in html
+    assert 'id="input-update-manifest-url"' in html
+    assert 'id="onboarding-form"' in html
+    assert 'id="settings-version-badge">v0.3.0<' in html
+
+
+def test_v030_overpass_local_cache_and_offline_error_and_ai_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import requests as _requests
+    from src.paths import get_default_ai_proxy_url
+    from src.services.gemini_service import GeminiSchedulerService, MissingApiKeyError
+    from src.services.location_transport_service import fetch_nearby_stops_overpass_with_status
+
+    # 1. Cache local Overpass : 1er appel réseau -> cache écrit ; 2e appel servi depuis cache sans réseau
+    overpass_payload = {
+        "elements": [
+            {
+                "type": "node",
+                "lat": 48.8566,
+                "lon": 2.3522,
+                "tags": {"name": "Hôtel de Ville", "station": "subway", "network": "RATP", "route_ref": "1;11"},
+            }
+        ]
+    }
+    with patch(
+        "src.services.location_transport_service.requests.post",
+        return_value=_mock_json_response(overpass_payload),
+    ) as mock_post:
+        stops1, from_cache1, err1 = fetch_nearby_stops_overpass_with_status(
+            48.8566, 2.3522, radius_m=600, data_dir=tmp_path
+        )
+        assert len(stops1) == 1
+        assert from_cache1 is False
+        assert err1 == ""
+        assert mock_post.call_count == 1
+
+    with patch(
+        "src.services.location_transport_service.requests.post",
+        side_effect=_requests.ConnectionError("offline"),
+    ):
+        stops2, from_cache2, err2 = fetch_nearby_stops_overpass_with_status(
+            48.8566, 2.3522, radius_m=600, data_dir=tmp_path
+        )
+        assert len(stops2) == 1
+        assert from_cache2 is True
+        assert err2 == ""
+
+        # Sans cache et hors ligne -> message d'erreur propre et non bloquant
+        stops3, from_cache3, err3 = fetch_nearby_stops_overpass_with_status(
+            43.6047, 1.4442, radius_m=600, data_dir=tmp_path
+        )
+        assert stops3 == []
+        assert from_cache3 is False
+        assert "hors ligne" in err3.lower() or "indisponible" in err3.lower()
+
+    # 2. ai_proxy_url via variable d'environnement SMARTPLANNER_AI_PROXY_URL
+    monkeypatch.setenv("SMARTPLANNER_AI_PROXY_URL", "https://proxy.smartplanner.local/")
+    assert get_default_ai_proxy_url(env_path=tmp_path / "missing.env") == "https://proxy.smartplanner.local"
+    monkeypatch.delenv("SMARTPLANNER_AI_PROXY_URL", raising=False)
+
+    # 3. Sans clé Gemini ni proxy -> erreur métier claire pointant vers Réglages -> Avancé (sans crash)
+    svc_no_key = GeminiSchedulerService(api_key="", ai_proxy_url="")
+    with pytest.raises(MissingApiKeyError, match="Réglages → Avancé"):
+        svc_no_key._get_client()

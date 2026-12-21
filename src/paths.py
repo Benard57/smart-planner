@@ -27,6 +27,7 @@ DEFAULT_GEMINI_ENV_VAR = "DEFAULT_GEMINI_API_KEY"
 FALLBACK_GEMINI_ENV_VAR = "GEMINI_API_KEY"
 DEFAULT_TASKS_API_TOKEN_ENV_VAR = "SMARTPLANNER_TASKS_API_TOKEN"
 FALLBACK_TASKS_API_TOKEN_ENV_VAR = "TASKS_API_TOKEN"
+AI_PROXY_URL_ENV_VAR = "SMARTPLANNER_AI_PROXY_URL"
 _PROFILE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -351,6 +352,21 @@ def get_default_tasks_api_token(env_path: Path | None = None) -> str:
     for candidate in candidates:
         cleaned = candidate.strip()
         if cleaned:
+            return cleaned
+    return ""
+
+
+def get_default_ai_proxy_url(env_path: Path | None = None) -> str:
+    """Récupère l'URL de proxy IA optionnelle depuis l'environnement ou `.env`."""
+    bundled_env = load_bundled_env(env_path=env_path)
+    for candidate in (
+        os.environ.get(AI_PROXY_URL_ENV_VAR, ""),
+        bundled_env.get(AI_PROXY_URL_ENV_VAR, ""),
+    ):
+        cleaned = str(candidate or "").strip().rstrip("/")
+        if cleaned:
+            if "://" not in cleaned:
+                cleaned = f"https://{cleaned}"
             return cleaned
     return ""
 

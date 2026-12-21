@@ -196,10 +196,12 @@ class GeminiSchedulerService:
         client: Any | None = None,
         ai_provider: str = "gemini",
         ollama_client: Any | None = None,
+        ai_proxy_url: str = "",
     ) -> None:
         self._api_key = api_key.strip()
         self._model = resolve_gemini_model(model)
         self._client = client
+        self._ai_proxy_url = str(ai_proxy_url or "").strip().rstrip("/")
         raw_provider = str(ai_provider or "gemini").strip().lower()
         self._ai_provider = (
             raw_provider
@@ -221,13 +223,16 @@ class GeminiSchedulerService:
     def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
-        if not self._api_key:
+        if not self._api_key and not self._ai_proxy_url:
             raise MissingApiKeyError(
-                "Aucune clé API Gemini n'est configurée. Renseignez-la dans l'onglet Réglages."
+                "Aucune clé API Gemini ni proxy IA configuré. Renseigne-les dans Réglages → Avancé."
             )
+        http_opts_kwargs: dict[str, Any] = {"timeout": GEMINI_HTTP_TIMEOUT_MS}
+        if self._ai_proxy_url:
+            http_opts_kwargs["base_url"] = self._ai_proxy_url
         self._client = genai.Client(
-            api_key=self._api_key,
-            http_options=genai_types.HttpOptions(timeout=GEMINI_HTTP_TIMEOUT_MS),
+            api_key=self._api_key or "proxy",
+            http_options=genai_types.HttpOptions(**http_opts_kwargs),
         )
         return self._client
 

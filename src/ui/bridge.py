@@ -11,6 +11,7 @@ que `pywebview` n'expose jamais d'objets Python internes au contexte JavaScript.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import webbrowser
@@ -85,9 +86,13 @@ from src.services.drive_automation import (
 )
 from src.services.location_transport_service import (
     LocationTransportError,
+    detect_campus_pack_for_location,
+    discover_transport_providers,
+    fetch_nearby_stops_overpass,
     is_campus_pack_active,
     list_available_campus_packs,
     resolve_local_transport,
+    search_addresses_ban,
 )
 from src.services.gemini_service import (
     GeminiSchedulerService,
@@ -96,7 +101,7 @@ from src.services.gemini_service import (
     classify_mobile_capture_local,
     merge_grocery_items,
 )
-from src.paths import get_app_data_dir, get_default_tasks_api_token, normalize_profile_id
+from src.paths import get_app_data_dir, get_default_ai_proxy_url, get_default_tasks_api_token, normalize_profile_id
 from src.profiles import get_available_profiles, get_profile_ui_metadata
 from src.services.google_calendar import (
     GoogleCalendarService,
@@ -420,6 +425,7 @@ class SmartPlannerBridge:
             model=self._config.gemini_model,
             ai_provider=self._config.ai_provider,
             ollama_client=self._build_ollama_client(),
+            ai_proxy_url=self._config.ai_proxy_url or get_default_ai_proxy_url(),
         )
 
     def _build_scheduler(self) -> SmartScheduler:
@@ -1234,10 +1240,20 @@ class SmartPlannerBridge:
                         "profile_ui": get_profile_ui_metadata(self._config.profile_id),
                         "available_profiles": get_available_profiles(),
                         "prompt_profile_on_launch": self._prompt_profile_on_launch,
+                        "needs_onboarding": not bool(
+                            self._config.onboarding_completed
+                            or self._config.profile_label
+                            or self._config.user_identity.first_name
+                        ),
                         "config": self._config.model_dump(mode="json"),
                         "theme_presets": THEME_PRESETS,
                         "store_presets": [s.model_dump(mode="json") for s in STORE_PRESETS],
                         "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
+                        "ai_configured": bool(
+                            self._config.ai_proxy_url
+                            or get_default_ai_proxy_url()
+                            or self._config_manager.get_effective_gemini_api_key(self._config)
+                        ),
                         "google_connected": self._google_connected,
                         "google_email": self._google_email,
                         "calendars": [c.model_dump(mode="json") for c in self._google_calendars],
@@ -3751,6 +3767,7 @@ class SmartPlannerBridge:
                 result = resolve_local_transport(
                     cleaned,
                     campus_pack_pref=self._config.transport.campus_pack,
+                    data_dir=self._data_dir,
                 )
                 geo = result["geocoded"]
                 nearest = result.get("nearest_stop")
@@ -3778,6 +3795,8 @@ class SmartPlannerBridge:
                         "config": self._config.model_dump(mode="json"),
                         "geocoded": geo,
                         "nearby_stops": result["nearby_stops"],
+                        "stops_from_cache": result.get("stops_from_cache", False),
+                        "overpass_error": result.get("overpass_error", ""),
                         "providers": result["providers"],
                         "provider_label": result["provider_label"],
                         "active_campus_pack": result["active_campus_pack"],
@@ -3790,6 +3809,131 @@ class SmartPlannerBridge:
         except Exception as exc:
             logger.exception("Erreur lors de geocode_and_discover_transport")
             return _err(f"Impossible de localiser cette adresse : {exc}")
+
+    def autocomplete_address_ban(self, query: str) -> dict[str, Any]:
+        """Retourne jusqu'à 5 suggestions d'adresses via l'API publique BAN."""
+        try:
+            suggestions = search_addresses_ban(query, limit=5)
+            return _ok({"suggestions": [s.model_dump(mode="json") for s in suggestions]})
+        except Exception as exc:
+            logger.warning("Auto-complétion BAN ignorée : %s", exc)
+            return _ok({"suggestions": []})
+
+    def complete_onboarding(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Enregistre le profil utilisateur local (prénom, adresse BAN, établissement) dans `config.json` & `profile.local.json`."""
+        try:
+            if not isinstance(payload, dict):
+                return _err("Données d'onboarding invalides.")
+            with self._lock:
+                first_name = str(payload.get("first_name") or "").strip()
+                if not first_name:
+                    return _err("Renseigne ton prénom pour créer ton profil.")
+
+                address = str(payload.get("address") or "").strip()
+                school = str(payload.get("school_or_workplace") or "").strip()
+                commute_mode = str(payload.get("commute_mode") or "transit").strip().lower()
+                if commute_mode not in ("transit", "walk", "bike", "car", "tram", "auto"):
+                    commute_mode = "transit"
+                enable_campus_pack = bool(payload.get("enable_campus_pack", False))
+
+                lat = payload.get("lat")
+                lon = payload.get("lon")
+                city = str(payload.get("city") or "").strip()
+                postcode = str(payload.get("postcode") or "").strip()
+
+                t_updates: dict[str, Any] = {
+                    "commute_mode": commute_mode,
+                    "campus_pack": "insa_hdf_valenciennes" if enable_campus_pack else "auto",
+                }
+                if address:
+                    t_updates["home_address"] = address
+                if city:
+                    t_updates["home_city"] = city
+                if postcode:
+                    t_updates["home_postcode"] = postcode
+                if lat is not None and lon is not None:
+                    try:
+                        f_lat, f_lon = float(lat), float(lon)
+                        t_updates["home_lat"] = f_lat
+                        t_updates["home_lon"] = f_lon
+                        stops = fetch_nearby_stops_overpass(f_lat, f_lon, radius_m=800)
+                        if stops:
+                            t_updates["nearby_stops"] = [s.model_dump(mode="json") for s in stops]
+                            t_updates["nearest_tram_stop"] = stops[0].name
+                            t_updates["walk_to_tram_minutes"] = max(1, min(60, stops[0].walk_minutes))
+                        if city:
+                            providers = discover_transport_providers(city)
+                            if providers:
+                                t_updates["transport_provider"] = providers[0].title
+                    except (TypeError, ValueError):
+                        pass
+                elif address:
+                    try:
+                        res = resolve_local_transport(address, campus_pack_pref=self._config.transport.campus_pack)
+                        geo = res["geocoded"]
+                        t_updates["home_address"] = geo["label"]
+                        t_updates["home_city"] = geo["city"]
+                        t_updates["home_postcode"] = geo["postcode"]
+                        t_updates["home_lat"] = geo["lat"]
+                        t_updates["home_lon"] = geo["lon"]
+                        t_updates["nearby_stops"] = res["nearby_stops"]
+                        t_updates["transport_provider"] = res["provider_label"]
+                        if res.get("nearest_stop"):
+                            t_updates["nearest_tram_stop"] = str(res["nearest_stop"]["name"])
+                            t_updates["walk_to_tram_minutes"] = max(
+                                1, min(60, int(res["nearest_stop"].get("walk_minutes") or 5))
+                            )
+                    except Exception as exc:
+                        logger.info("Géocodage onboarding ignoré (hors ligne ?) : %s", exc)
+
+                new_identity = self._config.user_identity.model_copy(update={"first_name": first_name})
+                new_transport = self._config.transport.model_copy(update=t_updates)
+                self._config = self._config_manager.save(
+                    self._config.model_copy(
+                        update={
+                            "profile_label": first_name,
+                            "school_or_workplace": school,
+                            "onboarding_completed": True,
+                            "user_identity": new_identity,
+                            "transport": new_transport,
+                        }
+                    )
+                )
+
+                # Stockage local complémentaire dans profile.local.json (strictement local, ignoré par Git)
+                try:
+                    local_profile_path = self._data_dir / "profile.local.json"
+                    local_profile_data = {
+                        "profile": self._config.profile_id,
+                        "first_name": first_name,
+                        "school_or_workplace": school,
+                        "home_address": new_transport.home_address,
+                        "home_city": new_transport.home_city,
+                        "home_postcode": new_transport.home_postcode,
+                    }
+                    local_profile_path.write_text(
+                        json.dumps(local_profile_data, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                except OSError as exc:
+                    logger.warning("Impossible d'écrire profile.local.json : %s", exc)
+
+                self._prompt_profile_on_launch = False
+                agenda = self._sync_events_internal()
+                profile_ui = dict(get_profile_ui_metadata(self._config.profile_id))
+                profile_ui["profile_label"] = first_name
+                return _ok(
+                    {
+                        "config": self._config.model_dump(mode="json"),
+                        "profile_ui": profile_ui,
+                        "onboarding_completed": True,
+                        "campus_pack_active": is_campus_pack_active(self._config.transport),
+                        "agenda": agenda,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de complete_onboarding")
+            return _err(f"Impossible d'enregistrer ton profil : {exc}")
 
     def create_voice_inbox_calendar(self) -> dict[str, Any]:
         """Crée le sous-calendrier Google `SmartPlanner Inbox` pour les commandes vocales Android."""
@@ -4545,6 +4689,11 @@ class SmartPlannerBridge:
                     {
                         "gemini_api_key": restored.gemini_api_key,
                         "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
+                        "ai_configured": bool(
+                            self._config.ai_proxy_url
+                            or get_default_ai_proxy_url()
+                            or self._config_manager.get_effective_gemini_api_key(self._config)
+                        ),
                     }
                 )
         except Exception as exc:

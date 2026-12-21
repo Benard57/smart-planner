@@ -5328,3 +5328,84 @@ select.input {
   transition: width 180ms var(--ease-out);
 }
 
+
+/* v0.3.0 — Accordéon Avancé, Onboarding universel & Auto-complétion BAN */
+.advanced-accordion {
+  padding: 0;
+  overflow: hidden;
+}
+.advanced-accordion-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+  user-select: none;
+}
+.advanced-accordion-summary::-webkit-details-marker {
+  display: none;
+}
+.advanced-accordion-summary::before {
+  content: "▸";
+  font-size: 0.9rem;
+  opacity: 0.75;
+  margin-right: 6px;
+}
+.advanced-accordion[open] > .advanced-accordion-summary::before {
+  content: "▾";
+}
+.advanced-accordion-body {
+  padding: 0 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  border-top: 1px solid var(--border);
+}
+.advanced-section {
+  padding-top: 14px;
+}
+.advanced-section + .advanced-section {
+  border-top: 1px solid var(--border);
+}
+.onboarding-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+.ban-autocomplete-wrap {
+  position: relative;
+}
+.ban-suggestions {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  margin-top: 4px;
+  background: var(--bg-elevated, var(--surface));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  max-height: 220px;
+  overflow-y: auto;
+}
+.ban-suggestion-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.88rem;
+}
+.ban-suggestion-item:hover,
+.ban-suggestion-item:focus {
+  background: var(--accent-soft);
+  outline: none;
+}

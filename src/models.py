@@ -917,7 +917,7 @@ class TransportConfig(BaseModel):
     walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 9
     campus_walk_minutes: Annotated[int, Field(ge=0, le=60)] = 4
     tram_ride_minutes: Annotated[int, Field(ge=1, le=60)] = 9
-    commute_mode: Literal["tram", "walk", "auto"] = "tram"
+    commute_mode: Literal["transit", "walk", "bike", "car", "tram", "auto"] = "tram"
     destination_modes: dict[str, Literal["tram", "walk"]] = Field(default_factory=dict)
     walk_minutes_by_destination: dict[str, int] = Field(default_factory=dict)
     parents_home_address: str = ""
@@ -961,7 +961,7 @@ class TransportConfig(BaseModel):
     @classmethod
     def _normalize_commute_mode(cls, value: object) -> str:
         raw = str(value or "").strip().lower()
-        return raw if raw in ("tram", "walk", "auto") else "tram"
+        return raw if raw in ("transit", "walk", "bike", "car", "tram", "auto") else "transit"
 
     @field_validator("destination_modes", mode="before")
     @classmethod
@@ -1596,6 +1596,8 @@ class AppConfig(BaseModel):
     schema_version: int = 1
     profile_id: str = "default"
     profile_label: str = ""
+    school_or_workplace: str = ""
+    onboarding_completed: bool = False
     timezone: str = "Europe/Paris"
     timetable_mode: TimetableMode = TimetableMode.AUTO
     ics_url: str = ""
@@ -1609,13 +1611,14 @@ class AppConfig(BaseModel):
     gemini_api_key: str = ""
     gemini_api_key_overridden: bool = False
     gemini_model: str = "gemini-3.5-flash-lite"
+    ai_proxy_url: str = ""
     ai_provider: AIProviderMode = "gemini"
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
     tasks_api_url: str = ""
     tasks_api_token: str = ""
     update_manifest_url: str = ""
 
-    @field_validator("tasks_api_url", mode="before")
+    @field_validator("tasks_api_url", "ai_proxy_url", mode="before")
     @classmethod
     def _normalize_tasks_api_url(cls, value: Any) -> str:
         cleaned = str(value or "").strip()
@@ -1736,6 +1739,8 @@ class AppConfig(BaseModel):
         "google_ics_sync_calendar_id",
         "profile_id",
         "profile_label",
+        "school_or_workplace",
+        "update_manifest_url",
     )
     @classmethod
     def _strip_strings(cls, value: str) -> str:

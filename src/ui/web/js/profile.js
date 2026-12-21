@@ -22,10 +22,7 @@
 
   const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 
-  const DEFAULT_PROFILES = [
-    { id: "matteo", label: "Mattéo", subtitle: "Profil secondaire · adresse locale" },
-    { id: "default", label: "Chloé", subtitle: "Profil principal · adresse locale" },
-  ];
+  const DEFAULT_PROFILES = [];
 
   let _hooks = {};
 
@@ -62,9 +59,13 @@
     if (isMatteo || commuteMode === "auto") {
       commutePillText = `Carpeaux : ${walkCarpeaux} min à pied · Claudin Lejeune : ${walkClaudin} min à pied · Tram ${stopName} à ${walkToStop} min`;
     } else if (commuteMode === "walk") {
-      commutePillText = `À pied : Carpeaux (${walkCarpeaux} min) · Claudin Lejeune (${walkClaudin} min)`;
+      commutePillText = `À pied (${walkCarpeaux} min estimé)`;
+    } else if (commuteMode === "bike") {
+      commutePillText = `À vélo (${c.commute_minutes || 12} min estimé)`;
+    } else if (commuteMode === "car") {
+      commutePillText = `En voiture (${c.commute_minutes || 15} min estimé)`;
     } else {
-      commutePillText = `${totalDoor} min porte-à-porte (${walkToStop}m + ${rideMin}m tram + ${campusWalk}m)`;
+      commutePillText = `${totalDoor} min porte-à-porte (${walkToStop}m + ${rideMin}m + ${campusWalk}m)`;
     }
 
     const isWalkOrAuto = isMatteo || commuteMode === "auto" || commuteMode === "walk";
@@ -154,37 +155,89 @@
   }
 
   function renderProfilePickerModal() {
-    const grid = $("profile-picker-grid");
-    if (!grid) return;
-    const currentId = (state.profileUi && state.profileUi.profile_id) || "default";
-    const profiles = getAvailableProfiles();
-    grid.innerHTML = profiles
-      .map((p) => {
-        const isCurrent = p.id === currentId;
-        const btnCls = isCurrent ? "btn btn-primary profile-choice-btn active" : "btn btn-secondary profile-choice-btn";
-        const badge = isCurrent ? " · Actif" : "";
-        return `
-          <button
-            class="${btnCls}"
-            type="button"
-            data-profile-id="${escapeHtml(p.id)}"
-            ${state.isSwitchingProfile ? "disabled" : ""}
-          >
-            <span class="profile-choice-name">${escapeHtml(p.label)}${badge}</span>
-            <span class="profile-choice-sub">${escapeHtml(p.subtitle || "")}</span>
-          </button>
-        `;
-      })
-      .join("");
+    // Onboarding universel : plus de sélecteur figé à 2 profils
   }
+
+  let _selectedOnboardGeo = null;
 
   function openProfilePickerModal(allowClose = true) {
     const bd = $("profile-launch-backdrop");
     if (!bd) return;
-    renderProfilePickerModal();
+    const cfg = state.config || {};
+    const ident = cfg.user_identity || {};
+    const t = cfg.transport || {};
+    if ($("input-onboard-firstname")) {
+      $("input-onboard-firstname").value = cfg.profile_label || ident.first_name || "";
+    }
+    if ($("input-onboard-address")) {
+      $("input-onboard-address").value = t.home_address || "";
+    }
+    if ($("input-onboard-school")) {
+      $("input-onboard-school").value = cfg.school_or_workplace || "";
+    }
+    if ($("sel-onboard-commute-mode")) {
+      const mode = t.commute_mode === "tram" || t.commute_mode === "auto" ? "transit" : (t.commute_mode || "transit");
+      $("sel-onboard-commute-mode").value = mode;
+    }
+    if ($("chk-onboard-campus-pack")) {
+      $("chk-onboard-campus-pack").checked = t.campus_pack === "insa_hdf_valenciennes";
+    }
+    _selectedOnboardGeo = t.home_lat != null && t.home_lon != null
+      ? { label: t.home_address || "", lat: t.home_lat, lon: t.home_lon, city: t.home_city || "", postcode: t.home_postcode || "" }
+      : null;
     const closeBtn = $("btn-profile-modal-close");
     if (closeBtn) closeBtn.classList.toggle("hidden", !allowClose);
     bd.classList.remove("hidden");
+  }
+
+  function setSelectedOnboardGeo(geo) {
+    _selectedOnboardGeo = geo || null;
+  }
+
+  async function handleCompleteOnboarding(ev) {
+    if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    const firstName = ($("input-onboard-firstname") && $("input-onboard-firstname").value.trim()) || "";
+    if (!firstName) {
+      showToast("Renseigne ton prénom pour créer ton profil.", "warn");
+      return;
+    }
+    const address = ($("input-onboard-address") && $("input-onboard-address").value.trim()) || "";
+    const school = ($("input-onboard-school") && $("input-onboard-school").value.trim()) || "";
+    const commuteMode = ($("sel-onboard-commute-mode") && $("sel-onboard-commute-mode").value) || "transit";
+
+    const btn = $("btn-complete-onboarding");
+    const spinner = $("onboarding-spinner");
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+
+    try {
+      const payload = {
+        first_name: firstName,
+        address,
+        school_or_workplace: school,
+        commute_mode: commuteMode,
+        enable_campus_pack: Boolean($("chk-onboard-campus-pack") && $("chk-onboard-campus-pack").checked),
+      };
+      if (_selectedOnboardGeo && _selectedOnboardGeo.label === address) {
+        payload.lat = _selectedOnboardGeo.lat;
+        payload.lon = _selectedOnboardGeo.lon;
+        payload.city = _selectedOnboardGeo.city || "";
+        payload.postcode = _selectedOnboardGeo.postcode || "";
+      }
+      const data = await callApi("complete_onboarding", payload);
+      if (data.config) state.config = data.config;
+      if (data.profile_ui) state.profileUi = data.profile_ui;
+      if (_hooks.populateSettingsForm && state.config) _hooks.populateSettingsForm(state.config);
+      if (data.agenda && _hooks.applyAgendaPayload) _hooks.applyAgendaPayload(data.agenda);
+      applyProfileUi();
+      closeProfilePickerModal();
+      showToast(`Bienvenue ${firstName} ! Profil local enregistré.`, "success", 3600);
+    } catch (err) {
+      showToast(err.message, "error", 5500);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (spinner) spinner.classList.add("hidden");
+    }
   }
 
   function closeProfilePickerModal() {
@@ -196,14 +249,16 @@
     const ui = state.profileUi;
     if (!ui) return;
 
+    const cfgLabel = (state.config && (state.config.profile_label || (state.config.user_identity && state.config.user_identity.first_name))) || "";
+    const displayLabel = cfgLabel || ui.profile_label || "";
     const brandSub = typeof document !== "undefined" ? document.querySelector(".brand-sub") : null;
     if (brandSub) {
-      brandSub.textContent = ui.profile_label
-        ? `Assistant planning · ${ui.profile_label}`
+      brandSub.textContent = displayLabel
+        ? `Assistant planning · ${displayLabel}`
         : "Assistant planning";
     }
     if ($("sidebar-profile-label")) {
-      $("sidebar-profile-label").textContent = `Profil : ${ui.profile_label || "Chloé"}`;
+      $("sidebar-profile-label").textContent = displayLabel ? `Profil : ${displayLabel}` : "Mon profil";
     }
 
     const showPermanent = ui.show_permanent_recurring_rules !== false;
@@ -416,6 +471,8 @@
     renderProfilePickerModal,
     openProfilePickerModal,
     closeProfilePickerModal,
+    setSelectedOnboardGeo,
+    handleCompleteOnboarding,
     handleSwitchProfile,
     handlePickFlexibleActivity,
   };

@@ -125,7 +125,7 @@
       isPopulatingSettings: false,
       isSavingSettings: false,
       settingsSaveQueued: false,
-      appVersion: "0.2.0",
+      appVersion: "0.3.0",
       updateStatus: null,
       isCheckingUpdates: false,
       updatePollTimer: null,

@@ -25,7 +25,7 @@ from typing import Any, Literal
 import requests
 from pydantic import BaseModel, Field
 
-from src.paths import get_resource_path
+from src.paths import get_cache_dir, get_resource_path
 from src.version import APP_VERSION
 
 logger = logging.getLogger("smartplanner.location_transport")
@@ -34,7 +34,9 @@ BAN_SEARCH_URL = "https://api-adresse.data.gouv.fr/search/"
 OVERPASS_INTERPRETER_URL = "https://overpass-api.de/api/interpreter"
 TRANSPORT_DATA_GOUV_DATASETS_URL = "https://transport.data.gouv.fr/api/datasets"
 DEFAULT_CAMPUS_PACK_ID = "insa_hdf_valenciennes"
-DEFAULT_HTTP_TIMEOUT = 10.0
+DEFAULT_HTTP_TIMEOUT = 8.0
+DEFAULT_OVERPASS_TIMEOUT = 8.0
+NEARBY_STOPS_CACHE_FILENAME = "nearby_stops_cache.json"
 DEFAULT_USER_AGENT = f"SmartPlanner/{APP_VERSION} (+https://github.com/Benard57/smart-planner)"
 
 StopMode = Literal["tram", "metro", "rer", "train", "bus"]
@@ -96,6 +98,56 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
     return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def search_addresses_ban(
+    query: str,
+    *,
+    limit: int = 5,
+    timeout: float = 6.0,
+) -> list[GeocodedAddress]:
+    """Auto-complétion d'adresses françaises via l'API publique BAN (`api-adresse.data.gouv.fr`)."""
+    cleaned = str(query or "").strip()
+    if len(cleaned) < 3:
+        return []
+    safe_limit = max(1, min(10, int(limit)))
+    try:
+        resp = requests.get(
+            BAN_SEARCH_URL,
+            params={"q": cleaned, "limit": safe_limit},
+            headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Auto-complétion BAN indisponible : %s", exc)
+        return []
+
+    features = payload.get("features") if isinstance(payload, dict) else None
+    if not isinstance(features, list):
+        return []
+
+    results: list[GeocodedAddress] = []
+    for feat in features:
+        if not isinstance(feat, dict):
+            continue
+        geom = feat.get("geometry") or {}
+        coords = geom.get("coordinates") or []
+        props = feat.get("properties") or {}
+        if not isinstance(coords, list) or len(coords) < 2:
+            continue
+        results.append(
+            GeocodedAddress(
+                label=str(props.get("label") or "").strip(),
+                lat=round(float(coords[1]), 6),
+                lon=round(float(coords[0]), 6),
+                city=str(props.get("city") or "").strip(),
+                postcode=str(props.get("postcode") or "").strip(),
+                score=round(float(props.get("score") or 0.0), 3),
+            )
+        )
+    return [r for r in results if r.label]
 
 
 def geocode_address_ban(address: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT) -> GeocodedAddress:
@@ -174,18 +226,93 @@ def _extract_stop_lines(tags: dict[str, Any]) -> list[str]:
     return deduped[:8]
 
 
+def _nearby_stops_cache_path(data_dir: Path | None = None) -> Path:
+    return get_cache_dir(data_dir) / NEARBY_STOPS_CACHE_FILENAME
+
+
+def _stops_cache_key(lat: float, lon: float, radius_m: int) -> str:
+    return f"{round(lat, 3):.3f},{round(lon, 3):.3f}:{int(radius_m)}"
+
+
+def _load_cached_stops(lat: float, lon: float, radius_m: int, *, data_dir: Path | None = None) -> list[NearbyStop] | None:
+    path = _nearby_stops_cache_path(data_dir)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        entry = raw.get(_stops_cache_key(lat, lon, radius_m))
+        if not isinstance(entry, list):
+            return None
+        return [NearbyStop.model_validate(item) for item in entry]
+    except Exception:
+        return None
+
+
+def _save_cached_stops(
+    lat: float,
+    lon: float,
+    radius_m: int,
+    stops: list[NearbyStop],
+    *,
+    data_dir: Path | None = None,
+) -> None:
+    path = _nearby_stops_cache_path(data_dir)
+    try:
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        existing[_stops_cache_key(lat, lon, radius_m)] = [s.model_dump(mode="json") for s in stops]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception as exc:
+        logger.debug("Impossible d'écrire le cache Overpass : %s", exc)
+
+
 def fetch_nearby_stops_overpass(
     lat: float,
     lon: float,
     *,
     radius_m: int = 800,
     max_results: int = 12,
-    timeout: float = 12.0,
+    timeout: float = DEFAULT_OVERPASS_TIMEOUT,
+    data_dir: Path | None = None,
+    use_cache: bool = True,
 ) -> list[NearbyStop]:
-    """Récupère les arrêts bus/tram/métro/RER/train autour de `(lat, lon)` via OSM Overpass."""
+    """Récupère les arrêts bus/tram/métro/RER/train autour de `(lat, lon)` via OSM Overpass (avec cache local)."""
+    stops, _from_cache, _err = fetch_nearby_stops_overpass_with_status(
+        lat,
+        lon,
+        radius_m=radius_m,
+        max_results=max_results,
+        timeout=timeout,
+        data_dir=data_dir,
+        use_cache=use_cache,
+    )
+    return stops
+
+
+def fetch_nearby_stops_overpass_with_status(
+    lat: float,
+    lon: float,
+    *,
+    radius_m: int = 800,
+    max_results: int = 12,
+    timeout: float = DEFAULT_OVERPASS_TIMEOUT,
+    data_dir: Path | None = None,
+    use_cache: bool = True,
+) -> tuple[list[NearbyStop], bool, str]:
+    """Retourne `(stops, from_cache, error_message)` avec cache local et gestion hors-ligne propre."""
     radius = max(150, min(3000, int(radius_m)))
+    cached = _load_cached_stops(lat, lon, radius, data_dir=data_dir) if use_cache else None
+    if cached is not None:
+        return (cached[:max_results], True, "")
+
     query = (
-        f"[out:json][timeout:10];"
+        f"[out:json][timeout:8];"
         f"("
         f'node["highway"="bus_stop"](around:{radius},{lat},{lon});'
         f'node["railway"~"tram_stop|station|halt"](around:{radius},{lat},{lon});'
@@ -206,11 +333,15 @@ def fetch_nearby_stops_overpass(
         payload = resp.json()
     except (requests.RequestException, ValueError) as exc:
         logger.warning("Overpass API indisponible : %s", exc)
-        return []
+        return (
+            [],
+            False,
+            "Service OpenStreetMap Overpass temporairement indisponible ou hors ligne. Tu peux saisir ton arrêt manuellement.",
+        )
 
     elements = payload.get("elements") if isinstance(payload, dict) else None
     if not isinstance(elements, list):
-        return []
+        return ([], False, "")
 
     mode_priority = {"tram": 0, "metro": 1, "rer": 2, "train": 3, "bus": 4}
     best_by_key: dict[tuple[str, StopMode], NearbyStop] = {}
@@ -259,8 +390,10 @@ def fetch_nearby_stops_overpass(
     ordered = sorted(
         best_by_key.values(),
         key=lambda s: (s.distance_m, mode_priority.get(s.mode, 9), s.name.lower()),
-    )
-    return ordered[:max_results]
+    )[:max_results]
+    if use_cache and ordered:
+        _save_cached_stops(lat, lon, radius, ordered, data_dir=data_dir)
+    return (ordered, False, "")
 
 
 def discover_transport_providers(
@@ -452,10 +585,16 @@ def resolve_local_transport(
     *,
     campus_pack_pref: str = "auto",
     radius_m: int = 800,
+    data_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Pipeline complet : géocodage BAN -> arrêts Overpass -> réseaux transport.data.gouv.fr -> pack campus."""
+    """Pipeline complet : géocodage BAN -> arrêts Overpass (avec cache local) -> réseaux transport.data.gouv.fr -> pack campus."""
     geocoded = geocode_address_ban(address)
-    stops = fetch_nearby_stops_overpass(geocoded.lat, geocoded.lon, radius_m=radius_m)
+    stops, stops_from_cache, overpass_error = fetch_nearby_stops_overpass_with_status(
+        geocoded.lat,
+        geocoded.lon,
+        radius_m=radius_m,
+        data_dir=data_dir,
+    )
     providers = discover_transport_providers(geocoded.city)
 
     detected_pack = detect_campus_pack_for_location(
@@ -477,6 +616,8 @@ def resolve_local_transport(
     return {
         "geocoded": geocoded.model_dump(mode="json"),
         "nearby_stops": [s.model_dump(mode="json") for s in stops],
+        "stops_from_cache": stops_from_cache,
+        "overpass_error": overpass_error,
         "nearest_stop": nearest.model_dump(mode="json") if nearest else None,
         "providers": [p.model_dump(mode="json") for p in providers],
         "provider_label": provider_label,

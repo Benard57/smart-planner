@@ -201,7 +201,10 @@
     $("toggle-tram-enabled").checked = t.enabled !== false;
     if ($("input-transport-home-address")) $("input-transport-home-address").value = t.home_address || "";
     if ($("input-transport-tram-stop")) $("input-transport-tram-stop").value = t.nearest_tram_stop || "";
-    if ($("sel-transport-commute-mode")) $("sel-transport-commute-mode").value = t.commute_mode || "tram";
+    if ($("sel-transport-commute-mode")) {
+      const modeVal = t.commute_mode === "tram" ? "transit" : (t.commute_mode || "transit");
+      $("sel-transport-commute-mode").value = modeVal;
+    }
     if ($("sel-transport-campus-pack")) $("sel-transport-campus-pack").value = t.campus_pack || "auto";
     const destModes = t.destination_modes || {};
     if ($("sel-mode-claudin")) $("sel-mode-claudin").value = destModes.claudin_lejeune || "tram";
@@ -246,6 +249,8 @@
     }
 
     $("input-gemini-key").value = cfg.gemini_api_key || "";
+    if ($("input-ai-proxy-url")) $("input-ai-proxy-url").value = cfg.ai_proxy_url || "";
+    if ($("input-update-manifest-url")) $("input-update-manifest-url").value = cfg.update_manifest_url || "";
     const aiProvider = cfg.ai_provider || "gemini";
     const ollamaCfg = cfg.ollama || {};
     if ($("sel-ai-provider")) $("sel-ai-provider").value = aiProvider;
@@ -271,8 +276,9 @@
       : [];
 
     const ident = cfg.user_identity || {};
-    if ($("input-id-firstname")) $("input-id-firstname").value = ident.first_name || "";
+    if ($("input-id-firstname")) $("input-id-firstname").value = ident.first_name || cfg.profile_label || "";
     if ($("input-id-lastname")) $("input-id-lastname").value = ident.last_name || "";
+    if ($("input-profile-school")) $("input-profile-school").value = cfg.school_or_workplace || "";
     if ($("input-id-phone")) $("input-id-phone").value = ident.phone || "";
     if ($("input-id-email")) $("input-id-email").value = ident.email || "";
 
@@ -790,6 +796,10 @@
         google_ics_sync_calendar_id: ($("sel-ics-sync-calendar") && $("sel-ics-sync-calendar").value) || "primary",
         auto_sync_ics_to_google: Boolean($("toggle-auto-sync-ics-google") && $("toggle-auto-sync-ics-google").checked),
         gemini_api_key: $("input-gemini-key").value.trim(),
+        ai_proxy_url: ($("input-ai-proxy-url") ? $("input-ai-proxy-url").value.trim() : ""),
+        update_manifest_url: ($("input-update-manifest-url") ? $("input-update-manifest-url").value.trim() : ""),
+        school_or_workplace: ($("input-profile-school") ? $("input-profile-school").value.trim() : ""),
+        profile_label: ($("input-id-firstname") ? $("input-id-firstname").value.trim() : ""),
         ai_provider: ($("sel-ai-provider") ? $("sel-ai-provider").value : "gemini") || "gemini",
         ollama: {
           base_url: ($("input-ollama-url") ? $("input-ollama-url").value.trim() : "") || "http://127.0.0.1:11434",
@@ -1194,7 +1204,7 @@
     const progressBar = $("update-progress-bar");
     const progressLabel = $("update-progress-label");
 
-    const curVer = (info && info.current_version) || state.appVersion || "0.2.0";
+    const curVer = (info && info.current_version) || state.appVersion || "0.3.0";
     if (versionBadge) versionBadge.textContent = `v${curVer}`;
     if (!badge || !statusEl) return;
 
@@ -1384,11 +1394,19 @@
       if (data.agenda) applyAgendaPayload(data.agenda);
       const count = Array.isArray(data.nearby_stops) ? data.nearby_stops.length : 0;
       const packMsg = data.campus_pack_active ? " · Pack campus activé" : "";
-      showToast(
-        `Adresse géocodée (${data.geocoded && data.geocoded.city ? data.geocoded.city : "OK"}) · ${count} arrêt(s) détecté(s)${packMsg}.`,
-        "success",
-        4200
-      );
+      if (data.overpass_error) {
+        if ($("settings-nearby-stops")) {
+          $("settings-nearby-stops").textContent = data.overpass_error;
+        }
+        showToast(data.overpass_error, "warn", 5500);
+      } else {
+        const cacheHint = data.stops_from_cache ? " (cache local)" : "";
+        showToast(
+          `Adresse géocodée (${data.geocoded && data.geocoded.city ? data.geocoded.city : "OK"}) · ${count} arrêt(s) détecté(s)${cacheHint}${packMsg}.`,
+          "success",
+          4200
+        );
+      }
     } catch (err) {
       showToast(err.message, "error", 6000);
     } finally {

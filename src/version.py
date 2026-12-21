@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 DEFAULT_UPDATE_MANIFEST_URL = (
     "https://github.com/Benard57/smart-planner/releases/latest/download/latest.json"
 )

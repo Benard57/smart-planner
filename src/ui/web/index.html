@@ -95,8 +95,8 @@
 
       <div class="sidebar-spacer"></div>
 
-      <button class="btn btn-ghost btn-full sidebar-profile-btn" id="btn-switch-profile" type="button" title="Changer de profil (Mattéo / Chloé)">
-        <span id="sidebar-profile-label">Profil : Chloé</span>
+      <button class="btn btn-ghost btn-full sidebar-profile-btn" id="btn-switch-profile" type="button" title="Modifier mon profil local">
+        <span id="sidebar-profile-label">Mon profil</span>
       </button>
 
       <button class="btn btn-secondary btn-full" id="btn-refresh-agenda" type="button">
@@ -953,293 +953,57 @@
         <header class="page-header">
           <div>
             <h1>Réglages</h1>
-            <p class="page-subtitle">Apparence, agenda, vie quotidienne, transports et IA.</p>
+            <p class="page-subtitle">Profil, transports &amp; calendrier, apparence et mises à jour.</p>
           </div>
         </header>
 
         <div class="subtab-bar settings-subtab-bar" id="settings-subtabs" role="tablist" aria-label="Sections des réglages">
-          <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-settings-subtab="appearance">
-            Apparence
-          </button>
-          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="agenda">
-            Agenda &amp; EDT
-          </button>
-          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="daily">
-            Vie quotidienne
+          <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-settings-subtab="profile">
+            Profil
           </button>
           <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="transport">
-            Transports
+            Transports &amp; Calendrier
           </button>
-          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="ai">
-            IA
+          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="appearance">
+            Apparence &amp; Mises à jour
           </button>
         </div>
 
         <div class="settings-scroll">
-          <!-- Sous-onglet 1 : Apparence -->
-          <div class="subtab-pane settings-subtab-pane active" id="settings-pane-appearance" role="tabpanel">
-            <div class="card settings-card" id="card-appearance">
+          <!-- Sous-onglet 1 : Profil -->
+          <div class="subtab-pane settings-subtab-pane active" id="settings-pane-profile" role="tabpanel">
+            <div class="card settings-card" id="card-user-identity">
               <div class="card-head-row">
                 <div>
-                  <h2>Thème et couleurs</h2>
-                  <p class="card-desc">Choisis un thème clair ou sombre et ajuste les couleurs du planning.</p>
+                  <h2>Mon profil local</h2>
+                  <p class="card-desc">Stocké uniquement sur cet ordinateur (jamais partagé). Utilisé pour personnaliser ton planning et pré-remplir tes réservations.</p>
                 </div>
-                <span class="header-meta-text" id="settings-preset-badge">Night Bordeaux</span>
+                <button class="btn btn-secondary btn-sm" id="btn-reopen-onboarding" type="button">Assistant profil</button>
               </div>
-
-              <div class="field-block">
-                <label class="field-label">Thèmes</label>
-                <div class="presets-grid palette-grid" id="theme-presets-grid">
-                  <button class="preset-btn palette-card active" type="button" data-preset="night-bordeaux">
-                    <div class="palette-swatches">
-                      <span style="background:#0F0406;"></span>
-                      <span style="background:#1C0D11;"></span>
-                      <span style="background:#462831;"></span>
-                      <span style="background:#651926;"></span>
-                      <span style="background:#E2DDE3;"></span>
-                    </div>
-                    <div class="palette-meta">
-                      <span class="palette-name">Night Bordeaux</span>
-                      <span class="palette-mode">Sombre</span>
-                    </div>
-                  </button>
-                  <button class="preset-btn palette-card" type="button" data-preset="jungle-brass">
-                    <div class="palette-swatches">
-                      <span style="background:#0C1519;"></span>
-                      <span style="background:#162127;"></span>
-                      <span style="background:#3A3534;"></span>
-                      <span style="background:#CF9D7B;"></span>
-                      <span style="background:#724B39;"></span>
-                    </div>
-                    <div class="palette-meta">
-                      <span class="palette-name">Dark Jungle &amp; Brass</span>
-                      <span class="palette-mode">Sombre</span>
-                    </div>
-                  </button>
-                  <button class="preset-btn palette-card" type="button" data-preset="botanical-cream">
-                    <div class="palette-swatches">
-                      <span style="background:#FFF7E6;"></span>
-                      <span style="background:#FFFFFF;"></span>
-                      <span style="background:#F7C8D3;"></span>
-                      <span style="background:#B46A72;"></span>
-                      <span style="background:#A8B58A;"></span>
-                    </div>
-                    <div class="palette-meta">
-                      <span class="palette-name">Vanilla &amp; Rosewood</span>
-                      <span class="palette-mode">Clair</span>
-                    </div>
-                  </button>
-                  <button class="preset-btn palette-card" type="button" data-preset="matcha-bone">
-                    <div class="palette-swatches">
-                      <span style="background:#E5D7C4;"></span>
-                      <span style="background:#EFE5D6;"></span>
-                      <span style="background:#CFB899;"></span>
-                      <span style="background:#354024;"></span>
-                      <span style="background:#889063;"></span>
-                    </div>
-                    <div class="palette-meta">
-                      <span class="palette-name">Kombu &amp; Bone</span>
-                      <span class="palette-mode">Clair</span>
-                    </div>
-                  </button>
+              <div class="form-grid-4">
+                <div class="field">
+                  <label for="input-id-firstname">Prénom</label>
+                  <input type="text" id="input-id-firstname" class="input" placeholder="Prénom" />
                 </div>
-              </div>
-
-              <div class="field-block">
-                <div class="card-head-row" style="align-items:center; margin-bottom:8px;">
-                  <label class="field-label" style="margin:0;">Couleurs par catégorie</label>
-                  <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Réinitialiser avec le thème</button>
+                <div class="field">
+                  <label for="input-id-lastname">Nom</label>
+                  <input type="text" id="input-id-lastname" class="input" placeholder="Nom (optionnel)" />
                 </div>
-                <div class="colors-grid" id="category-colors-grid">
-                  <div class="color-field">
-                    <label for="color-cours">Cours</label>
-                    <input type="color" id="color-cours" class="color-picker-input" data-cat-key="cours" value="#A9B7C6" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-trajet">Trajet T1/T2</label>
-                    <input type="color" id="color-trajet" class="color-picker-input" data-cat-key="trajet" value="#95929C" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-ia_proposal">Tâches IA</label>
-                    <input type="color" id="color-ia_proposal" class="color-picker-input" data-cat-key="ia_proposal" value="#8C2436" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-routine">Routines</label>
-                    <input type="color" id="color-routine" class="color-picker-input" data-cat-key="routine" value="#A8B58A" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-cours_particulier">Récurrent</label>
-                    <input type="color" id="color-cours_particulier" class="color-picker-input" data-cat-key="cours_particulier" value="#CF9D7B" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-perso">Perso</label>
-                    <input type="color" id="color-perso" class="color-picker-input" data-cat-key="perso" value="#C49AA6" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-courses">Courses</label>
-                    <input type="color" id="color-courses" class="color-picker-input" data-cat-key="courses" value="#A8B58A" />
-                  </div>
-                  <div class="color-field">
-                    <label for="color-soiree">Soirée</label>
-                    <input type="color" id="color-soiree" class="color-picker-input" data-cat-key="soiree" value="#B46A72" />
-                  </div>
+                <div class="field">
+                  <label for="input-profile-school">Établissement (optionnel)</label>
+                  <input type="text" id="input-profile-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
+                </div>
+                <div class="field">
+                  <label for="input-id-phone">Téléphone</label>
+                  <input type="tel" id="input-id-phone" class="input" placeholder="06 12 34 56 78" />
+                </div>
+                <div class="field">
+                  <label for="input-id-email">Email</label>
+                  <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
                 </div>
               </div>
             </div>
 
-            <div class="card settings-card" id="card-about-updates">
-              <div class="card-head-row">
-                <div>
-                  <h2>À propos &amp; mises à jour</h2>
-                  <p class="card-desc">Vérifie si une nouvelle version de SmartPlanner est disponible. Tes données et ton profil restent toujours conservés.</p>
-                </div>
-                <span class="pill pill-neutral" id="settings-version-badge">v0.2.0</span>
-              </div>
-
-              <div class="update-status-row">
-                <span class="pill pill-commute" id="settings-update-badge">Non vérifié</span>
-                <span class="hint-text" id="settings-update-status">Clique sur « Vérifier les mises à jour » pour rechercher une nouvelle version.</span>
-              </div>
-
-              <p class="update-notes hidden" id="settings-update-notes"></p>
-
-              <div class="update-progress-wrap hidden" id="update-progress-wrap" aria-live="polite">
-                <div class="update-progress-track">
-                  <div class="update-progress-bar" id="update-progress-bar" style="width: 0%;"></div>
-                </div>
-                <span class="hint-text" id="update-progress-label">0 %</span>
-              </div>
-
-              <div class="btn-group" style="margin-top: 12px;">
-                <button class="btn btn-secondary" id="btn-check-updates" type="button">
-                  <span class="btn-spinner hidden" id="check-updates-spinner"></span>
-                  <span>Vérifier les mises à jour</span>
-                </button>
-                <button class="btn btn-primary hidden" id="btn-download-update" type="button">
-                  Télécharger la mise à jour
-                </button>
-                <button class="btn btn-primary hidden" id="btn-apply-update" type="button">
-                  Redémarrer et mettre à jour
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Sous-onglet 2 : Agenda & EDT -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-agenda" role="tabpanel" hidden>
-            <div class="card settings-card">
-              <h2>Emploi du temps UPHF (.ics)</h2>
-              <p class="card-desc">Colle le lien .ics de l'ENT, importe un fichier local ou gère les cours que tu as annulés.</p>
-
-              <div class="field-block">
-                <label class="field-label" for="input-ics-url">URL du flux iCalendar (.ics)</label>
-                <input type="text" id="input-ics-url" class="input" placeholder="https://vtmob.uphf.fr/esup-vtclient-up4/..." />
-              </div>
-
-              <div class="btn-group">
-                <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
-                <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
-                <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button" aria-expanded="false">
-                  Cours annulés (0)
-                </button>
-              </div>
-              <div class="dismissed-courses-panel hidden" id="settings-dismissed-courses-panel">
-                <div class="dismissed-courses-head">
-                  <strong>Cours annulés</strong>
-                  <button class="btn btn-secondary btn-sm" id="btn-restore-all-dismissed-ics" type="button">
-                    Tout rétablir
-                  </button>
-                </div>
-                <div class="dismissed-courses-list" id="settings-dismissed-courses-list"></div>
-              </div>
-              <p class="hint-text" id="settings-ics-cache-status"></p>
-            </div>
-
-            <div class="card settings-card">
-              <div class="card-head-row">
-                <div>
-                  <h2>Compte Google Calendar</h2>
-                  <p class="card-desc">Connecte ton compte Google pour lire ton agenda et y ajouter tes créneaux validés.</p>
-                </div>
-                <span class="pill pill-commute" id="settings-google-badge">Google non connecté</span>
-              </div>
-
-              <div class="btn-group">
-                <button class="btn btn-secondary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
-                <button class="btn btn-danger hidden" id="btn-disconnect-google" type="button">Déconnecter</button>
-                <button class="btn btn-ghost" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
-              </div>
-
-              <div class="field-block">
-                <label class="field-label">Sous-calendriers Google contenant ton emploi du temps UPHF</label>
-                <div class="subcalendars-box" id="settings-subcalendars"></div>
-              </div>
-
-              <div class="field-block">
-                <label class="field-label">Agendas Google personnels à lire (événements, billets de train SNCF…)</label>
-                <div class="subcalendars-box" id="settings-personal-calendars"></div>
-              </div>
-
-              <div class="field-block google-ics-sync-block">
-                <div class="card-head-row" style="align-items: center; margin-bottom: 8px;">
-                  <div>
-                    <label class="field-label" style="margin: 0;">Synchronisation complète Google Calendar / Calendrier Apple</label>
-                    <p class="hint-text" id="settings-apple-cal-hint" style="margin: 2px 0 0;">Pousse tes cours (.ics), tâches placées, événements et récurrents sur Google Calendar pour les retrouver sur iPhone / Calendrier Apple.</p>
-                  </div>
-                  <label class="toggle-control">
-                    <input type="checkbox" id="toggle-auto-sync-ics-google" />
-                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                    <span class="toggle-label">Synchro auto .ics</span>
-                  </label>
-                </div>
-
-                <div class="form-grid-2" style="margin-bottom: 10px;">
-                  <div class="field">
-                    <label for="sel-ics-sync-calendar">Agenda cible pour les cours .ics</label>
-                    <select id="sel-ics-sync-calendar" class="input">
-                      <option value="primary">Agenda principal (recommandé pour iPhone / Calendrier Apple)</option>
-                    </select>
-                  </div>
-                  <div class="field" style="justify-content: flex-end;">
-                    <div class="btn-group">
-                      <button class="btn btn-secondary btn-sm" id="btn-sync-ics-google" type="button">
-                        <span class="btn-spinner hidden" id="sync-ics-spinner"></span>
-                        <span id="sync-ics-btn-label">Synchroniser mes cours .ics</span>
-                      </button>
-                      <button class="btn btn-ghost btn-sm" id="btn-sync-all-google" type="button">Tout synchroniser</button>
-                      <button class="btn btn-ghost btn-sm" id="btn-create-ics-calendar" type="button">Créer agenda EDT</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="card settings-card" id="card-voice-inbox">
-              <div class="card-head-row">
-                <div>
-                  <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
-                  <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone pour l'importer automatiquement dans tes tâches.</p>
-                </div>
-                <span class="pill pill-commute" id="settings-voice-inbox-badge">Google non connecté</span>
-              </div>
-
-              <div class="voice-guide-box">
-                <div class="voice-guide-label">Phrase vocale exacte à dicter sur Android :</div>
-                <div class="voice-guide-phrase selectable">« Hey Google, ajoute un événement "Finir le dossier avant vendredi" dans SmartPlanner Inbox »</div>
-              </div>
-
-              <div class="btn-group">
-                <button class="btn btn-secondary" id="btn-create-voice-inbox" type="button">
-                  <span class="btn-spinner hidden" id="voice-inbox-spinner"></span>
-                  <span id="voice-inbox-btn-label">Créer mon agenda vocal Android (SmartPlanner Inbox)</span>
-                </button>
-              </div>
-              <p class="hint-text" id="settings-voice-inbox-status">Connecte ton compte Google Calendar pour activer l'import vocal Android.</p>
-            </div>
-          </div>
-
-          <!-- Sous-onglet 3 : Vie quotidienne -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-daily" role="tabpanel" hidden>
             <div class="card settings-card">
               <h2>Sommeil, repas et soirées</h2>
               <p class="card-desc">Plages bloquées automatiquement pour dormir, manger et récupérer après une soirée.</p>
@@ -1291,13 +1055,54 @@
               </div>
             </div>
 
+            <div class="card settings-card" id="card-home-rules">
+              <h2>Domicile et limites horaires</h2>
+              <p class="card-desc">Règles de domicile, trajets et horaires limites appliqués lors de la planification.</p>
+
+              <div class="form-grid-3">
+                <div class="field">
+                  <label>Adresse du domicile</label>
+                  <div class="readonly-info-pill" id="home-address-pill">Non configurée (Transports &amp; Calendrier)</div>
+                </div>
+                <div class="field">
+                  <label>Temps de trajet</label>
+                  <div class="readonly-info-pill" id="home-commute-pill">Selon le mode de trajet choisi</div>
+                </div>
+                <div class="field">
+                  <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
+                  <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
+                </div>
+              </div>
+
+              <div class="transport-rules-list">
+                <div class="transport-rule-row">
+                  <div class="transport-rule-body">
+                    <div class="transport-rule-title">Tâches à domicile</div>
+                    <div class="transport-rule-desc">Les tâches cochées « À domicile » (ménage, lessive, cuisine) ne sont jamais placées entre deux cours sur le campus.</div>
+                  </div>
+                </div>
+                <div class="transport-rule-row">
+                  <div class="transport-rule-body">
+                    <div class="transport-rule-title">Tâches bruyantes</div>
+                    <div class="transport-rule-desc" id="home-noisy-rule-desc">Autorisées entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
+                  </div>
+                </div>
+                <div class="transport-rule-row">
+                  <div class="transport-rule-body">
+                    <div class="transport-rule-title">Fin de journée</div>
+                    <div class="transport-rule-desc">Aucune tâche planifiée après <strong>21:30</strong>.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <!-- Section unique fusionnée : Récurrents (Cours permanents + Habitudes récurrentes) -->
             <div class="card settings-card" id="card-dynamic-rules">
               <div class="card-head-row">
                 <div>
                   <h2 id="settings-recurring-card-title">Récurrents</h2>
                   <p class="card-desc" id="settings-recurring-desc">
-                    Cours permanents ancrés sur ton EDT (ex. <strong>Cours Complétude avec Louanne</strong> chaque lundi après le dernier cours) et habitudes récurrentes.
+                    Cours permanents ancrés sur ton EDT et habitudes récurrentes.
                   </p>
                 </div>
                 <button class="btn btn-dynamic-soft btn-sm" id="btn-sync-dynamic-rules" type="button">
@@ -1317,7 +1122,7 @@
                   <div class="form-grid-3">
                     <div class="field">
                       <label for="input-dyn-title">Titre de l'activité</label>
-                      <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours Complétude avec Louanne" />
+                      <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours particulier, Révision…" />
                     </div>
                     <div class="field">
                       <label for="input-dyn-duration">Durée (min)</label>
@@ -1406,56 +1211,15 @@
                 <div class="settings-routines-list" id="settings-routines-list"></div>
               </div>
             </div>
-
-            <div class="card settings-card" id="card-home-rules">
-              <h2>Domicile et limites horaires</h2>
-              <p class="card-desc">Règles de domicile, trajets et horaires limites appliqués lors de la planification.</p>
-
-              <div class="form-grid-3">
-                <div class="field">
-                  <label>Adresse du domicile</label>
-                  <div class="readonly-info-pill" id="home-address-pill">Non configurée (Réglages → Transports)</div>
-                </div>
-                <div class="field">
-                  <label>Temps de trajet campus</label>
-                  <div class="readonly-info-pill" id="home-commute-pill">Trajet domicile → campus selon le profil</div>
-                </div>
-                <div class="field">
-                  <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
-                  <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
-                </div>
-              </div>
-
-              <div class="transport-rules-list">
-                <div class="transport-rule-row">
-                  <div class="transport-rule-body">
-                    <div class="transport-rule-title">Tâches à domicile</div>
-                    <div class="transport-rule-desc">Les tâches cochées « À domicile » (ménage, lessive, cuisine) ne sont jamais placées entre deux cours sur le campus.</div>
-                  </div>
-                </div>
-                <div class="transport-rule-row">
-                  <div class="transport-rule-body">
-                    <div class="transport-rule-title">Tâches bruyantes</div>
-                    <div class="transport-rule-desc" id="home-noisy-rule-desc">Autorisées entre <strong>09:00</strong> et <strong>20:00</strong> (aspirateur, bricolage, appels).</div>
-                  </div>
-                </div>
-                <div class="transport-rule-row">
-                  <div class="transport-rule-body">
-                    <div class="transport-rule-title">Fin de journée</div>
-                    <div class="transport-rule-desc">Aucune tâche planifiée après <strong>21:30</strong>.</div>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
 
-          <!-- Sous-onglet 4 : Transports -->
+          <!-- Sous-onglet 2 : Transports & Calendrier -->
           <div class="subtab-pane settings-subtab-pane" id="settings-pane-transport" role="tabpanel" hidden>
             <div class="card settings-card" id="card-transit">
               <div class="card-head-row">
                 <div>
                   <h2 id="transit-section-title">Adresse locale &amp; Transports à proximité</h2>
-                  <p class="card-desc" id="transit-section-desc">Configure ton adresse (stockée uniquement en local) pour géocoder ton domicile via la BAN et détecter les transports autour de chez toi.</p>
+                  <p class="card-desc" id="transit-section-desc">Choisis ton mode de trajet (marche, vélo, voiture ou transports en commun) et détecte les arrêts autour de ton adresse via BAN + OpenStreetMap.</p>
                 </div>
                 <label class="toggle-control">
                   <input type="checkbox" id="toggle-tram-enabled" checked />
@@ -1475,15 +1239,18 @@
               </div>
 
               <div class="form-grid-3 transport-options-grid">
-                <div class="field">
+                <div class="field ban-autocomplete-wrap">
                   <label for="input-transport-home-address">Adresse du domicile (locale uniquement)</label>
-                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 10 Rue de la République, 59300 Valenciennes" />
+                  <input type="text" id="input-transport-home-address" class="input" placeholder="Ex : 10 Rue de la République, Lyon" autocomplete="off" />
+                  <div class="ban-suggestions hidden" id="transport-address-suggestions" role="listbox"></div>
                 </div>
                 <div class="field">
                   <label for="sel-transport-commute-mode">Mode de trajet</label>
                   <select id="sel-transport-commute-mode" class="input">
-                    <option value="tram">Transports en commun</option>
+                    <option value="transit">Transports en commun</option>
                     <option value="walk">À pied</option>
+                    <option value="bike">À vélo</option>
+                    <option value="car">En voiture</option>
                     <option value="auto">Selon la destination (pack campus)</option>
                   </select>
                 </div>
@@ -1528,12 +1295,12 @@
 
               <div class="form-grid-2 transport-parents-row">
                 <div class="field">
-                  <label for="input-parents-home-address">Domicile week-end / vacances (parents)</label>
+                  <label for="input-parents-home-address">Domicile week-end / vacances (optionnel)</label>
                   <input type="text" id="input-parents-home-address" class="input" placeholder="Ex : 5 Avenue Victor Hugo, 54000 Nancy" />
                 </div>
                 <div class="field">
-                  <label for="input-main-train-route">Trajet train principal (SNCF Connect / Google Calendar)</label>
-                  <input type="text" id="input-main-train-route" class="input" placeholder="Ex : Lille Europe – Lorraine TGV" />
+                  <label for="input-main-train-route">Trajet train principal (optionnel)</label>
+                  <input type="text" id="input-main-train-route" class="input" placeholder="Ex : Lille Europe – Paris Nord" />
                 </div>
                 <div class="field hidden" id="field-train-station-margin">
                   <label for="sel-train-station-margin">Marge d'arrivée en gare avant un train</label>
@@ -1553,128 +1320,387 @@
                 </button>
                 <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
               </div>
-              <p class="hint-text" id="settings-transvilles-status">Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).</p>
-            </div>
-          </div>
-
-          <!-- Sous-onglet 5 : IA -->
-          <div class="subtab-pane settings-subtab-pane" id="settings-pane-ai" role="tabpanel" hidden>
-            <div class="card settings-card" id="card-ai-provider">
-              <div class="card-head-row">
-                <div>
-                  <h2>Moteur IA &amp; Ollama local</h2>
-                  <p class="card-desc">Choisis entre Gemini, un modèle local Ollama (7B–14B) ou une cascade avec repli automatique. Le calcul des créneaux libres, trajets et contraintes reste toujours 100 % déterministe.</p>
-                </div>
-                <span class="pill pill-commute" id="settings-ollama-badge">Non testé</span>
-              </div>
-
-              <div class="form-grid-4">
-                <div class="field">
-                  <label for="sel-ai-provider">Mode IA</label>
-                  <select id="sel-ai-provider" class="input">
-                    <option value="gemini">Gemini (Cloud)</option>
-                    <option value="gemini_then_ollama">Gemini → repli Ollama local</option>
-                    <option value="ollama_then_gemini">Ollama local → repli Gemini</option>
-                    <option value="ollama">Ollama local uniquement</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="input-ollama-url">URL Ollama locale</label>
-                  <input type="url" id="input-ollama-url" class="input" placeholder="http://127.0.0.1:11434" value="http://127.0.0.1:11434" autocomplete="off" />
-                </div>
-                <div class="field">
-                  <label for="input-ollama-model">Modèle local (7B–14B)</label>
-                  <input type="text" id="input-ollama-model" class="input" list="ollama-model-suggestions" placeholder="qwen2.5:7b" value="qwen2.5:7b" autocomplete="off" />
-                  <datalist id="ollama-model-suggestions">
-                    <option value="qwen2.5:7b"></option>
-                    <option value="qwen2.5:14b"></option>
-                    <option value="llama3.1:8b"></option>
-                    <option value="mistral-nemo:12b"></option>
-                    <option value="gemma2:9b"></option>
-                  </datalist>
-                </div>
-                <div class="field">
-                  <label for="input-ollama-timeout">Timeout local (sec)</label>
-                  <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" />
-                </div>
-              </div>
-
-              <div class="btn-group" style="margin-top: 12px;">
-                <button class="btn btn-secondary btn-sm" id="btn-test-ollama" type="button">
-                  <span class="btn-spinner hidden" id="ollama-test-spinner"></span>
-                  <span>Tester la connexion Ollama</span>
-                </button>
-              </div>
-              <p class="hint-text" id="settings-ollama-status">Si Ollama est arrêté ou dépasse le timeout, SmartPlanner bascule automatiquement sur le placement local déterministe.</p>
+              <p class="hint-text" id="settings-transvilles-status">Pack campus Valenciennes : Campus Mont Houy (activé automatiquement si la ville correspond).</p>
             </div>
 
-            <div class="card settings-card" id="card-tasks-api">
-              <div class="card-head-row">
-                <div>
-                  <h2>Synchronisation des tâches (API serveur)</h2>
-                  <p class="card-desc">Centralise tes tâches en temps réel entre PC fixe, PC portable et iPhone (n8n) avec repli silencieux sur le cache local si hors ligne.</p>
-                </div>
-                <span class="pill pill-commute" id="settings-tasks-api-badge">Non testé</span>
+            <div class="card settings-card">
+              <h2>Emploi du temps (.ics)</h2>
+              <p class="card-desc">Colle le lien .ics de ton établissement, importe un fichier local ou gère les cours que tu as annulés.</p>
+
+              <div class="field-block">
+                <label class="field-label" for="input-ics-url">URL du flux iCalendar (.ics)</label>
+                <input type="text" id="input-ics-url" class="input" placeholder="https://exemple.fr/edt/mon-emploi-du-temps.ics" />
               </div>
 
-              <div class="form-grid-2">
-                <div class="field">
-                  <label for="input-tasks-api-url">URL API tâches</label>
-                  <input type="text" inputmode="url" id="input-tasks-api-url" class="input" placeholder="http://127.0.0.1:8090" value="" autocomplete="off" />
-                </div>
-                <div class="field">
-                  <label for="input-tasks-api-token">Token Bearer (API_TOKEN)</label>
-                  <input type="password" id="input-tasks-api-token" class="input" placeholder="Colle le token du serveur…" autocomplete="off" />
-                </div>
-              </div>
-
-              <div class="btn-group" style="margin-top: 12px;">
-                <button class="btn btn-secondary btn-sm" id="btn-test-tasks-api" type="button">
-                  <span class="btn-spinner hidden" id="tasks-api-test-spinner"></span>
-                  <span>Tester &amp; synchroniser</span>
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
+                <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
+                <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button" aria-expanded="false">
+                  Cours annulés (0)
                 </button>
               </div>
-              <p class="hint-text" id="settings-tasks-api-status">En cas d'indisponibilité réseau, les tâches restent enregistrées localement dans config.json.</p>
+              <div class="dismissed-courses-panel hidden" id="settings-dismissed-courses-panel">
+                <div class="dismissed-courses-head">
+                  <strong>Cours annulés</strong>
+                  <button class="btn btn-secondary btn-sm" id="btn-restore-all-dismissed-ics" type="button">
+                    Tout rétablir
+                  </button>
+                </div>
+                <div class="dismissed-courses-list" id="settings-dismissed-courses-list"></div>
+              </div>
+              <p class="hint-text" id="settings-ics-cache-status"></p>
             </div>
 
             <div class="card settings-card">
               <div class="card-head-row">
                 <div>
-                  <h2>Clé API Gemini</h2>
-                  <p class="card-desc">Pré-configurée au lancement et modifiable si besoin.</p>
+                  <h2>Compte Google Calendar</h2>
+                  <p class="card-desc">Connecte ton compte Google pour lire ton agenda et y ajouter tes créneaux validés.</p>
                 </div>
-                <span class="header-meta-text" id="settings-model-badge">gemini-3.5-flash-lite</span>
+                <span class="pill pill-commute" id="settings-google-badge">Google non connecté</span>
               </div>
 
-              <div class="api-key-row">
-                <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
-                <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
-                <button class="btn btn-secondary" id="btn-restore-key" type="button">Restaurer la clé par défaut</button>
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-connect-google" type="button">Connecter mon Google Calendar</button>
+                <button class="btn btn-danger hidden" id="btn-disconnect-google" type="button">Déconnecter</button>
+                <button class="btn btn-ghost" id="btn-refresh-calendars" type="button">Rafraîchir mes sous-calendriers</button>
+              </div>
+
+              <div class="field-block">
+                <label class="field-label">Sous-calendriers Google contenant ton emploi du temps</label>
+                <div class="subcalendars-box" id="settings-subcalendars"></div>
+              </div>
+
+              <div class="field-block">
+                <label class="field-label">Agendas Google personnels à lire (événements, billets de train SNCF…)</label>
+                <div class="subcalendars-box" id="settings-personal-calendars"></div>
+              </div>
+
+              <div class="field-block google-ics-sync-block">
+                <div class="card-head-row" style="align-items: center; margin-bottom: 8px;">
+                  <div>
+                    <label class="field-label" style="margin: 0;">Synchronisation complète Google Calendar / Calendrier Apple</label>
+                    <p class="hint-text" id="settings-apple-cal-hint" style="margin: 2px 0 0;">Pousse tes cours (.ics), tâches placées, événements et récurrents sur Google Calendar pour les retrouver sur iPhone / Calendrier Apple.</p>
+                  </div>
+                  <label class="toggle-control">
+                    <input type="checkbox" id="toggle-auto-sync-ics-google" />
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                    <span class="toggle-label">Synchro auto .ics</span>
+                  </label>
+                </div>
+
+                <div class="form-grid-2" style="margin-bottom: 10px;">
+                  <div class="field">
+                    <label for="sel-ics-sync-calendar">Agenda cible pour les cours .ics</label>
+                    <select id="sel-ics-sync-calendar" class="input">
+                      <option value="primary">Agenda principal (recommandé pour iPhone / Calendrier Apple)</option>
+                    </select>
+                  </div>
+                  <div class="field" style="justify-content: flex-end;">
+                    <div class="btn-group">
+                      <button class="btn btn-secondary btn-sm" id="btn-sync-ics-google" type="button">
+                        <span class="btn-spinner hidden" id="sync-ics-spinner"></span>
+                        <span id="sync-ics-btn-label">Synchroniser mes cours .ics</span>
+                      </button>
+                      <button class="btn btn-ghost btn-sm" id="btn-sync-all-google" type="button">Tout synchroniser</button>
+                      <button class="btn btn-ghost btn-sm" id="btn-create-ics-calendar" type="button">Créer agenda EDT</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div class="card settings-card" id="card-user-identity">
-              <h2>Coordonnées pour prise de rendez-vous</h2>
-              <p class="card-desc">Utilisées localement pour pré-remplir automatiquement tes formulaires de réservation externe (Planity, Treatwell…).</p>
-              <div class="form-grid-4">
-                <div class="field">
-                  <label for="input-id-firstname">Prénom</label>
-                  <input type="text" id="input-id-firstname" class="input" placeholder="Prénom" />
+            <div class="card settings-card" id="card-voice-inbox">
+              <div class="card-head-row">
+                <div>
+                  <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
+                  <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone pour l'importer automatiquement dans tes tâches.</p>
                 </div>
-                <div class="field">
-                  <label for="input-id-lastname">Nom</label>
-                  <input type="text" id="input-id-lastname" class="input" placeholder="Nom" />
+                <span class="pill pill-commute" id="settings-voice-inbox-badge">Google non connecté</span>
+              </div>
+
+              <div class="voice-guide-box">
+                <div class="voice-guide-label">Phrase vocale exacte à dicter sur Android :</div>
+                <div class="voice-guide-phrase selectable">« Hey Google, ajoute un événement "Finir le dossier avant vendredi" dans SmartPlanner Inbox »</div>
+              </div>
+
+              <div class="btn-group">
+                <button class="btn btn-secondary" id="btn-create-voice-inbox" type="button">
+                  <span class="btn-spinner hidden" id="voice-inbox-spinner"></span>
+                  <span id="voice-inbox-btn-label">Créer mon agenda vocal Android (SmartPlanner Inbox)</span>
+                </button>
+              </div>
+              <p class="hint-text" id="settings-voice-inbox-status">Connecte ton compte Google Calendar pour activer l'import vocal Android.</p>
+            </div>
+          </div>
+
+          <!-- Sous-onglet 3 : Apparence & Mises à jour (+ Avancé replié) -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-appearance" role="tabpanel" hidden>
+            <div class="card settings-card" id="card-appearance">
+              <div class="card-head-row">
+                <div>
+                  <h2>Thème et couleurs</h2>
+                  <p class="card-desc">Choisis un thème clair ou sombre et ajuste les couleurs du planning.</p>
                 </div>
-                <div class="field">
-                  <label for="input-id-phone">Téléphone</label>
-                  <input type="tel" id="input-id-phone" class="input" placeholder="06 12 34 56 78" />
+                <span class="header-meta-text" id="settings-preset-badge">Night Bordeaux</span>
+              </div>
+
+              <div class="field-block">
+                <label class="field-label">Thèmes</label>
+                <div class="presets-grid palette-grid" id="theme-presets-grid">
+                  <button class="preset-btn palette-card active" type="button" data-preset="night-bordeaux">
+                    <div class="palette-swatches">
+                      <span style="background:#0F0406;"></span>
+                      <span style="background:#1C0D11;"></span>
+                      <span style="background:#462831;"></span>
+                      <span style="background:#651926;"></span>
+                      <span style="background:#E2DDE3;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Night Bordeaux</span>
+                      <span class="palette-mode">Sombre</span>
+                    </div>
+                  </button>
+                  <button class="preset-btn palette-card" type="button" data-preset="jungle-brass">
+                    <div class="palette-swatches">
+                      <span style="background:#0C1519;"></span>
+                      <span style="background:#162127;"></span>
+                      <span style="background:#3A3534;"></span>
+                      <span style="background:#CF9D7B;"></span>
+                      <span style="background:#724B39;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Dark Jungle &amp; Brass</span>
+                      <span class="palette-mode">Sombre</span>
+                    </div>
+                  </button>
+                  <button class="preset-btn palette-card" type="button" data-preset="botanical-cream">
+                    <div class="palette-swatches">
+                      <span style="background:#FFF7E6;"></span>
+                      <span style="background:#FFFFFF;"></span>
+                      <span style="background:#F7C8D3;"></span>
+                      <span style="background:#B46A72;"></span>
+                      <span style="background:#A8B58A;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Vanilla &amp; Rosewood</span>
+                      <span class="palette-mode">Clair</span>
+                    </div>
+                  </button>
+                  <button class="preset-btn palette-card" type="button" data-preset="matcha-bone">
+                    <div class="palette-swatches">
+                      <span style="background:#E5D7C4;"></span>
+                      <span style="background:#EFE5D6;"></span>
+                      <span style="background:#CFB899;"></span>
+                      <span style="background:#354024;"></span>
+                      <span style="background:#889063;"></span>
+                    </div>
+                    <div class="palette-meta">
+                      <span class="palette-name">Kombu &amp; Bone</span>
+                      <span class="palette-mode">Clair</span>
+                    </div>
+                  </button>
                 </div>
-                <div class="field">
-                  <label for="input-id-email">Email</label>
-                  <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
+              </div>
+
+              <div class="field-block">
+                <div class="card-head-row" style="align-items:center; margin-bottom:8px;">
+                  <label class="field-label" style="margin:0;">Couleurs par catégorie</label>
+                  <button class="btn btn-secondary btn-sm" id="btn-apply-theme-colors" type="button">Réinitialiser avec le thème</button>
+                </div>
+                <div class="colors-grid" id="category-colors-grid">
+                  <div class="color-field">
+                    <label for="color-cours">Cours</label>
+                    <input type="color" id="color-cours" class="color-picker-input" data-cat-key="cours" value="#A9B7C6" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-trajet">Trajet</label>
+                    <input type="color" id="color-trajet" class="color-picker-input" data-cat-key="trajet" value="#95929C" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-ia_proposal">Tâches IA</label>
+                    <input type="color" id="color-ia_proposal" class="color-picker-input" data-cat-key="ia_proposal" value="#8C2436" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-routine">Routines</label>
+                    <input type="color" id="color-routine" class="color-picker-input" data-cat-key="routine" value="#A8B58A" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-cours_particulier">Récurrent</label>
+                    <input type="color" id="color-cours_particulier" class="color-picker-input" data-cat-key="cours_particulier" value="#CF9D7B" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-perso">Perso</label>
+                    <input type="color" id="color-perso" class="color-picker-input" data-cat-key="perso" value="#C49AA6" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-courses">Courses</label>
+                    <input type="color" id="color-courses" class="color-picker-input" data-cat-key="courses" value="#A8B58A" />
+                  </div>
+                  <div class="color-field">
+                    <label for="color-soiree">Soirée</label>
+                    <input type="color" id="color-soiree" class="color-picker-input" data-cat-key="soiree" value="#B46A72" />
+                  </div>
                 </div>
               </div>
             </div>
+
+            <div class="card settings-card" id="card-about-updates">
+              <div class="card-head-row">
+                <div>
+                  <h2>À propos &amp; mises à jour</h2>
+                  <p class="card-desc">Vérifie si une nouvelle version de SmartPlanner est disponible. Tes données et ton profil restent toujours conservés.</p>
+                </div>
+                <span class="pill pill-neutral" id="settings-version-badge">v0.3.0</span>
+              </div>
+
+              <div class="update-status-row">
+                <span class="pill pill-commute" id="settings-update-badge">Non vérifié</span>
+                <span class="hint-text" id="settings-update-status">Clique sur « Vérifier les mises à jour » pour rechercher une nouvelle version.</span>
+              </div>
+
+              <p class="update-notes hidden" id="settings-update-notes"></p>
+
+              <div class="update-progress-wrap hidden" id="update-progress-wrap" aria-live="polite">
+                <div class="update-progress-track">
+                  <div class="update-progress-bar" id="update-progress-bar" style="width: 0%;"></div>
+                </div>
+                <span class="hint-text" id="update-progress-label">0 %</span>
+              </div>
+
+              <div class="btn-group" style="margin-top: 12px;">
+                <button class="btn btn-secondary" id="btn-check-updates" type="button">
+                  <span class="btn-spinner hidden" id="check-updates-spinner"></span>
+                  <span>Vérifier les mises à jour</span>
+                </button>
+                <button class="btn btn-primary hidden" id="btn-download-update" type="button">
+                  Télécharger la mise à jour
+                </button>
+                <button class="btn btn-primary hidden" id="btn-apply-update" type="button">
+                  Redémarrer et mettre à jour
+                </button>
+              </div>
+            </div>
+
+            <!-- Accordéon replié par défaut : Avancé (optionnel) -->
+            <details class="card settings-card advanced-accordion" id="settings-advanced-accordion">
+              <summary class="advanced-accordion-summary">
+                <span>Avancé (optionnel)</span>
+                <span class="hint-text" style="margin: 0;">IA (Gemini / proxy / Ollama), serveur tâches &amp; URL OTA</span>
+              </summary>
+
+              <div class="advanced-accordion-body">
+                <div class="advanced-section">
+                  <div class="card-head-row">
+                    <div>
+                      <h3>IA Gemini &amp; Proxy serveur</h3>
+                      <p class="card-desc">Gemini est le moteur IA par défaut. Utilise un proxy serveur ou une clé API personnelle si besoin.</p>
+                    </div>
+                    <span class="header-meta-text" id="settings-model-badge">gemini-3.5-flash-lite</span>
+                  </div>
+
+                  <div class="field-block">
+                    <label class="field-label" for="input-ai-proxy-url">URL Proxy IA (optionnel)</label>
+                    <input type="url" id="input-ai-proxy-url" class="input" placeholder="https://proxy-ia.exemple.fr" value="" autocomplete="off" />
+                  </div>
+
+                  <div class="field-block">
+                    <label class="field-label" for="input-gemini-key">Clé API Gemini personnelle</label>
+                    <div class="api-key-row">
+                      <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
+                      <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
+                      <button class="btn btn-secondary" id="btn-restore-key" type="button">Restaurer la clé par défaut</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="advanced-section" id="card-ai-provider">
+                  <div class="card-head-row">
+                    <div>
+                      <h3>Moteur IA &amp; Ollama local</h3>
+                      <p class="card-desc">Par défaut sur Gemini. Tu peux aussi activer un modèle local Ollama (7B–14B) ou une cascade avec repli automatique.</p>
+                    </div>
+                    <span class="pill pill-commute" id="settings-ollama-badge">Non testé</span>
+                  </div>
+
+                  <div class="form-grid-4">
+                    <div class="field">
+                      <label for="sel-ai-provider">Mode IA</label>
+                      <select id="sel-ai-provider" class="input">
+                        <option value="gemini" selected>Gemini (par défaut)</option>
+                        <option value="gemini_then_ollama">Gemini → repli Ollama local</option>
+                        <option value="ollama_then_gemini">Ollama local → repli Gemini</option>
+                        <option value="ollama">Ollama local uniquement</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="input-ollama-url">URL Ollama locale</label>
+                      <input type="url" id="input-ollama-url" class="input" placeholder="http://127.0.0.1:11434" value="http://127.0.0.1:11434" autocomplete="off" />
+                    </div>
+                    <div class="field">
+                      <label for="input-ollama-model">Modèle local (7B–14B)</label>
+                      <input type="text" id="input-ollama-model" class="input" list="ollama-model-suggestions" placeholder="qwen2.5:7b" value="qwen2.5:7b" autocomplete="off" />
+                      <datalist id="ollama-model-suggestions">
+                        <option value="qwen2.5:7b"></option>
+                        <option value="qwen2.5:14b"></option>
+                        <option value="llama3.1:8b"></option>
+                        <option value="mistral-nemo:12b"></option>
+                        <option value="gemma2:9b"></option>
+                      </datalist>
+                    </div>
+                    <div class="field">
+                      <label for="input-ollama-timeout">Timeout local (sec)</label>
+                      <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" />
+                    </div>
+                  </div>
+
+                  <div class="btn-group" style="margin-top: 12px;">
+                    <button class="btn btn-secondary btn-sm" id="btn-test-ollama" type="button">
+                      <span class="btn-spinner hidden" id="ollama-test-spinner"></span>
+                      <span>Tester la connexion Ollama</span>
+                    </button>
+                  </div>
+                  <p class="hint-text" id="settings-ollama-status">Si Ollama est arrêté ou dépasse le timeout, SmartPlanner bascule automatiquement sur le placement local déterministe.</p>
+                </div>
+
+                <div class="advanced-section" id="card-tasks-api">
+                  <div class="card-head-row">
+                    <div>
+                      <h3>Synchronisation des tâches (API serveur / webhook)</h3>
+                      <p class="card-desc">Synchronise tes tâches avec un serveur personnel avec repli silencieux sur le cache local si hors ligne.</p>
+                    </div>
+                    <span class="pill pill-commute" id="settings-tasks-api-badge">Non testé</span>
+                  </div>
+
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="input-tasks-api-url">URL API tâches</label>
+                      <input type="text" inputmode="url" id="input-tasks-api-url" class="input" placeholder="http://127.0.0.1:8090" value="" autocomplete="off" />
+                    </div>
+                    <div class="field">
+                      <label for="input-tasks-api-token">Token Bearer (API_TOKEN)</label>
+                      <input type="password" id="input-tasks-api-token" class="input" placeholder="Colle le token du serveur…" autocomplete="off" />
+                    </div>
+                  </div>
+
+                  <div class="btn-group" style="margin-top: 12px;">
+                    <button class="btn btn-secondary btn-sm" id="btn-test-tasks-api" type="button">
+                      <span class="btn-spinner hidden" id="tasks-api-test-spinner"></span>
+                      <span>Tester &amp; synchroniser</span>
+                    </button>
+                  </div>
+                  <p class="hint-text" id="settings-tasks-api-status">En cas d'indisponibilité réseau, les tâches restent enregistrées localement dans config.json.</p>
+                </div>
+
+                <div class="advanced-section" id="card-ota-manifest-url">
+                  <div class="field-block">
+                    <label class="field-label" for="input-update-manifest-url">URL du manifeste OTA (latest.json personnalisé)</label>
+                    <input type="url" id="input-update-manifest-url" class="input" placeholder="https://github.com/Benard57/smart-planner/releases/latest/download/latest.json" value="" autocomplete="off" />
+                    <p class="hint-text">Laisse vide pour utiliser les GitHub Releases officielles par défaut.</p>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -1710,17 +1736,51 @@
     <div class="free-slot-popover-list" id="free-slot-popover-list"></div>
   </div>
 
-  <!-- Modale de choix de profil au lancement / changement rapide (Mattéo / Chloé) -->
+  <!-- Modale d'onboarding universel au premier lancement (création de profil local) -->
   <div class="quick-modal-backdrop hidden" id="profile-launch-backdrop" role="dialog" aria-modal="true" aria-labelledby="profile-launch-title">
     <div class="card quick-modal profile-launch-modal" id="profile-launch-modal">
       <div class="quick-modal-header">
         <div>
-          <h2 id="profile-launch-title">Choisir un profil</h2>
-          <p class="card-desc" style="margin: 4px 0 0;">Chaque profil dispose de sa propre configuration, de son agenda Google et de son EDT.</p>
+          <h2 id="profile-launch-title">Bienvenue sur SmartPlanner</h2>
+          <p class="card-desc" style="margin: 4px 0 0;">Crée ton profil local (stocké uniquement sur cet ordinateur, jamais partagé).</p>
         </div>
         <button class="icon-btn" id="btn-profile-modal-close" type="button" title="Fermer">✕</button>
       </div>
-      <div class="profile-picker-grid" id="profile-picker-grid"></div>
+      <form id="onboarding-form" class="onboarding-form" autocomplete="off">
+        <div class="field">
+          <label for="input-onboard-firstname">Prénom *</label>
+          <input type="text" id="input-onboard-firstname" class="input" placeholder="Ex : Camille" required />
+        </div>
+        <div class="field ban-autocomplete-wrap">
+          <label for="input-onboard-address">Adresse du domicile (auto-complétion BAN, optionnel)</label>
+          <input type="text" id="input-onboard-address" class="input" placeholder="Ex : 10 Rue de la République, Lyon" autocomplete="off" />
+          <div class="ban-suggestions hidden" id="onboard-address-suggestions" role="listbox"></div>
+        </div>
+        <div class="field">
+          <label for="input-onboard-school">Établissement / lieu d'étude ou travail (optionnel)</label>
+          <input type="text" id="input-onboard-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
+        </div>
+        <div class="field">
+          <label for="sel-onboard-commute-mode">Mode de trajet principal</label>
+          <select id="sel-onboard-commute-mode" class="input">
+            <option value="transit">Transports en commun</option>
+            <option value="walk">À pied</option>
+            <option value="bike">À vélo</option>
+            <option value="car">En voiture</option>
+          </select>
+        </div>
+        <label class="toggle-control" style="margin-top: 4px;">
+          <input type="checkbox" id="chk-onboard-campus-pack" />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">Activer le pack campus INSA HdF Valenciennes (auto si Valenciennes)</span>
+        </label>
+        <div class="quick-modal-actions" style="margin-top: 14px;">
+          <button class="btn btn-primary" id="btn-complete-onboarding" type="submit">
+            <span class="btn-spinner hidden" id="onboarding-spinner"></span>
+            <span id="onboarding-btn-label">Créer mon profil</span>
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 
