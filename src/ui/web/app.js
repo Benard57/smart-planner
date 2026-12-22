@@ -1495,7 +1495,7 @@
       }
     });
 
-    // Panier récurrent & Drive (Picnic / E.Leclerc Drive)
+    // Panier récurrent & Drive (enseigne configurable)
     if ($("btn-add-rec-grocery")) {
       $("btn-add-rec-grocery").addEventListener("click", handleAddRecurringGrocery);
     }
@@ -1506,7 +1506,28 @@
       $("btn-launch-drive-cart").addEventListener("click", handleLaunchDriveCart);
     }
     if ($("sel-drive-provider")) {
-      $("sel-drive-provider").addEventListener("change", renderDriveReminder);
+      $("sel-drive-provider").addEventListener("change", () => {
+        const customInput = $("input-drive-provider-custom");
+        if (customInput) {
+          const isCustom = $("sel-drive-provider").value === "__custom__";
+          customInput.classList.toggle("hidden", !isCustom);
+          if (isCustom) customInput.focus();
+        }
+        renderDriveReminder();
+      });
+    }
+    if ($("input-drive-provider-custom")) {
+      $("input-drive-provider-custom").addEventListener("input", renderDriveReminder);
+    }
+    if ($("rec-grocery-store")) {
+      $("rec-grocery-store").addEventListener("change", () => {
+        const customRec = $("rec-grocery-store-custom");
+        if (customRec) {
+          const isCustom = $("rec-grocery-store").value === "__custom__";
+          customRec.classList.toggle("hidden", !isCustom);
+          if (isCustom) customRec.focus();
+        }
+      });
     }
     if ($("chk-drive-include-weekly")) {
       $("chk-drive-include-weekly").addEventListener("change", updateDriveLaunchButton);

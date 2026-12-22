@@ -1991,7 +1991,6 @@ _PARTY_SOCIAL_KEYWORDS = (
     "anniversaire",
     "diner",
     "fete",
-    "tonus",
     "afterwork",
     "apero",
     "boite de nuit",

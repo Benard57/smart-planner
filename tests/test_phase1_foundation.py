@@ -214,7 +214,8 @@ def test_app_config_defaults_and_validations() -> None:
     assert cfg.constraints.party_buffer.end_window_start == "00:30"
     assert cfg.constraints.party_buffer.end_window_end == "06:00"
     assert cfg.constraints.party_buffer.next_day_start_time == "11:00"
-    assert "tonus" in cfg.constraints.party_buffer.keywords
+    assert "soirée" in cfg.constraints.party_buffer.keywords
+    assert "tonus" not in cfg.constraints.party_buffer.keywords
     assert cfg.known_campuses == []
 
     with pytest.raises(ValidationError):
@@ -335,7 +336,7 @@ def test_config_manager_persists_constraints_and_timetable_settings(
         end_window_start="00:30",
         end_window_end="06:00",
         next_day_start_time="11:30",
-        keywords=["soirée", "gala", "tonus"],
+        keywords=["soirée", "gala", "afterwork"],
     )
     manager.save(cfg)
 
@@ -344,7 +345,7 @@ def test_config_manager_persists_constraints_and_timetable_settings(
     assert reloaded.google_timetable_calendar_ids == ["edt-uphf@group.calendar.google.com"]
     assert reloaded.constraints.commute_minutes == 25
     assert reloaded.constraints.party_buffer.next_day_start_time == "11:30"
-    assert reloaded.constraints.party_buffer.keywords == ["soirée", "gala", "tonus"]
+    assert reloaded.constraints.party_buffer.keywords == ["soirée", "gala", "afterwork"]
 
 
 def test_config_manager_recovers_from_corrupt_json(

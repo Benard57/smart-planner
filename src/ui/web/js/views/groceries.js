@@ -815,6 +815,28 @@
   // Courses récurrentes & automatisation panier Drive
   // =========================================================================
 
+  const DEFAULT_DRIVE_PROVIDER = "Mon drive (supermarché)";
+
+  function getSelectedDriveProvider() {
+    const sel = $("sel-drive-provider");
+    if (!sel) return DEFAULT_DRIVE_PROVIDER;
+    if (sel.value === "__custom__") {
+      const customVal = ($("input-drive-provider-custom") && $("input-drive-provider-custom").value.trim()) || "";
+      return customVal || DEFAULT_DRIVE_PROVIDER;
+    }
+    return sel.value || DEFAULT_DRIVE_PROVIDER;
+  }
+
+  function getSelectedRecGroceryStore() {
+    const sel = $("rec-grocery-store");
+    if (!sel) return getSelectedDriveProvider();
+    if (sel.value === "__custom__") {
+      const customVal = ($("rec-grocery-store-custom") && $("rec-grocery-store-custom").value.trim()) || "";
+      return customVal || getSelectedDriveProvider();
+    }
+    return sel.value || getSelectedDriveProvider();
+  }
+
   function updateDriveLaunchButton() {
     const btn = $("btn-launch-drive-cart");
     if (!btn) return;
@@ -840,7 +862,7 @@
       banner.classList.remove("hidden");
       textEl.textContent = reminder.message;
     } else if (enabledCount > 0) {
-      const provider = ($("sel-drive-provider") && $("sel-drive-provider").value) || "Picnic";
+      const provider = getSelectedDriveProvider();
       banner.classList.remove("hidden");
       textEl.textContent = `Ta commande récurrente ${provider} est prête (${enabledCount} article(s)) — veux-tu ajouter quelque chose avant que je remplisse le panier ?`;
     } else {
@@ -906,7 +928,7 @@
       id: `rec-${Date.now().toString(36)}`,
       name,
       quantity: ($("rec-grocery-qty") ? $("rec-grocery-qty").value : "").trim() || "1",
-      store: ($("rec-grocery-store") ? $("rec-grocery-store").value : "Picnic") || "Picnic",
+      store: getSelectedRecGroceryStore(),
       frequency: ($("rec-grocery-freq") ? $("rec-grocery-freq").value : "weekly") || "weekly",
       enabled: true,
     };
@@ -923,7 +945,7 @@
     if (!inp) return;
     const raw = inp.value.trim();
     if (!raw) return;
-    const provider = ($("sel-drive-provider") && $("sel-drive-provider").value) || "Picnic";
+    const provider = getSelectedDriveProvider();
     addGroceryItem(raw, provider, "1");
     inp.value = "";
     showToast(`« ${raw} » ajouté pour le remplissage ${provider} !`, "success", 2500);
@@ -941,7 +963,7 @@
     if (label) label.textContent = "Remplissage du panier…";
 
     try {
-      const provider = ($("sel-drive-provider") && $("sel-drive-provider").value) || "Picnic";
+      const provider = getSelectedDriveProvider();
       const includeWeekly = $("chk-drive-include-weekly") ? $("chk-drive-include-weekly").checked : true;
       const lastMinute = ($("drive-last-minute-input") && $("drive-last-minute-input").value.trim()) || "";
       const extra = lastMinute ? [lastMinute] : [];

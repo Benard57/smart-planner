@@ -1499,7 +1499,7 @@ _FRENCH_DAY_TO_IDX: dict[str, int] = {
 }
 
 _GROCERY_EXPLICIT_RE = re.compile(
-    r"\b(?:liste\s+de\s+courses?|aux\s+courses?|courses?|supermarch[eé]|drive|picnic|leclerc|auchan|lidl|otera|picard|acheter|manque\s+de|plus\s+de)\b",
+    r"\b(?:liste\s+de\s+courses?|aux\s+courses?|courses?|supermarch[eé]|drive|leclerc|carrefour|auchan|intermarch[eé]|lidl|picard|acheter|manque\s+de|plus\s+de)\b",
     re.IGNORECASE,
 )
 _GROCERY_STAPLES_RE = re.compile(

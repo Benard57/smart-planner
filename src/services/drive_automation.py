@@ -1,4 +1,4 @@
-"""Automatisation du panier de courses récurrentes (Picnic & E.Leclerc Drive) via Playwright."""
+"""Automatisation du panier de courses récurrentes (Drive / supermarché configurable) via Playwright."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import logging
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from urllib.parse import quote_plus
 
 from src.models import (
     AppConfig,
@@ -17,9 +18,15 @@ from src.paths import get_browser_profile_dir, get_cache_dir
 
 logger = logging.getLogger("smartplanner.drive_automation")
 
+DEFAULT_DRIVE_PROVIDER = "Mon drive (supermarché)"
+
 PROVIDER_URLS: dict[str, str] = {
-    "Picnic": "https://app.picnic.nl/",
     "E.Leclerc Drive": "https://www.leclercdrive.fr/",
+    "Carrefour Drive": "https://www.carrefour.fr/drive",
+    "Auchan Drive": "https://www.auchan.fr/courses-en-ligne",
+    "Intermarché Drive": "https://www.intermarche.com/",
+    "Courses U": "https://www.coursesu.com/",
+    "Chronodrive": "https://www.chronodrive.com/",
 }
 
 _LOGIN_KEYWORDS = (
@@ -36,13 +43,22 @@ _LOGIN_KEYWORDS = (
 
 
 def _norm_provider(provider: str) -> str:
-    low = unicodedata.normalize("NFKD", (provider or "").strip().lower())
+    cleaned = (provider or "").strip()
+    low = unicodedata.normalize("NFKD", cleaned.lower())
     low = "".join(ch for ch in low if not unicodedata.combining(ch))
-    if "picnic" in low:
-        return "Picnic"
     if "leclerc" in low:
         return "E.Leclerc Drive"
-    return provider.strip() or "Picnic"
+    if "carrefour" in low:
+        return "Carrefour Drive"
+    if "auchan" in low:
+        return "Auchan Drive"
+    if "intermarche" in low:
+        return "Intermarché Drive"
+    if "courses u" in low or "super u" in low or "hyper u" in low:
+        return "Courses U"
+    if "chronodrive" in low:
+        return "Chronodrive"
+    return cleaned or DEFAULT_DRIVE_PROVIDER
 
 
 def prepare_recurring_cart_reminder(
@@ -50,12 +66,12 @@ def prepare_recurring_cart_reminder(
     *,
     provider: str | None = None,
 ) -> dict[str, Any]:
-    """Prépare la bannière de rappel avant remplissage du panier récurrent (Picnic / E.Leclerc Drive)."""
+    """Prépare la bannière de rappel avant remplissage du panier récurrent (Drive configurable)."""
     enabled_items = [it for it in config.recurring_groceries if it.enabled]
     if not config.recurring_grocery_reminder_enabled or not enabled_items:
         return {
             "ready": False,
-            "provider": _norm_provider(provider or config.last_drive_provider or "Picnic"),
+            "provider": _norm_provider(provider or config.last_drive_provider or DEFAULT_DRIVE_PROVIDER),
             "items": [],
             "count": 0,
             "message": "",
@@ -130,7 +146,7 @@ def collect_drive_cart_items(
 
 
 class DriveAutomationService:
-    """Service Playwright à profil persistant pour pré-remplir les paniers Picnic et E.Leclerc Drive."""
+    """Service Playwright à profil persistant pour pré-remplir un panier Drive configurable."""
 
     def __init__(
         self,
@@ -166,7 +182,10 @@ class DriveAutomationService:
         (ne soumet jamais le paiement).
         """
         norm_provider = _norm_provider(provider)
-        target_url = PROVIDER_URLS.get(norm_provider, PROVIDER_URLS["E.Leclerc Drive"])
+        target_url = PROVIDER_URLS.get(
+            norm_provider,
+            f"https://www.google.com/search?q={quote_plus(norm_provider + ' drive courses en ligne')}",
+        )
         profile_dir = get_browser_profile_dir(self._data_dir)
         shots_dir = get_cache_dir(self._data_dir)
         shots_dir.mkdir(parents=True, exist_ok=True)

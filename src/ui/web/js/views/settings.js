@@ -248,7 +248,19 @@
       ? cfg.recurring_groceries.map((g) => ({ ...g }))
       : [];
     if ($("sel-drive-provider") && cfg.last_drive_provider) {
-      $("sel-drive-provider").value = cfg.last_drive_provider;
+      const selDrive = $("sel-drive-provider");
+      const customDrive = $("input-drive-provider-custom");
+      const hasOpt = Array.from(selDrive.options).some((o) => o.value === cfg.last_drive_provider);
+      if (hasOpt) {
+        selDrive.value = cfg.last_drive_provider;
+        if (customDrive) customDrive.classList.add("hidden");
+      } else {
+        selDrive.value = "__custom__";
+        if (customDrive) {
+          customDrive.value = cfg.last_drive_provider;
+          customDrive.classList.remove("hidden");
+        }
+      }
     }
     if (Array.isArray(cfg.todo_tasks) && cfg.todo_tasks.length > 0 && state.tasks.length === 0) {
       state.tasks = cfg.todo_tasks.filter((t) => !t.completed).map((t) => ({ ...t }));

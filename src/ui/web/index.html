@@ -810,10 +810,17 @@
                 <p class="card-desc">Gère tes articles habituels : les rappels avant envoi remontent automatiquement dans « À valider » sur Aujourd'hui.</p>
               </div>
               <div class="btn-group">
-                <select id="sel-drive-provider" class="input input-compact">
-                  <option value="Picnic">Picnic</option>
+                <select id="sel-drive-provider" class="input input-compact" aria-label="Enseigne Drive">
+                  <option value="Mon drive (supermarché)" selected>Mon drive (supermarché)</option>
                   <option value="E.Leclerc Drive">E.Leclerc Drive</option>
+                  <option value="Carrefour Drive">Carrefour Drive</option>
+                  <option value="Auchan Drive">Auchan Drive</option>
+                  <option value="Intermarché Drive">Intermarché Drive</option>
+                  <option value="Courses U">Courses U</option>
+                  <option value="Chronodrive">Chronodrive</option>
+                  <option value="__custom__">Autre enseigne…</option>
                 </select>
+                <input type="text" id="input-drive-provider-custom" class="input input-compact hidden" placeholder="Nom de ton drive…" autocomplete="off" />
                 <button class="btn btn-primary btn-sm" id="btn-launch-drive-cart" type="button" disabled title="Ajoute au moins un article récurrent ou de la semaine">
                   <span class="btn-spinner hidden" id="drive-cart-spinner"></span>
                   <span id="drive-cart-btn-label">Lancer le remplissage automatique du panier</span>
@@ -832,10 +839,17 @@
             <div class="drive-add-row">
               <input type="text" id="rec-grocery-name" class="input" placeholder="Article récurrent (ex : Lait demi-écrémé, Pain de mie, Œufs)" autocomplete="off" />
               <input type="text" id="rec-grocery-qty" class="input" placeholder="Qté (ex: 6, 500 g)" autocomplete="off" />
-              <select id="rec-grocery-store" class="input">
-                <option value="Picnic">Picnic</option>
+              <select id="rec-grocery-store" class="input" aria-label="Enseigne de l'article récurrent">
+                <option value="Mon drive (supermarché)" selected>Mon drive (supermarché)</option>
                 <option value="E.Leclerc Drive">E.Leclerc Drive</option>
+                <option value="Carrefour Drive">Carrefour Drive</option>
+                <option value="Auchan Drive">Auchan Drive</option>
+                <option value="Intermarché Drive">Intermarché Drive</option>
+                <option value="Courses U">Courses U</option>
+                <option value="Chronodrive">Chronodrive</option>
+                <option value="__custom__">Autre enseigne…</option>
               </select>
+              <input type="text" id="rec-grocery-store-custom" class="input hidden" placeholder="Enseigne libre…" autocomplete="off" />
               <select id="rec-grocery-freq" class="input">
                 <option value="weekly">Hebdomadaire</option>
                 <option value="biweekly">Toutes les 2 sem.</option>
@@ -1076,7 +1090,7 @@
                   type="text"
                   id="input-party-keywords"
                   class="input"
-                  placeholder="soirée, bar, boîte, anniv, fête, gala, tonus"
+                  placeholder="soirée, bar, boîte, anniv, fête, gala"
                 />
               </div>
             </div>

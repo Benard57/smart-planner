@@ -69,7 +69,7 @@ _DEADLINE_RE = re.compile(
 
 # Soirée / moment du soir
 _EVENING_WORD_RE = re.compile(
-    r"\b(?:soir[eé]e|soir|repas\s+de\s+no[eë]l|d[iî]ner|ap[eé]ro|bar|bo[iî]te|gala|tonus|f[eê]te)\b",
+    r"\b(?:soir[eé]e|soir|repas\s+de\s+no[eë]l|d[iî]ner|ap[eé]ro|bar|bo[iî]te|gala|f[eê]te)\b",
     re.IGNORECASE,
 )
 

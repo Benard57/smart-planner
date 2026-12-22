@@ -5523,7 +5523,7 @@ class SmartPlannerBridge:
         items_list: list[Any],
         reminder_enabled: bool | None = None,
     ) -> dict[str, Any]:
-        """Enregistre la liste des articles récurrents (Picnic / E.Leclerc Drive)."""
+        """Enregistre la liste des articles récurrents (Drive / supermarché)."""
         try:
             if not isinstance(items_list, list):
                 return _err("Liste d'articles récurrents invalide.")
@@ -5546,7 +5546,7 @@ class SmartPlannerBridge:
 
     def launch_drive_cart_automation(
         self,
-        provider: str = "Picnic",
+        provider: str = "Mon drive (supermarché)",
         extra_items: list[Any] | None = None,
         include_weekly_groceries: bool = True,
         headless: bool = False,

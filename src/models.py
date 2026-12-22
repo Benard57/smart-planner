@@ -135,7 +135,6 @@ DEFAULT_PARTY_KEYWORDS: list[str] = [
     "anniv",
     "fête",
     "gala",
-    "tonus",
 ]
 
 DEFAULT_UPHF_CAMPUSES: list[str] = []
@@ -1299,7 +1298,7 @@ class RecurringGroceryItem(BaseModel):
 
 
 class DriveCartFillResult(BaseModel):
-    """Résultat du remplissage automatique du panier Drive (Picnic / E.Leclerc Drive)."""
+    """Résultat du remplissage automatique du panier Drive."""
 
     provider: str
     status: Literal["ready_for_checkout", "paused_login", "playwright_unavailable", "failed"]
