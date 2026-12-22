@@ -4962,7 +4962,7 @@ select.input {
   color: var(--commute-text);
 }
 
-/* Raccourcis d'activités souples (ex. Basic-Fit, Clarinette, MOO) */
+/* Raccourcis d'activités souples */
 .flexible-activities-bar {
   margin-top: 8px;
   padding-top: 8px;

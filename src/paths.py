@@ -32,6 +32,7 @@ FALLBACK_TASKS_API_TOKEN_ENV_VAR = "TASKS_API_TOKEN"
 AI_PROXY_URL_ENV_VAR = "SMARTPLANNER_AI_PROXY_URL"
 _PROFILE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 _MULTI_DASH_RE = re.compile(r"-{2,}")
+MAX_PROFILE_ID_LENGTH = 48
 
 
 def normalize_profile_id(raw: str | None) -> str:
@@ -41,6 +42,8 @@ def normalize_profile_id(raw: str | None) -> str:
     ascii_text = ascii_text.replace(" ", "-")
     cleaned = _PROFILE_SLUG_RE.sub("", ascii_text)
     cleaned = _MULTI_DASH_RE.sub("-", cleaned).strip("-_")
+    if len(cleaned) > MAX_PROFILE_ID_LENGTH:
+        cleaned = cleaned[:MAX_PROFILE_ID_LENGTH].rstrip("-_")
     if not cleaned or cleaned == "default":
         return "default"
     return cleaned

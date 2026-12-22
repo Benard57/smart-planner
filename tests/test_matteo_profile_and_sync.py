@@ -31,10 +31,12 @@ from src.models import (
 )
 from src.paths import (
     APP_NAME,
+    MAX_PROFILE_ID_LENGTH,
     discover_profiles,
     get_app_data_dir,
     get_credentials_path,
     get_credentials_search_paths,
+    normalize_profile_id,
     resolve_local_profile_id,
 )
 from src.profiles import (
@@ -44,6 +46,7 @@ from src.profiles import (
     get_available_profiles,
     get_profile_ui_metadata,
     rename_profile_on_disk,
+    slugify_profile_name,
 )
 from src.services.booking_automation import detect_proactive_appointment_proposals
 from src.services.gemini_service import GeminiSchedulerService
@@ -466,6 +469,33 @@ def test_profile_hot_switch_isolates_tasks(tmp_path: Path) -> None:
     sw_alice = bridge.switch_profile("alice")
     assert sw_alice["ok"] is True
     assert [t["raw_text"] for t in sw_alice["data"]["config"]["todo_tasks"]] == ["Tâche Alice"]
+
+
+def test_profile_slug_truncation_collision_and_path_traversal(tmp_path: Path) -> None:
+    """Vérifie la troncature <= 48 chars, l'unicité en collision et l'isolation de chemin."""
+    long_name = "Profil Très Long " + ("A" * 120)
+    norm = normalize_profile_id(long_name)
+    assert len(norm) <= MAX_PROFILE_ID_LENGTH == 48
+    assert not norm.endswith(("-", "_"))
+    assert normalize_profile_id(norm) == norm
+
+    # Collision sur noms très longs : unicité garantie et longueur <= 48 conservée
+    root_data = tmp_path / "appdata"
+    slug1, dir1, _ = create_profile_on_disk(long_name, root_dir=root_data)
+    slug2, dir2, _ = create_profile_on_disk(long_name, root_dir=root_data)
+    slug3 = slugify_profile_name(long_name, existing_ids={slug1, slug2})
+    assert len({slug1, slug2, slug3}) == 3
+    for slug in (slug1, slug2, slug3):
+        assert len(slug) <= MAX_PROFILE_ID_LENGTH
+        assert normalize_profile_id(slug) == slug
+    assert dir1 != dir2
+
+    # Protection contre la traversée de chemin
+    profiles_root = (root_data / "profiles").resolve()
+    for raw in ("../evil", "..\\..\\Windows\\System32", "é ' / \\ .."):
+        slug, pdir, _ = create_profile_on_disk(raw, root_dir=root_data)
+        assert ".." not in slug and "/" not in slug and "\\" not in slug
+        assert pdir.resolve().parent == profiles_root
 
 
 def test_noisy_task_hours_respect_configurable_limits() -> None:

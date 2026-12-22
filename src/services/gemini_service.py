@@ -1066,7 +1066,7 @@ class GeminiSchedulerService:
             raw_store_key = _norm_grocery_key(ing.store)
             resolved_store = store_names_map.get(raw_store_key)
             if resolved_store is None:
-                # Correspondance souple par inclusion (ex: "Picard Chemin Vert" -> "Picard")
+                # Correspondance souple par inclusion (ex: "Supermarché Centre" -> "Supermarché")
                 resolved_store = next(
                     (canon for k, canon in store_names_map.items() if k in raw_store_key or raw_store_key in k),
                     fallback_store,

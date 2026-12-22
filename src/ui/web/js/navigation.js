@@ -1,7 +1,7 @@
 /**
  * SmartPlanner — Module Navigation & Sous-onglets (`window.SmartPlanner.navigation`).
  * Gère les 5 vues principales, les sous-onglets exclusifs (Tâches, Courses & RDV, Réglages)
- * et le tiroir latéral de la vue Semaine, tout en respectant les règles par profil (ex. Drive masqué sur Mattéo).
+ * et le tiroir latéral de la vue Semaine, tout en respectant les règles par profil.
  */
 (function (root) {
   "use strict";

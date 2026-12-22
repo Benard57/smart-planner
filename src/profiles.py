@@ -22,6 +22,7 @@ from src.models import (
     default_generic_stores,
 )
 from src.paths import (
+    MAX_PROFILE_ID_LENGTH,
     discover_profiles,
     get_profiles_dir,
     get_root_data_dir,
@@ -43,9 +44,14 @@ def slugify_profile_name(name: str, existing_ids: set[str] | None = None) -> str
     if base not in taken:
         return base
     suffix = 2
-    while f"{base}-{suffix}" in taken:
+    while True:
+        suffix_str = f"-{suffix}"
+        max_base_len = max(1, MAX_PROFILE_ID_LENGTH - len(suffix_str))
+        trimmed_base = base[:max_base_len].rstrip("-_") or "profil"
+        candidate = f"{trimmed_base}{suffix_str}"
+        if candidate not in taken:
+            return candidate
         suffix += 1
-    return f"{base}-{suffix}"
 
 
 def get_profile_dir(profile_id: str, root_dir: Path | None = None) -> Path:
