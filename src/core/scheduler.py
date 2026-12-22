@@ -595,6 +595,46 @@ def resolve_sport_origin(
     return "home"
 
 
+def _is_place_configured(place: Any) -> bool:
+    """Retourne True si un `PlaceLocation` possède une adresse/ville/libellé ou des coordonnées GPS."""
+    if place is None:
+        return False
+    if getattr(place, "lat", None) is not None and getattr(place, "lon", None) is not None:
+        return True
+    return bool(str(getattr(place, "display", "") or "").strip())
+
+
+def estimate_home_work_travel_minutes(
+    config: AppConfig,
+    *,
+    departure_time: datetime | None = None,
+    reverse: bool = False,
+    data_dir: Path | None = None,
+    proxy_url: str = "",
+    api_key: str = "",
+    provider_fn: Callable[[str, str, datetime | None, TravelMode], int | None] | None = None,
+) -> int:
+    """Estime le temps de trajet domicile ↔ école/travail via `travel_minutes` (proxy + cache 20 min)."""
+    home = config.places.home
+    work = config.places.work_or_school
+    fallback = max(0, int(config.constraints.commute_minutes))
+    if not (_is_place_configured(home) and _is_place_configured(work)):
+        return fallback
+    origin_place, dest_place = (work, home) if reverse else (home, work)
+    return travel_minutes(
+        origin_place,
+        dest_place,
+        departure_time=departure_time,
+        mode=config.transport.commute_mode,
+        fallback_minutes=fallback,
+        proxy_url=proxy_url,
+        api_key=api_key,
+        config=config,
+        data_dir=data_dir,
+        provider_fn=provider_fn,
+    )
+
+
 def estimate_sport_travel_minutes(
     sport_start: datetime,
     events: Sequence[CalendarEvent],
@@ -603,6 +643,8 @@ def estimate_sport_travel_minutes(
     tz: ZoneInfo | None = None,
     max_chain_gap_minutes: int = 90,
     data_dir: Path | None = None,
+    proxy_url: str = "",
+    api_key: str = "",
     provider_fn: Callable[[str, str, datetime | None, TravelMode], int | None] | None = None,
 ) -> tuple[Literal["work_or_school", "home"], int]:
     """Résout `(origin_key, minutes)` pour un créneau sport en utilisant `travel_minutes`."""
@@ -621,6 +663,9 @@ def estimate_sport_travel_minutes(
         departure_time=sport_start,
         mode=config.transport.commute_mode,
         fallback_minutes=config.constraints.commute_minutes,
+        proxy_url=proxy_url,
+        api_key=api_key,
+        config=config,
         data_dir=data_dir,
         provider_fn=provider_fn,
     )
@@ -635,6 +680,11 @@ def compute_effective_wake_time(
     tz: ZoneInfo,
     *,
     fallback_travel_minutes: int | None = None,
+    config: AppConfig | None = None,
+    data_dir: Path | None = None,
+    proxy_url: str = "",
+    api_key: str = "",
+    provider_fn: Callable[[str, str, datetime | None, TravelMode], int | None] | None = None,
 ) -> datetime:
     """Calcule le réveil effectif d'une journée selon la règle adaptative :
 
@@ -679,7 +729,21 @@ def compute_effective_wake_time(
         if fallback_travel_minutes is not None:
             travel_min = max(0, int(fallback_travel_minutes))
         elif first_activity.is_course:
-            travel_min = max(0, int(constraints.commute_minutes))
+            if (
+                config is not None
+                and _is_place_configured(config.places.home)
+                and _is_place_configured(config.places.work_or_school)
+            ):
+                travel_min = estimate_home_work_travel_minutes(
+                    config,
+                    departure_time=first_start,
+                    data_dir=data_dir,
+                    proxy_url=proxy_url,
+                    api_key=api_key,
+                    provider_fn=provider_fn,
+                )
+            else:
+                travel_min = max(0, int(constraints.commute_minutes))
         else:
             travel_min = 0
         earliest_wake = first_start - timedelta(minutes=travel_min) - prep_delta
@@ -695,6 +759,7 @@ def _build_sleep_blocks(
     *,
     events: Sequence[CalendarEvent] = (),
     commute_blocks: Sequence[CalendarEvent] = (),
+    config: AppConfig | None = None,
 ) -> list[CalendarEvent]:
     sleep_start_t = parse_hhmm(constraints.bedtime_target)
     wake_target_t = parse_hhmm(constraints.wake_target)
@@ -713,6 +778,7 @@ def _build_sleep_blocks(
             commute_blocks,
             constraints,
             tz,
+            config=config,
         )
         # Sécurité : le réveil ne peut pas être antérieur au coucher
         e_dt = max(s_dt + timedelta(minutes=30), effective_e_dt)
@@ -1395,6 +1461,7 @@ def build_constraint_blocks(
         tz,
         events=events,
         commute_blocks=commute_blocks,
+        config=config,
     )
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 

@@ -789,6 +789,58 @@ def _estimate_travel_from_coords(
     return max(1, min(180, int(round(mins))))
 
 
+def _normalize_proxy_url(raw: str) -> str:
+    cleaned = str(raw or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if "://" not in cleaned:
+        cleaned = f"https://{cleaned}"
+    return cleaned
+
+
+def resolve_maps_proxy_url(
+    *,
+    proxy_url: str = "",
+    config: Any = None,
+    ai_proxy_url: str = "",
+) -> str:
+    """Résout l'URL du proxy Maps selon l'ordre de priorité :
+
+    1. `proxy_url` explicite
+    2. Variable d'environnement `SMARTPLANNER_MAPS_PROXY_URL`
+    3. `ai_proxy_url` / `config.ai_proxy_url`
+    4. Variable d'environnement `SMARTPLANNER_AI_PROXY_URL`
+    """
+    candidates = (
+        proxy_url,
+        os.environ.get("SMARTPLANNER_MAPS_PROXY_URL", ""),
+        ai_proxy_url,
+        getattr(config, "ai_proxy_url", "") if config is not None else "",
+        os.environ.get("SMARTPLANNER_AI_PROXY_URL", ""),
+    )
+    for candidate in candidates:
+        normalized = _normalize_proxy_url(candidate)
+        if normalized:
+            return normalized
+    return ""
+
+
+def resolve_maps_proxy_api_key(
+    *,
+    api_key: str = "",
+    config: Any = None,
+) -> str:
+    """Résout le jeton client (`x-goog-api-key`) à transmettre au proxy Maps."""
+    for candidate in (
+        api_key,
+        getattr(config, "gemini_api_key", "") if config is not None else "",
+    ):
+        cleaned = str(candidate or "").strip()
+        if cleaned:
+            return cleaned
+    return ""
+
+
 def travel_minutes(
     origin: Any,
     destination: Any,
@@ -797,6 +849,8 @@ def travel_minutes(
     *,
     fallback_minutes: int | None = None,
     proxy_url: str = "",
+    api_key: str = "",
+    config: Any = None,
     cache_ttl_seconds: int = TRAVEL_CACHE_TTL_SECONDS,
     data_dir: Path | None = None,
     use_cache: bool = True,
@@ -848,8 +902,12 @@ def travel_minutes(
         except Exception as exc:
             logger.debug("provider_fn travel_minutes a échoué (fallback utilisé) : %s", exc)
     else:
-        effective_proxy = (proxy_url or os.environ.get("SMARTPLANNER_MAPS_PROXY_URL") or "").strip().rstrip("/")
+        effective_proxy = resolve_maps_proxy_url(proxy_url=proxy_url, config=config)
+        effective_api_key = resolve_maps_proxy_api_key(api_key=api_key, config=config)
         if effective_proxy and origin_text and dest_text:
+            headers = {"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"}
+            if effective_api_key:
+                headers["x-goog-api-key"] = effective_api_key
             try:
                 resp = requests.post(
                     f"{effective_proxy}/routes/travel-minutes",
@@ -859,7 +917,7 @@ def travel_minutes(
                         "departure_time_iso": departure_time.isoformat() if departure_time is not None else None,
                         "mode": norm_mode,
                     },
-                    headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+                    headers=headers,
                     timeout=5.0,
                 )
                 resp.raise_for_status()
@@ -867,7 +925,12 @@ def travel_minutes(
                 if isinstance(body, dict) and body.get("duration_minutes") is not None:
                     computed = max(0, min(360, int(round(float(body["duration_minutes"])))))
             except (requests.RequestException, ValueError, TypeError) as exc:
-                logger.debug("Proxy trajets indisponible (fallback utilisé) : %s", exc)
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                logger.debug(
+                    "Proxy trajets indisponible (fallback utilisé) : %s%s",
+                    type(exc).__name__,
+                    f" HTTP {status_code}" if status_code is not None else "",
+                )
 
     if computed is None:
         if origin_coords is not None and dest_coords is not None:

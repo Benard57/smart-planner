@@ -5,15 +5,18 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
+import requests
 
 from src.config_manager import ConfigManager
 from src.core.scheduler import (
     build_constraint_blocks,
     build_dynamic_rule_events,
     compute_effective_wake_time,
+    estimate_home_work_travel_minutes,
     estimate_sport_travel_minutes,
     resolve_sport_origin,
 )
@@ -34,6 +37,7 @@ from src.profiles import build_profile_config
 from src.services.location_transport_service import (
     DEFAULT_TRAVEL_FALLBACK_MINUTES,
     clear_travel_minutes_cache,
+    resolve_maps_proxy_url,
     travel_minutes,
 )
 from src.ui.bridge import SmartPlannerBridge
@@ -508,3 +512,210 @@ def test_any_user_can_create_generic_weekly_recurring_rules(tmp_path: Path) -> N
     assert generated[1].start == _dt(2026, 12, 9, 18, 30)
     # Jeudi sans cours : repli 17:30
     assert generated[2].start == _dt(2026, 12, 10, 17, 30)
+
+
+# ---------------------------------------------------------------------------
+# 7. Proxy Maps (`POST /routes/travel-minutes`) : priorité, auth, cache, fallback
+# ---------------------------------------------------------------------------
+
+
+def test_maps_proxy_url_resolution_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SMARTPLANNER_MAPS_PROXY_URL", raising=False)
+    monkeypatch.delenv("SMARTPLANNER_AI_PROXY_URL", raising=False)
+
+    cfg = AppConfig(ai_proxy_url="https://ai-proxy.exemple.fr/")
+
+    # 1. Vide sans env ni config
+    assert resolve_maps_proxy_url() == ""
+
+    # 2. SMARTPLANNER_AI_PROXY_URL si rien d'autre
+    monkeypatch.setenv("SMARTPLANNER_AI_PROXY_URL", "https://env-ai.exemple.fr/")
+    assert resolve_maps_proxy_url() == "https://env-ai.exemple.fr"
+
+    # 3. config.ai_proxy_url prioritaire sur SMARTPLANNER_AI_PROXY_URL
+    assert resolve_maps_proxy_url(config=cfg) == "https://ai-proxy.exemple.fr"
+
+    # 4. SMARTPLANNER_MAPS_PROXY_URL prioritaire sur config.ai_proxy_url
+    monkeypatch.setenv("SMARTPLANNER_MAPS_PROXY_URL", "https://maps-proxy.exemple.fr/")
+    assert resolve_maps_proxy_url(config=cfg) == "https://maps-proxy.exemple.fr"
+
+    # 5. proxy_url explicite prioritaire sur tout
+    assert (
+        resolve_maps_proxy_url(proxy_url="https://explicit.exemple.fr/", config=cfg)
+        == "https://explicit.exemple.fr"
+    )
+
+
+def test_travel_minutes_http_proxy_200_auth_header_and_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_travel_minutes_cache(data_dir=tmp_path)
+    monkeypatch.delenv("SMARTPLANNER_MAPS_PROXY_URL", raising=False)
+    monkeypatch.delenv("SMARTPLANNER_AI_PROXY_URL", raising=False)
+
+    calls: list[dict] = []
+
+    def fake_post(url: str, *, json: dict, headers: dict, timeout: float):  # noqa: A002
+        calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"duration_minutes": 27, "cached": False}
+        return resp
+
+    monkeypatch.setattr(requests, "post", fake_post)
+
+    cfg = AppConfig(
+        ai_proxy_url="https://proxy.exemple.fr/",
+        gemini_api_key="tok_client_secret_xyz",
+    )
+    dep = _dt(2026, 12, 10, 8, 5)
+
+    first = travel_minutes(
+        "10 Rue de Paris, Angers",
+        "Campus Belle-Beille, Angers",
+        departure_time=dep,
+        mode="drive",
+        config=cfg,
+        data_dir=tmp_path,
+    )
+    second = travel_minutes(
+        "10 Rue de Paris, Angers",
+        "Campus Belle-Beille, Angers",
+        departure_time=_dt(2026, 12, 10, 8, 12),  # même tranche de 15 min
+        mode="drive",
+        config=cfg,
+        data_dir=tmp_path,
+    )
+
+    assert first == 27
+    assert second == 27
+    assert len(calls) == 1
+    assert calls[0]["url"] == "https://proxy.exemple.fr/routes/travel-minutes"
+    assert calls[0]["headers"]["x-goog-api-key"] == "tok_client_secret_xyz"
+    assert calls[0]["json"]["mode"] == "drive"
+    assert calls[0]["json"]["origin"] == "10 Rue de Paris, Angers"
+    assert calls[0]["json"]["destination"] == "Campus Belle-Beille, Angers"
+
+
+def test_travel_minutes_http_proxy_401_and_network_error_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_travel_minutes_cache(data_dir=tmp_path)
+    monkeypatch.delenv("SMARTPLANNER_MAPS_PROXY_URL", raising=False)
+
+    cfg = AppConfig(
+        ai_proxy_url="https://proxy.exemple.fr",
+        gemini_api_key="bad-token",
+    )
+
+    # 1. HTTP 401 -> fallback propre sans crash
+    def fake_401(*_args, **_kwargs):
+        resp = MagicMock()
+        resp.status_code = 401
+        err = requests.HTTPError("401 Unauthorized", response=resp)
+        resp.raise_for_status.side_effect = err
+        return resp
+
+    monkeypatch.setattr(requests, "post", fake_401)
+    assert (
+        travel_minutes(
+            "Domicile",
+            "Université",
+            mode="drive",
+            fallback_minutes=21,
+            config=cfg,
+            use_cache=False,
+        )
+        == 21
+    )
+
+    # 2. Timeout / erreur réseau -> fallback haversine si coordonnées présentes
+    def fake_timeout(*_args, **_kwargs):
+        raise requests.Timeout("timed out")
+
+    monkeypatch.setattr(requests, "post", fake_timeout)
+    p1 = PlaceLocation(address="Domicile", lat=47.4784, lon=-0.5632)
+    p2 = PlaceLocation(address="Campus", lat=47.4712, lon=-0.5518)
+    est = travel_minutes(p1, p2, mode="walk", config=cfg, use_cache=False)
+    assert est >= 1
+
+
+def test_scheduler_sport_and_wake_time_use_resolved_proxy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_travel_minutes_cache(data_dir=tmp_path)
+    monkeypatch.delenv("SMARTPLANNER_MAPS_PROXY_URL", raising=False)
+    monkeypatch.delenv("SMARTPLANNER_AI_PROXY_URL", raising=False)
+
+    calls: list[dict] = []
+
+    def fake_post(url: str, *, json: dict, headers: dict, timeout: float):  # noqa: A002
+        calls.append({"url": url, "json": json, "headers": headers})
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status.return_value = None
+        if "Gym" in json["destination"]:
+            resp.json.return_value = {"duration_minutes": 14}
+        else:
+            resp.json.return_value = {"duration_minutes": 35}
+        return resp
+
+    monkeypatch.setattr(requests, "post", fake_post)
+
+    cfg = AppConfig(
+        ai_proxy_url="https://proxy.exemple.fr",
+        gemini_api_key="tok_matteo_123",
+        places=ProfilePlaces(
+            home=PlaceLocation(address="10 Rue de la Gare, Angers"),
+            work_or_school=PlaceLocation(address="Campus Belle-Beille, Angers"),
+            gym=PlaceLocation(address="Basic-Fit Gym, Angers"),
+        ),
+        transport=TransportConfig(commute_mode="car"),
+        constraints=ConstraintsConfig(
+            wake_target="08:00",
+            morning_prep_minutes=30,
+            commute_minutes=15,
+        ),
+    )
+
+    course = CalendarEvent(
+        title="CM Réseaux",
+        start=_dt(2026, 12, 8, 8, 30),
+        end=_dt(2026, 12, 8, 10, 30),
+        source=EventSource.ICS_TIMETABLE,
+        course_type=CourseType.CM,
+    )
+
+    # 1. compute_effective_wake_time utilise travel_minutes (35 min via proxy) -> 08:30 - 35 - 30 = 07:25
+    wake_dt = compute_effective_wake_time(
+        date(2026, 12, 8),
+        [course],
+        [],
+        cfg.constraints,
+        PARIS,
+        config=cfg,
+        data_dir=tmp_path,
+    )
+    assert wake_dt == _dt(2026, 12, 8, 7, 25)
+    assert estimate_home_work_travel_minutes(
+        cfg,
+        departure_time=_dt(2026, 12, 8, 8, 30),
+        data_dir=tmp_path,
+    ) == 35  # servi depuis le cache 20 min
+
+    # 2. estimate_sport_travel_minutes utilise le proxy résolu + header x-goog-api-key
+    origin_key, sport_mins = estimate_sport_travel_minutes(
+        _dt(2026, 12, 8, 11, 0),
+        [course],
+        cfg,
+        tz=PARIS,
+        data_dir=tmp_path,
+    )
+    assert origin_key == "work_or_school"
+    assert sport_mins == 14
+    assert len(calls) == 2
+    assert all(c["headers"]["x-goog-api-key"] == "tok_matteo_123" for c in calls)
