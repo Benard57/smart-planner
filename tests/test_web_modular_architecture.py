@@ -430,3 +430,38 @@ def test_apple_design_css_craft_accessibility_and_zero_hardcoded_colors() -> Non
     tail_css = css[idx:]
     assert re.search(r"#[0-9a-fA-F]{3,8}\b", tail_css) is None, "Couleur hex en dur détectée dans la section Apple Design !"
     assert re.search(r"\brgba?\s*\(", tail_css) is None, "Couleur rgb/rgba en dur détectée dans la section Apple Design !"
+
+
+def test_v041_universal_ux_and_depersonalization_guards() -> None:
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    settings_js = (WEB_DIR / "js" / "views" / "settings.js").read_text(encoding="utf-8")
+    quick_modal_js = (WEB_DIR / "js" / "ui" / "quick_modal.js").read_text(encoding="utf-8")
+    groceries_js = (WEB_DIR / "js" / "views" / "groceries.js").read_text(encoding="utf-8")
+
+    # UX-2 : Onglet Récurrents dédié séparé de Profil
+    assert 'data-settings-subtab="recurring"' in html
+    assert 'id="settings-pane-recurring"' in html
+
+    # UX-3 : 4 accordéons distincts dans Avancé (IA, Ollama, Webhook/API tâches, OTA)
+    for acc_id in ("advanced-accordion-ai", "card-ai-provider", "card-tasks-api", "card-ota-manifest-url"):
+        assert f'<details class="advanced-sub-accordion" id="{acc_id}">' in html
+
+    # UX-5 : Sélecteurs d'heure <input type="time"> au lieu de champs texte bruts
+    assert 'type="time" id="input-dyn-fallback"' in html
+    assert 'type="time" id="qm-rec-fallback"' in quick_modal_js
+
+    # UX-5 / T49 : Message d'état vide sur Agendas Google personnels + suppression du libellé ambigu "emploi du temps Android"
+    assert "emploi du temps Android" not in settings_js
+    assert "emploi du temps Android" not in html
+    assert 'id="settings-personal-calendars"><span class="hint-text">' in html
+    assert "agendas personnels" in settings_js.lower()
+
+    # UX-5 : Dédoublonnage des boutons "+ Ajouter" concurrents
+    assert ">+ Ajout rapide</button>" in html
+    assert ">+ Ajouter</button>" not in html
+    assert ">+ Ajouter</button>" not in groceries_js
+
+    # Dépersonnalisation universelle : zéro Picnic, tonus, Benard57, btn-restore-key dans l'UI
+    for forbidden in ("picnic", "tonus", "benard57", "btn-restore-key"):
+        assert forbidden not in html.lower(), f"Occurrence indésirable dans index.html : {forbidden}"
+    assert "picnic" not in groceries_js.lower()

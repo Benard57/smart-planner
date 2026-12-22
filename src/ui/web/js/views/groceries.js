@@ -591,7 +591,7 @@
         })
         .join("");
       const addInStoreBtn = state.groceryGroupMode === "store"
-        ? `<button class="btn btn-ghost btn-sm" type="button" data-add-in-store="${escapeHtml(groupName)}" title="Ajouter un article ou une action dans ce magasin">+ Ajouter</button>`
+        ? `<button class="btn btn-ghost btn-sm" type="button" data-add-in-store="${escapeHtml(groupName)}" title="Ajouter un article ou une action dans ce magasin">+ Article</button>`
         : "";
       groupBlocks.push(`
         <div class="grocery-group">
@@ -668,7 +668,7 @@
             <div class="grocery-stop-header">
               <span class="grocery-stop-name">${escapeHtml(stop.order_index)}. ${escapeHtml(stop.store)}</span>
               <div class="btn-group">
-                <button class="btn btn-ghost btn-sm" type="button" data-add-in-store="${escapeHtml(stop.store)}" title="Ajouter un article ou une action dans ce magasin">+ Ajouter</button>
+                <button class="btn btn-ghost btn-sm" type="button" data-add-in-store="${escapeHtml(stop.store)}" title="Ajouter un article ou une action dans ce magasin">+ Article</button>
                 <span class="pill pill-courses">${escapeHtml(stop.estimated_travel_minutes)}m trajet · ${escapeHtml(stop.estimated_shop_minutes)}m</span>
               </div>
             </div>

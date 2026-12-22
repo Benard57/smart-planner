@@ -657,8 +657,8 @@
             <input type="number" id="qm-rec-dur" class="input" min="15" max="480" step="15" value="60" />
           </div>
           <div class="field">
-            <label for="qm-rec-fallback">Repli si aucun cours (HH:MM)</label>
-            <input type="text" id="qm-rec-fallback" class="input" value="17:30" />
+            <label for="qm-rec-fallback">Repli si aucun cours</label>
+            <input type="time" id="qm-rec-fallback" class="input" value="17:30" />
           </div>
         </div>
         <div class="quick-modal-footer">

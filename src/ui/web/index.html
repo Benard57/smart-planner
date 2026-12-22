@@ -127,10 +127,10 @@
           id="btn-global-quick-add"
           type="button"
           title="Ajout rapide (raccourci N)"
-          aria-label="Ajouter"
+          aria-label="Ajout rapide"
           aria-haspopup="menu"
           aria-expanded="false"
-        >+ Ajouter</button>
+        >+ Ajout rapide</button>
         <div class="quick-add-menu hidden" id="global-quick-menu" role="menu">
           <button class="quick-menu-item" type="button" role="menuitem" data-quick-action="task">
             <span class="quick-menu-title">Tâche</span>
@@ -577,7 +577,7 @@
                     <input type="checkbox" id="routine-auto-schedule" />
                     <span>Auto-planifier</span>
                   </label>
-                  <button class="btn btn-secondary btn-sm" id="btn-add-routine" type="button">+ Ajouter</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-add-routine" type="button">Ajouter l'habitude</button>
                 </div>
               </div>
               <div class="routines-list" id="routines-tracker-list"></div>
@@ -832,7 +832,7 @@
               <div class="drive-reminder-text" id="drive-reminder-text"></div>
               <div class="drive-last-minute-row">
                 <input type="text" id="drive-last-minute-input" class="input input-compact" placeholder="Ajout de dernière minute (ex: Yaourts vanille)..." autocomplete="off" />
-                <button class="btn btn-secondary btn-sm" id="btn-drive-add-last-minute" type="button">+ Ajouter</button>
+                <button class="btn btn-secondary btn-sm" id="btn-drive-add-last-minute" type="button">Ajouter au panier</button>
               </div>
             </div>
 
@@ -1182,8 +1182,8 @@
                       <input type="number" id="input-dyn-offset" class="input" min="0" max="240" step="5" value="30" />
                     </div>
                     <div class="field">
-                      <label for="input-dyn-fallback">Repli si aucun cours (HH:MM)</label>
-                      <input type="text" id="input-dyn-fallback" class="input" value="17:30" placeholder="17:30" />
+                      <label for="input-dyn-fallback">Repli si aucun cours</label>
+                      <input type="time" id="input-dyn-fallback" class="input" value="17:30" />
                     </div>
                     <div class="field">
                       <label for="input-dyn-location">Lieu (optionnel)</label>
@@ -1202,7 +1202,7 @@
                       <button class="weekday-chip" type="button" data-day="6">Dim</button>
                     </div>
                     <div class="btn-group">
-                      <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">+ Ajouter la règle</button>
+                      <button class="btn btn-secondary btn-sm" id="btn-add-dynamic-rule" type="button">Ajouter la règle</button>
                     </div>
                   </div>
                 </div>
@@ -1247,7 +1247,7 @@
                     <option value="weekdays">Lun – Ven</option>
                     <option value="weekend">Week-end</option>
                   </select>
-                  <button class="btn btn-secondary btn-sm" id="btn-settings-add-routine" type="button">+ Ajouter</button>
+                  <button class="btn btn-secondary btn-sm" id="btn-settings-add-routine" type="button">Ajouter l'habitude</button>
                 </div>
 
                 <div class="settings-routines-list" id="settings-routines-list"></div>
@@ -1411,12 +1411,12 @@
 
               <div class="field-block">
                 <label class="field-label">Sous-calendriers Google contenant ton emploi du temps</label>
-                <div class="subcalendars-box" id="settings-subcalendars"></div>
+                <div class="subcalendars-box" id="settings-subcalendars"><span class="hint-text">Connecte ton compte Google pour sélectionner les sous-calendriers contenant ton emploi du temps.</span></div>
               </div>
 
               <div class="field-block">
                 <label class="field-label">Agendas Google personnels à lire (événements, billets de train SNCF…)</label>
-                <div class="subcalendars-box" id="settings-personal-calendars"></div>
+                <div class="subcalendars-box" id="settings-personal-calendars"><span class="hint-text">Connecte ton compte Google pour choisir les agendas personnels à lire.</span></div>
               </div>
 
               <div class="field-block google-ics-sync-block">
@@ -1456,8 +1456,8 @@
             <div class="card settings-card" id="card-voice-inbox">
               <div class="card-head-row">
                 <div>
-                  <h2>Raccourci vocal Android (SmartPlanner Inbox)</h2>
-                  <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone pour l'importer automatiquement dans tes tâches.</p>
+                  <h2>Raccourci vocal Google Assistant (SmartPlanner Inbox)</h2>
+                  <p class="card-desc">Dicte une tâche à l'Assistant Google sur ton téléphone (Android) pour l'importer automatiquement dans tes tâches.</p>
                 </div>
                 <span class="pill pill-commute" id="settings-voice-inbox-badge">Google non connecté</span>
               </div>

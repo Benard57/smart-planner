@@ -346,13 +346,39 @@
       disconnectBtn.classList.add("hidden");
     }
 
+    const personalBox = $("settings-personal-calendars");
+    const googleDependentIds = [
+      "btn-refresh-calendars",
+      "btn-sync-ics-google",
+      "btn-sync-all-google",
+      "btn-create-ics-calendar",
+      "sel-ics-sync-calendar",
+      "toggle-auto-sync-ics-google",
+    ];
+    googleDependentIds.forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.disabled = !state.googleConnected;
+      if (!state.googleConnected) {
+        el.title = "Connecte d'abord ton compte Google Calendar.";
+      } else if (el.title === "Connecte d'abord ton compte Google Calendar.") {
+        el.title = "";
+      }
+    });
+
     if (!state.googleConnected) {
-      subBox.innerHTML = `<span class="hint-text">Connecte ton compte Google pour sélectionner tes sous-calendriers d'emploi du temps Android.</span>`;
+      subBox.innerHTML = `<span class="hint-text">Connecte ton compte Google pour sélectionner les sous-calendriers contenant ton emploi du temps.</span>`;
+      if (personalBox) {
+        personalBox.innerHTML = `<span class="hint-text">Connecte ton compte Google pour choisir tes agendas personnels à lire (événements, billets de train…).</span>`;
+      }
       return;
     }
 
     if (!state.calendars || state.calendars.length === 0) {
       subBox.innerHTML = `<span class="hint-text">Aucun calendrier trouvé — clique sur « Rafraîchir mes sous-calendriers ».</span>`;
+      if (personalBox) {
+        personalBox.innerHTML = `<span class="hint-text">Aucun agenda personnel trouvé — clique sur « Rafraîchir mes sous-calendriers ».</span>`;
+      }
       return;
     }
 
@@ -378,20 +404,21 @@
       })
       .join("");
 
-    const personalBox = $("settings-personal-calendars");
     if (personalBox) {
-      personalBox.innerHTML = selectableCalendars
-        .map((cal) => {
-          const isChecked = selectedPersonalIds.has(cal.id) || (cal.primary && selectedPersonalIds.has("primary"));
-          const label = cal.primary ? `${cal.summary} (Principal)` : cal.summary;
-          return `
-            <label class="subcal-item">
-              <input type="checkbox" class="personal-cal-checkbox" value="${escapeHtml(cal.primary ? "primary" : cal.id)}" ${isChecked ? "checked" : ""} />
-              <span>${escapeHtml(label)}</span>
-            </label>
-          `;
-        })
-        .join("");
+      personalBox.innerHTML = selectableCalendars.length > 0
+        ? selectableCalendars
+          .map((cal) => {
+            const isChecked = selectedPersonalIds.has(cal.id) || (cal.primary && selectedPersonalIds.has("primary"));
+            const label = cal.primary ? `${cal.summary} (Principal)` : cal.summary;
+            return `
+              <label class="subcal-item">
+                <input type="checkbox" class="personal-cal-checkbox" value="${escapeHtml(cal.primary ? "primary" : cal.id)}" ${isChecked ? "checked" : ""} />
+                <span>${escapeHtml(label)}</span>
+              </label>
+            `;
+          })
+          .join("")
+        : `<span class="hint-text">Aucun agenda personnel disponible sur ce compte Google.</span>`;
     }
 
     const icsSyncSel = $("sel-ics-sync-calendar");
@@ -961,7 +988,7 @@
     if (existingIdx >= 0) {
       state.dynamicRules[existingIdx] = newRule;
       state.editingDynamicRuleId = null;
-      if ($("btn-add-dynamic-rule")) $("btn-add-dynamic-rule").textContent = "+ Ajouter la règle";
+      if ($("btn-add-dynamic-rule")) $("btn-add-dynamic-rule").textContent = "Ajouter la règle";
     } else {
       state.dynamicRules.push(newRule);
     }
