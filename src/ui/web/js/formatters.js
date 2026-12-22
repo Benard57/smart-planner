@@ -137,8 +137,8 @@
     if (ev.category === "train") return false;
     if (ev.category === "commute") return true;
     const t = String(ev.display_title || ev.title || "");
-    if (/\b(sncf|tgv|inoui|ouigo|ter|train|lorraine\s+tgv|lille\s+europe)\b/i.test(t)) return false;
-    return /\b(tram|trajet|marche|nungesser|chemin\s+vert|transvilles)\b/i.test(t);
+    if (/\b(sncf|tgv|inoui|ouigo|ter|train)\b/i.test(t)) return false;
+    return /\b(tram|bus|m[eé]tro|trajet|marche|transports)\b/i.test(t);
   }
 
   function extractEventRoomAndIcs(ev) {
@@ -205,7 +205,7 @@
       "carotte", "courgette", "oignon", "ail", "avocat", "champignon", "brocoli", "poivron", "concombre",
       "charcuterie", "surgelé", "surgele", "baguette",
     ];
-    if (fraisKw.some((k) => low.includes(k)) || st.includes("otera") || st.includes("picard")) return "Frais";
+    if (fraisKw.some((k) => low.includes(k)) || st.includes("primeur") || st.includes("surgel")) return "Frais";
 
     const epicerieKw = [
       "pâte", "pate", "riz", "farine", "sucre", "sel", "poivre", "huile", "vinaigre", "sauce", "conserve",

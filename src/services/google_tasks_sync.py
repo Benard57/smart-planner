@@ -323,7 +323,7 @@ class GoogleTasksSync:
                     }
                 )
             else:
-                store = str(meta.get("store") or "E.Leclerc Express").strip() or "E.Leclerc Express"
+                store = str(meta.get("store") or "Supermarché").strip() or "Supermarché"
                 qty = str(meta.get("quantity") or "").strip()
                 aisle = str(meta.get("aisle") or "").strip() or classify_grocery_aisle(r_title, store)
                 new_item = GroceryItemInput(

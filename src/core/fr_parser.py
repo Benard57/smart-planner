@@ -18,35 +18,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-MATTEO_GYM_DEFAULT_DURATION_MINUTES = 70
-MATTEO_GYM_COMMUTE_MINUTES = 27
-MATTEO_GYM_TOTAL_BLOCK_MINUTES = MATTEO_GYM_DEFAULT_DURATION_MINUTES + (2 * MATTEO_GYM_COMMUTE_MINUTES)  # 124 min
-
-_MATTEO_GYM_SYNONYMS_RE = re.compile(
-    r"\b(?:"
-    r"basic[\s\-]?fit"
-    r"|(?:aller\s+a\s+la\s+)?salle\s+de\s+sport"
-    r"|aller\s+a\s+la\s+salle"
-    r"|muscu(?:lation)?"
-    r"|seance\s+(?:de\s+)?sport"
-    r")\b",
-    re.IGNORECASE,
-)
-
 _EXPLICIT_TASK_DURATION_RE = re.compile(
     r"\b(?:\d+\s*h\s*\d{2}|\d+\s*h(?:\b|\s)|(?:\d+\s*(?:min|mn|minutes?|heures?)))\b",
     re.IGNORECASE,
 )
-
-
-def is_matteo_gym_text(text: str | None) -> bool:
-    """Reconnaît Basic-Fit et ses équivalents salle de sport/muscu (profil Mattéo)."""
-    if not text:
-        return False
-    norm = "".join(
-        ch for ch in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(ch)
-    ).lower()
-    return bool(_MATTEO_GYM_SYNONYMS_RE.search(norm))
 
 
 def _has_explicit_duration_hint(text: str) -> bool:
@@ -208,12 +183,6 @@ def parse_french_datetime(
 
     tz = now.tzinfo or ZoneInfo("Europe/Paris")
     ref_date = now.date()
-    is_matteo_gym = profile_id == "matteo" and is_matteo_gym_text(text)
-    matteo_gym_default_dur = (
-        MATTEO_GYM_DEFAULT_DURATION_MINUTES
-        if (is_matteo_gym and not _has_explicit_duration_hint(text))
-        else None
-    )
 
     # 1. Vérifier d'abord une deadline explicite ("avant jeudi", "d'ici vendredi", "pour lundi")
     dl_match = _DEADLINE_RE.search(text)
@@ -234,7 +203,7 @@ def parse_french_datetime(
                 raw_text=text,
                 title=text[0].upper() + text[1:],
                 is_fixed_event=False,
-                duration_minutes=matteo_gym_default_dur,
+                duration_minutes=None,
                 deadline=deadline_dt,
                 deadline_date_iso=bound_day.isoformat(),
             )
@@ -286,7 +255,7 @@ def parse_french_datetime(
                     break
 
         if clock_h is not None:
-            fixed_dur = matteo_gym_default_dur or 60
+            fixed_dur = 60
             start_dt = datetime.combine(ev_day, time(clock_h, clock_m), tzinfo=tz)
             end_dt = start_dt + timedelta(minutes=fixed_dur)
             return ParsedFrenchInput(
@@ -317,7 +286,7 @@ def parse_french_datetime(
         raw_text=text,
         title=text[0].upper() + text[1:],
         is_fixed_event=False,
-        duration_minutes=matteo_gym_default_dur,
+        duration_minutes=None,
     )
 
 

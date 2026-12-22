@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -23,31 +24,196 @@ APP_NAME = "SmartPlanner"
 DATA_DIR_ENV_VAR = "SMARTPLANNER_DATA_DIR"
 PROFILE_ENV_VAR = "SMARTPLANNER_PROFILE"
 LOCAL_PROFILE_FILENAME = "profile.local.json"
+LAST_PROFILE_FILENAME = "last_profile.json"
 DEFAULT_GEMINI_ENV_VAR = "DEFAULT_GEMINI_API_KEY"
 FALLBACK_GEMINI_ENV_VAR = "GEMINI_API_KEY"
 DEFAULT_TASKS_API_TOKEN_ENV_VAR = "SMARTPLANNER_TASKS_API_TOKEN"
 FALLBACK_TASKS_API_TOKEN_ENV_VAR = "TASKS_API_TOKEN"
 AI_PROXY_URL_ENV_VAR = "SMARTPLANNER_AI_PROXY_URL"
 _PROFILE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+_MULTI_DASH_RE = re.compile(r"-{2,}")
 
 
 def normalize_profile_id(raw: str | None) -> str:
-    """Normalise un identifiant de profil local (`default` pour Chloé/racine, `matteo`, etc.)."""
-    cleaned = _PROFILE_SLUG_RE.sub("", str(raw or "").strip().lower())
-    if not cleaned or cleaned in ("default", "chloe"):
+    """Normalise un identifiant de profil local en slug sûr (`default`, `alex`, `travail`, etc.)."""
+    text = unicodedata.normalize("NFKD", str(raw or "").strip())
+    ascii_text = "".join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    ascii_text = ascii_text.replace(" ", "-")
+    cleaned = _PROFILE_SLUG_RE.sub("", ascii_text)
+    cleaned = _MULTI_DASH_RE.sub("-", cleaned).strip("-_")
+    if not cleaned or cleaned == "default":
         return "default"
     return cleaned
+
+
+def get_root_data_dir(override: Path | None = None, *, create: bool = True) -> Path:
+    """Retourne le dossier racine des données SmartPlanner (`%LOCALAPPDATA%\\SmartPlanner`).
+
+    Si `override` pointe vers un sous-dossier `profiles/<id>`, remonte automatiquement au parent.
+    """
+    if override is not None:
+        base = Path(override)
+        if base.parent.name == "profiles":
+            base = base.parent.parent
+    elif env_override := os.environ.get(DATA_DIR_ENV_VAR, "").strip():
+        base = Path(env_override)
+        if base.parent.name == "profiles":
+            base = base.parent.parent
+    else:
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            base = Path(local_app_data) / APP_NAME
+        else:
+            base = Path.home() / "AppData" / "Local" / APP_NAME
+
+    if create:
+        base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def get_profiles_dir(root_dir: Path | None = None, *, create: bool = False) -> Path:
+    """Retourne le dossier contenant les profils locaux (`<root>\\profiles`)."""
+    profiles_dir = get_root_data_dir(root_dir, create=create) / "profiles"
+    if create:
+        profiles_dir.mkdir(parents=True, exist_ok=True)
+    return profiles_dir
+
+
+def _is_configured_legacy_config(raw: dict[str, object]) -> bool:
+    """Indique si un `config.json` racine legacy contient un vrai profil utilisateur configuré."""
+    if not isinstance(raw, dict):
+        return False
+    if raw.get("onboarding_completed"):
+        return True
+    if str(raw.get("profile_label") or "").strip():
+        return True
+    identity = raw.get("user_identity")
+    if isinstance(identity, dict) and str(identity.get("first_name") or "").strip():
+        return True
+    transport = raw.get("transport")
+    if isinstance(transport, dict) and (
+        str(transport.get("home_address") or "").strip()
+        or str(transport.get("home_city") or "").strip()
+    ):
+        return True
+    if str(raw.get("ics_url") or "").strip():
+        return True
+    if raw.get("todo_tasks") or raw.get("dynamic_rules") or raw.get("recurring_dynamic_events"):
+        return True
+    return False
+
+
+def _read_profile_summary(profile_id: str, profile_dir: Path, *, is_legacy_root: bool = False) -> dict[str, object]:
+    """Lit les métadonnées d'affichage d'un profil depuis son `config.json`."""
+    config_file = profile_dir / "config.json"
+    raw: dict[str, object] = {}
+    if config_file.is_file():
+        try:
+            loaded = json.loads(config_file.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                raw = loaded
+        except (OSError, json.JSONDecodeError):
+            raw = {}
+
+    identity = raw.get("user_identity") if isinstance(raw.get("user_identity"), dict) else {}
+    transport = raw.get("transport") if isinstance(raw.get("transport"), dict) else {}
+
+    label = (
+        str(raw.get("profile_label") or "").strip()
+        or str(identity.get("first_name") or "").strip()
+        or ("Profil principal" if is_legacy_root else profile_id.replace("-", " ").replace("_", " ").title())
+    )
+    city = str(transport.get("home_city") or "").strip()
+    address = str(transport.get("home_address") or "").strip()
+    school = str(raw.get("school_or_workplace") or "").strip()
+
+    subtitle_parts = [part for part in (city or address, school) if part]
+    subtitle = " · ".join(subtitle_parts) if subtitle_parts else "Profil local"
+
+    return {
+        "id": profile_id,
+        "label": label,
+        "subtitle": subtitle,
+        "city": city,
+        "address": address,
+        "school_or_workplace": school,
+        "is_legacy_root": is_legacy_root,
+    }
+
+
+def discover_profiles(root_dir: Path | None = None) -> list[dict[str, object]]:
+    """Découvre dynamiquement tous les profils existants dans `<root>/profiles/*` (+ racine legacy si configurée)."""
+    base = get_root_data_dir(root_dir, create=False)
+    discovered: list[dict[str, object]] = []
+    seen_ids: set[str] = set()
+
+    profiles_dir = base / "profiles"
+    if profiles_dir.is_dir():
+        for entry in sorted(profiles_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_dir():
+                continue
+            if not (entry / "config.json").is_file() and not (entry / LOCAL_PROFILE_FILENAME).is_file():
+                continue
+            pid = normalize_profile_id(entry.name)
+            if pid == "default" or pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            discovered.append(_read_profile_summary(pid, entry, is_legacy_root=False))
+
+    # Rétrocompatibilité : si un profil legacy existe à la racine (`<root>/config.json`) et est configuré, le conserver accessible
+    legacy_config = base / "config.json"
+    if legacy_config.is_file():
+        try:
+            raw = json.loads(legacy_config.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            raw = {}
+        if isinstance(raw, dict) and _is_configured_legacy_config(raw):
+            discovered.append(_read_profile_summary("default", base, is_legacy_root=True))
+
+    return discovered
+
+
+def get_last_profile_id(root_dir: Path | None = None) -> str | None:
+    """Lit le dernier identifiant de profil utilisé depuis `<root>/last_profile.json`."""
+    path = get_root_data_dir(root_dir, create=False) / LAST_PROFILE_FILENAME
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(data, dict):
+            raw = str(data.get("last_profile_id") or "").strip()
+            return normalize_profile_id(raw) if raw else None
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def set_last_profile_id(profile_id: str | None, root_dir: Path | None = None) -> None:
+    """Enregistre le dernier profil actif dans `<root>/last_profile.json`."""
+    base = get_root_data_dir(root_dir, create=True)
+    path = base / LAST_PROFILE_FILENAME
+    cleaned = normalize_profile_id(profile_id) if profile_id else ""
+    try:
+        if not cleaned:
+            if path.is_file():
+                path.unlink()
+            return
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"last_profile_id": cleaned}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def resolve_local_profile_id(
     *,
     project_root: Path | None = None,
     env_path: Path | None = None,
-) -> str:
-    """Résout le profil local de la machine (variable d'env, `profile.local.json` gitignored, `.env`).
+    root_dir: Path | None = None,
+) -> str | None:
+    """Résout le profil local actif (variable d'env, `profile.local.json`, `.env`, `last_profile.json` ou premier profil découvert).
 
-    Permet d'isoler complètement le profil d'une machine (ex: `matteo`) sans modifier
-    la configuration par défaut du dépôt partagé.
+    Retourne `None` s'il n'existe encore aucun profil sur la machine (premier lancement).
     """
     env_val = os.environ.get(PROFILE_ENV_VAR, "").strip()
     if env_val:
@@ -79,7 +245,15 @@ def resolve_local_profile_id(
     if env_prof := bundled_env.get(PROFILE_ENV_VAR, "").strip():
         return normalize_profile_id(env_prof)
 
-    return "default"
+    existing = discover_profiles(root_dir=root_dir)
+    if existing:
+        existing_ids = {str(p["id"]) for p in existing}
+        last_id = get_last_profile_id(root_dir=root_dir)
+        if last_id and last_id in existing_ids:
+            return last_id
+        return str(existing[0]["id"])
+
+    return None
 
 
 def is_frozen() -> bool:
@@ -114,7 +288,7 @@ def get_app_data_dir(
     1. Argument explicite `override` (utile pour les tests unitaires).
     2. Variable d'environnement `SMARTPLANNER_DATA_DIR`.
     3. `%LOCALAPPDATA%\\SmartPlanner` sous Windows (ou repli utilisateur),
-       isolé dans `profiles/<profile>` lorsqu'un profil non-défaut (ex. `matteo`) est actif.
+       isolé dans `profiles/<profile>` lorsqu'un profil nommé est actif.
     """
     if override is not None:
         base_dir = Path(override)
@@ -204,7 +378,7 @@ def get_credentials_search_paths(data_dir: Path | None = None) -> list[Path]:
     """Retourne les chemins vérifiés pour `credentials.json` par ordre de priorité.
 
     Ordre de recherche :
-    1. Dossier de données actif (ex. `%LOCALAPPDATA%\\SmartPlanner\\profiles\\matteo\\credentials.json`)
+    1. Dossier de données actif (ex. `%LOCALAPPDATA%\\SmartPlanner\\profiles\\<profil>\\credentials.json`)
     2. Dossier racine partagé `%LOCALAPPDATA%\\SmartPlanner\\credentials.json` (fallback pour profils isolés)
     3. Ressource embarquée / racine du projet (`sys._MEIPASS/credentials.json` ou `<repo>/credentials.json`)
     """

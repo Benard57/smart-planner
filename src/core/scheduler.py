@@ -29,7 +29,6 @@ from pydantic import BaseModel, Field
 
 from src.core.fr_parser import (
     classify_gemini_fallback_reason,
-    is_matteo_gym_text,
     parse_french_datetime,
 )
 from src.models import (
@@ -277,7 +276,7 @@ _TRAIN_NUMBER_RE = re.compile(r"\b(?:tgv|inoui|ouigo|ter|ic|train)\s*(?:n[°o]?\
 
 
 def is_train_event(ev: CalendarEvent) -> bool:
-    """Indique si un événement correspond à un trajet en train (ex: SNCF Connect Lille Europe – Lorraine TGV)."""
+    """Indique si un événement correspond à un trajet en train (ex: billets SNCF, TGV, TER)."""
     if ev.is_train:
         return True
     if ev.is_holiday or ev.is_course or ev.source == EventSource.CONSTRAINT:
@@ -561,11 +560,11 @@ def _resolve_commute_mode_for_course(
 ) -> str:
     """Retourne le mode de trajet (`walk`, `bike`, `car`, `transit`, `tram`) selon la préférence."""
     if transport is None:
-        return "tram"
+        return "transit"
     if transport.commute_mode in ("walk", "bike", "car", "transit", "tram"):
         return transport.commute_mode
-    # Mode `auto` : choisit par destination (ex: Carpeaux à pied, Claudin Le Jeune en tram)
-    return transport.destination_modes.get(dest_key, "tram")
+    # Mode `auto` : choisit par destination
+    return transport.destination_modes.get(dest_key, "transit")
 
 
 def _resolve_direct_mode_minutes(
@@ -599,165 +598,6 @@ def _resolve_walk_minutes(transport: TransportConfig | None, dest_key: str) -> i
     return 10
 
 
-def is_in_matteo_closure_period(day: date) -> bool:
-    """Période de fermeture / vacances de fin d'année (du 21 décembre au 4 janvier inclus)."""
-    return (day.month == 12 and day.day >= 21) or (day.month == 1 and day.day <= 4)
-
-
-_LORRAINE_DEST_RE = re.compile(
-    r"\b(?:lorraine\s+tgv|pont[\s\-]?a[\s\-]?mousson|maidieres)\b",
-    re.IGNORECASE,
-)
-
-
-def is_lorraine_bound_train(ev: CalendarEvent) -> bool:
-    """Retourne True si l'événement est un train vers Lorraine TGV / Pont-à-Mousson / Maidières."""
-    if not is_train_event(ev):
-        return False
-    norm = _normalize_text(f"{ev.title} {ev.location or ''} {ev.description or ''}")
-    return bool(_LORRAINE_DEST_RE.search(norm))
-
-
-def is_valenciennes_departure_train(ev: CalendarEvent) -> bool:
-    """Retourne True si l'événement est un train au départ de Valenciennes (ex. Valenciennes → Lille)."""
-    if not is_train_event(ev):
-        return False
-    norm = _normalize_text(f"{ev.title} {ev.location or ''} {ev.description or ''}")
-    if _LORRAINE_DEST_RE.search(norm):
-        return False
-    # Exclut les trains arrivant À Valenciennes (ex. "Lille -> Valenciennes" / "Train to Valenciennes")
-    if re.search(r"(?:->|→|vers|to)\s+valenciennes\b", norm):
-        return False
-    if "valenciennes" in norm:
-        return True
-    if re.search(r"\b(?:lille\s+flandres|lille\s+europe|(?:to|vers|->|→)\s+lille)\b", norm):
-        return True
-    return False
-
-
-def _build_train_approach_commute_blocks(
-    events: Sequence[CalendarEvent],
-    window_start: datetime,
-    window_end: datetime,
-    tz: ZoneInfo,
-    transport: TransportConfig | None,
-) -> list[CalendarEvent]:
-    """Calcule le bloc tram d'approche vers la Gare de Valenciennes avant un train au départ de Valenciennes
-    (profil Mattéo), en tenant compte de la marge en gare et du point de départ (Chemin Vert ou cours sur le campus)."""
-    margin_min = max(0, int(transport.train_station_margin_minutes)) if transport is not None else 10
-    walk_home_to_tram = int(transport.walk_to_tram_minutes) if transport is not None else 2
-    origin_stop = (transport.nearest_tram_stop if transport is not None else "Chemin Vert") or "Chemin Vert"
-
-    existing_commute_spans: list[tuple[datetime, datetime]] = [
-        (ev.start.astimezone(tz), ev.end.astimezone(tz))
-        for ev in events
-        if not ev.is_all_day
-        and not ev.is_holiday
-        and (ev.constraint_kind == ConstraintKind.COMMUTE or (ev.title or "").lower().startswith("tram gare"))
-    ]
-
-    def _already_covered(s_dt: datetime, e_dt: datetime) -> bool:
-        for es, ee in existing_commute_spans:
-            if abs((es - s_dt).total_seconds()) <= 300 and abs((ee - e_dt).total_seconds()) <= 300:
-                return True
-        return False
-
-    courses = [
-        ev for ev in events
-        if ev.is_course and not ev.is_all_day and not ev.is_holiday and not is_train_event(ev)
-    ]
-
-    blocks: list[CalendarEvent] = []
-    seen_keys: set[tuple[str, str]] = set()
-    for idx, ev in enumerate(events):
-        if ev.is_all_day or ev.is_holiday or not is_valenciennes_departure_train(ev):
-            continue
-        train_start = ev.start.astimezone(tz)
-        if train_start <= window_start or (train_start - timedelta(hours=1)) >= window_end:
-            continue
-
-        target_arrival = train_start - timedelta(minutes=margin_min)
-        train_day = train_start.date()
-
-        # Vérifie si Mattéo a un cours sur le campus juste avant ce train (dans les 2h30 précédentes)
-        prior_courses = [
-            c for c in courses
-            if c.start.astimezone(tz).date() == train_day
-            and c.start.astimezone(tz) < train_start
-            and c.end.astimezone(tz) >= (train_start - timedelta(minutes=150))
-        ]
-        prev_course = max(prior_courses, key=lambda c: c.end.astimezone(tz)) if prior_courses else None
-
-        if prev_course is not None:
-            # Départ depuis le campus (Mont Houy / Carpeaux / Claudin Lejeune) : 4 min marche + 17 min tram + 2 min quai
-            walk_campus_stop = 4
-            tram_campus_gare = 17
-            walk_platform = 2
-            tram_dep = target_arrival - timedelta(minutes=tram_campus_gare + walk_platform)
-            leave_time = tram_dep - timedelta(minutes=walk_campus_stop)
-            campus_lbl = prev_course.campus or "Campus Mont Houy"
-            course_end = prev_course.end.astimezone(tz)
-            if leave_time < course_end:
-                title = (
-                    f"Tram Gare · Quitter le cours à {leave_time.strftime('%H:%M')} "
-                    f"→ Tram {tram_dep.strftime('%H:%M')} → Gare {target_arrival.strftime('%H:%M')} "
-                    f"(marge {margin_min} min)"
-                )
-                desc = (
-                    f"Départ anticipé du cours ({prev_course.title}, fin {course_end.strftime('%H:%M')}) "
-                    f"à {leave_time.strftime('%H:%M')} depuis {campus_lbl} (4 min marche) → "
-                    f"Tram {tram_dep.strftime('%H:%M')} → Gare de Valenciennes {target_arrival.strftime('%H:%M')} "
-                    f"({margin_min} min avant le train de {train_start.strftime('%H:%M')})."
-                )
-            else:
-                title = (
-                    f"Tram Gare · Départ {campus_lbl} {leave_time.strftime('%H:%M')} "
-                    f"→ Tram {tram_dep.strftime('%H:%M')} → Gare {target_arrival.strftime('%H:%M')} "
-                    f"(marge {margin_min} min)"
-                )
-                desc = (
-                    f"Départ {campus_lbl} à {leave_time.strftime('%H:%M')} après {prev_course.title} (4 min marche) → "
-                    f"Tram {tram_dep.strftime('%H:%M')} → Gare de Valenciennes {target_arrival.strftime('%H:%M')} "
-                    f"({margin_min} min avant le train de {train_start.strftime('%H:%M')})."
-                )
-        else:
-            # Départ depuis le domicile / Chemin Vert : 2 min marche + 14 min tram + 2 min quai
-            tram_cv_gare = 14
-            walk_platform = 2
-            tram_dep = target_arrival - timedelta(minutes=tram_cv_gare + walk_platform)
-            leave_time = tram_dep - timedelta(minutes=walk_home_to_tram)
-            title = (
-                f"Tram Gare · {origin_stop} {tram_dep.strftime('%H:%M')} "
-                f"→ Gare {target_arrival.strftime('%H:%M')} (marge {margin_min} min)"
-            )
-            desc = (
-                f"Départ domicile à {leave_time.strftime('%H:%M')} ({walk_home_to_tram} min marche vers {origin_stop}) → "
-                f"Tram {tram_dep.strftime('%H:%M')} → Gare de Valenciennes {target_arrival.strftime('%H:%M')} "
-                f"({margin_min} min avant le train de {train_start.strftime('%H:%M')})."
-            )
-
-        clipped = _clip_interval(leave_time, train_start, window_start, window_end)
-        if clipped is None:
-            continue
-        key = (clipped[0].strftime("%Y%m%d%H%M"), clipped[1].strftime("%Y%m%d%H%M"))
-        if key in seen_keys or _already_covered(clipped[0], clipped[1]):
-            continue
-        seen_keys.add(key)
-        blocks.append(
-            CalendarEvent(
-                id=f"constraint-commute-train-{idx}-{train_start.strftime('%Y%m%d%H%M')}",
-                title=title,
-                start=clipped[0],
-                end=clipped[1],
-                source=EventSource.CONSTRAINT,
-                constraint_kind=ConstraintKind.COMMUTE,
-                location="Gare de Valenciennes",
-                description=desc,
-            )
-        )
-    return blocks
-
-
 def _build_commute_blocks(
     events: Sequence[CalendarEvent],
     window_start: datetime,
@@ -770,24 +610,21 @@ def _build_commute_blocks(
     transvilles_service: TransvillesT1Service | None = None,
     profile_id: str = "default",
 ) -> list[CalendarEvent]:
-    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours (Tram T1/T2 ou à pied)."""
+    """Ajoute Trajet aller avant le 1er cours et Trajet retour après le dernier cours."""
     courses_by_day: dict[date, list[CalendarEvent]] = {}
-    trains_by_day: dict[date, list[CalendarEvent]] = {}
     for ev in events:
         if ev.is_all_day or ev.is_holiday:
             continue
         if is_train_event(ev):
-            trains_by_day.setdefault(ev.start.astimezone(tz).date(), []).append(ev)
             continue
         if not ev.is_course:
             continue
         day = ev.start.astimezone(tz).date()
-        if profile_id == "matteo" and is_in_matteo_closure_period(day):
-            continue
         courses_by_day.setdefault(day, []).append(ev)
 
-    use_t1 = transport is None or transport.enabled
-    t1_service = transvilles_service or TransvillesT1Service(timezone=str(tz))
+    use_transport = transport is None or transport.enabled
+    pack_active = False if transport is None else is_campus_pack_active(transport)
+    t1_service = (transvilles_service or TransvillesT1Service(timezone=str(tz))) if pack_active else None
     grace_delta = timedelta(minutes=max(0, grace_minutes))
 
     blocks: list[CalendarEvent] = []
@@ -799,28 +636,16 @@ def _build_commute_blocks(
         first_end = first_course.end.astimezone(tz)
         last_end = last_course.end.astimezone(tz)
 
-        # Sur le profil Mattéo, si un train au départ de Valenciennes (ou vers Lorraine TGV)
-        # suit directement le dernier cours, on ne génère pas de trajet retour campus → domicile.
-        skip_campus_return = False
-        if profile_id == "matteo":
-            for tr in trains_by_day.get(day, ()):
-                tr_start = tr.start.astimezone(tz)
-                if (
-                    (is_valenciennes_departure_train(tr) or is_lorraine_bound_train(tr))
-                    and (last_end - timedelta(minutes=30)) <= tr_start <= (last_end + timedelta(minutes=120))
-                ):
-                    skip_campus_return = True
-                    break
-
-        if use_t1:
-            walk_home = transport.walk_to_tram_minutes if transport is not None else 9
-            walk_campus = transport.campus_walk_minutes if transport is not None else 4
+        if use_transport:
+            walk_home = transport.walk_to_tram_minutes if transport is not None else 5
+            walk_campus = transport.campus_walk_minutes if transport is not None else 5
+            ride_min = transport.tram_ride_minutes if transport is not None else 10
             home_addr = (transport.home_address if transport is not None else "") or "Domicile"
-            pack_active = True if transport is None else is_campus_pack_active(transport)
             origin_stop = (
                 (transport.nearest_tram_stop if transport is not None else "")
                 or ("Nungesser" if pack_active else "Arrêt proche")
             )
+            generic_transit_min = max(5, walk_home + ride_min + walk_campus)
 
             first_loc_hint = f"{first_course.location or ''} {first_course.title or ''}".strip()
             first_dest_key, first_dest_label = _resolve_course_destination_key(
@@ -846,7 +671,7 @@ def _build_commute_blocks(
                             end=clipped[1],
                             source=EventSource.CONSTRAINT,
                             constraint_kind=ConstraintKind.COMMUTE,
-                            campus=first_course.campus or ("Campus Mont Houy" if pack_active else "Campus"),
+                            campus=first_course.campus or ("Campus Mont Houy" if pack_active else "Établissement"),
                             location=first_course.location,
                             description=(
                                 f"{mode_label} · Départ {clipped[0].strftime('%H:%M')} ({home_addr}) "
@@ -854,7 +679,7 @@ def _build_commute_blocks(
                             ),
                         )
                     )
-            else:
+            elif pack_active and t1_service is not None:
                 outbound = t1_service.find_best_outbound_trip(
                     first_start,
                     walk_to_stop_min=walk_home,
@@ -881,6 +706,28 @@ def _build_commute_blocks(
                             description=outbound.detail_description,
                         )
                     )
+            else:
+                aller_end = min(first_start + grace_delta, first_end)
+                aller_start = aller_end - timedelta(minutes=generic_transit_min)
+                clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
+                if clipped is not None:
+                    dest_lbl = first_course.campus or first_course.location or "Établissement"
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-aller-{day.isoformat()}",
+                            title=f"Trajet aller · Transports ({generic_transit_min} min)",
+                            start=clipped[0],
+                            end=clipped[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=dest_lbl,
+                            location=first_course.location,
+                            description=(
+                                f"Transports ({origin_stop}) · Départ {clipped[0].strftime('%H:%M')} ({home_addr}) "
+                                f"→ {dest_lbl} {clipped[1].strftime('%H:%M')} ({generic_transit_min} min)"
+                            ),
+                        )
+                    )
 
             last_loc_hint = f"{last_course.location or ''} {last_course.title or ''}".strip()
             last_dest_key, last_dest_label = _resolve_course_destination_key(
@@ -890,9 +737,7 @@ def _build_commute_blocks(
             )
             last_mode = _resolve_commute_mode_for_course(transport, last_dest_key)
 
-            if skip_campus_return:
-                pass
-            elif last_mode in ("walk", "bike", "car"):
+            if last_mode in ("walk", "bike", "car"):
                 direct_min, mode_label = _resolve_direct_mode_minutes(
                     last_mode, transport, constraints, last_dest_key
                 )
@@ -908,7 +753,7 @@ def _build_commute_blocks(
                             end=clipped_ret[1],
                             source=EventSource.CONSTRAINT,
                             constraint_kind=ConstraintKind.COMMUTE,
-                            campus=last_course.campus or ("Campus Mont Houy" if pack_active else "Campus"),
+                            campus=last_course.campus or ("Campus Mont Houy" if pack_active else "Établissement"),
                             location=last_course.location,
                             description=(
                                 f"{mode_label} · Sortie {last_dest_label} {clipped_ret[0].strftime('%H:%M')} "
@@ -916,7 +761,7 @@ def _build_commute_blocks(
                             ),
                         )
                     )
-            else:
+            elif pack_active and t1_service is not None:
                 retour = t1_service.find_best_return_trip(
                     last_end,
                     walk_to_stop_min=walk_home,
@@ -946,6 +791,28 @@ def _build_commute_blocks(
                             description=retour.detail_description,
                         )
                     )
+            else:
+                retour_start = last_end
+                retour_end = last_end + timedelta(minutes=generic_transit_min)
+                clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
+                if clipped_ret is not None:
+                    origin_lbl = last_course.campus or last_course.location or "Établissement"
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-retour-{day.isoformat()}",
+                            title=f"Trajet retour · Transports ({generic_transit_min} min)",
+                            start=clipped_ret[0],
+                            end=clipped_ret[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=origin_lbl,
+                            location=last_course.location,
+                            description=(
+                                f"Transports ({origin_stop}) · Sortie {origin_lbl} {clipped_ret[0].strftime('%H:%M')} "
+                                f"→ Domicile {clipped_ret[1].strftime('%H:%M')} ({generic_transit_min} min)"
+                            ),
+                        )
+                    )
         else:
             fallback_min = constraints.commute_minutes
             if fallback_min > 0:
@@ -953,7 +820,7 @@ def _build_commute_blocks(
                 aller_start = aller_end - timedelta(minutes=fallback_min)
                 clipped = _clip_interval(aller_start, aller_end, window_start, window_end)
                 if clipped is not None:
-                    dest = first_course.campus or "Campus Mont Houy"
+                    dest = first_course.campus or first_course.location or "Établissement"
                     grace_note = f" · marge +{grace_minutes} min" if grace_minutes > 0 else ""
                     blocks.append(
                         CalendarEvent(
@@ -963,31 +830,30 @@ def _build_commute_blocks(
                             end=clipped[1],
                             source=EventSource.CONSTRAINT,
                             constraint_kind=ConstraintKind.COMMUTE,
-                            campus="Campus Mont Houy",
+                            campus=dest,
                             location=first_course.location,
                             description=f"Domicile → {dest} ({fallback_min} min{grace_note})",
                         )
                     )
 
-                if not skip_campus_return:
-                    retour_start = last_end
-                    retour_end = last_end + timedelta(minutes=fallback_min)
-                    clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
-                    if clipped_ret is not None:
-                        origin = last_course.campus or "Campus Mont Houy"
-                        blocks.append(
-                            CalendarEvent(
-                                id=f"constraint-commute-retour-{day.isoformat()}",
-                                title="Trajet retour",
-                                start=clipped_ret[0],
-                                end=clipped_ret[1],
-                                source=EventSource.CONSTRAINT,
-                                constraint_kind=ConstraintKind.COMMUTE,
-                                campus="Campus Mont Houy",
-                                location=last_course.location,
-                                description=f"{origin} → Domicile ({fallback_min} min)",
-                            )
+                retour_start = last_end
+                retour_end = last_end + timedelta(minutes=fallback_min)
+                clipped_ret = _clip_interval(retour_start, retour_end, window_start, window_end)
+                if clipped_ret is not None:
+                    origin = last_course.campus or last_course.location or "Établissement"
+                    blocks.append(
+                        CalendarEvent(
+                            id=f"constraint-commute-retour-{day.isoformat()}",
+                            title="Trajet retour",
+                            start=clipped_ret[0],
+                            end=clipped_ret[1],
+                            source=EventSource.CONSTRAINT,
+                            constraint_kind=ConstraintKind.COMMUTE,
+                            campus=origin,
+                            location=last_course.location,
+                            description=f"{origin} → Domicile ({fallback_min} min)",
                         )
+                    )
 
     return blocks
 
@@ -1277,140 +1143,6 @@ def build_dynamic_rule_events(
     return generated
 
 
-BASIC_FIT_DEFAULT_DURATION_MINUTES = 70
-BASIC_FIT_WALK_TO_TRAM_MINUTES = 2
-BASIC_FIT_TRAM_MINUTES = 10
-BASIC_FIT_WALK_FROM_TRAM_MINUTES = 15
-BASIC_FIT_COMMUTE_MINUTES = (
-    BASIC_FIT_WALK_TO_TRAM_MINUTES
-    + BASIC_FIT_TRAM_MINUTES
-    + BASIC_FIT_WALK_FROM_TRAM_MINUTES
-)  # 27 min (2m -> Chemin Vert + 10m tram Porte de Paris + 15m marche)
-BASIC_FIT_LOCATION = "Basic-Fit, Avenue Villars, Valenciennes"
-
-_BASIC_FIT_RE = re.compile(r"\bbasic[\s\-]?fit\b", re.IGNORECASE)
-
-
-def is_basic_fit_text(text: str | None, *, include_gym_synonyms: bool = False) -> bool:
-    """Détecte si un titre, lieu ou texte concerne une séance Basic-Fit (ou équivalent salle/muscu chez Mattéo)."""
-    if not text:
-        return False
-    if _BASIC_FIT_RE.search(str(text)):
-        return True
-    if include_gym_synonyms:
-        return is_matteo_gym_text(text)
-    return False
-
-
-def is_basic_fit_event(ev: CalendarEvent, *, include_gym_synonyms: bool = False) -> bool:
-    """Retourne True si l'événement est une séance Basic-Fit (hors blocs trajet/contrainte)."""
-    if ev.source == EventSource.CONSTRAINT or ev.is_all_day or ev.is_holiday:
-        return False
-    title_low = (ev.title or "").lower()
-    if "trajet" in title_low or "retour" in title_low and "basic" in title_low and "aller" in title_low:
-        return False
-    if title_low.startswith("trajet "):
-        return False
-    return is_basic_fit_text(ev.title, include_gym_synonyms=include_gym_synonyms) or is_basic_fit_text(
-        ev.location, include_gym_synonyms=include_gym_synonyms
-    )
-
-
-def build_basic_fit_commute_events(
-    session_start: datetime,
-    session_end: datetime,
-    *,
-    tz: ZoneInfo,
-    event_id_prefix: str = "basicfit",
-) -> tuple[CalendarEvent, CalendarEvent]:
-    """Construit les blocs trajet aller et retour Basic-Fit (Avenue Villars) pour le profil Mattéo.
-
-    - Aller (27 min) : Domicile -> 2 min marche Chemin Vert -> ~10 min tram Porte de Paris -> 15 min marche Basic-Fit.
-    - Retour (27 min) : 15 min marche Basic-Fit -> Porte de Paris -> ~10 min tram Chemin Vert -> 2 min marche Domicile.
-    """
-    s_local = session_start.astimezone(tz) if session_start.tzinfo else session_start.replace(tzinfo=tz)
-    e_local = session_end.astimezone(tz) if session_end.tzinfo else session_end.replace(tzinfo=tz)
-    commute_delta = timedelta(minutes=BASIC_FIT_COMMUTE_MINUTES)
-
-    aller = CalendarEvent(
-        id=f"constraint-commute-basicfit-aller-{event_id_prefix}-{s_local.strftime('%Y%m%d%H%M')}",
-        title="Trajet aller · Basic-Fit (27 min : Chemin Vert → Porte de Paris + 15m marche)",
-        start=s_local - commute_delta,
-        end=s_local,
-        source=EventSource.CONSTRAINT,
-        constraint_kind=ConstraintKind.COMMUTE,
-        location=BASIC_FIT_LOCATION,
-        description=(
-            "Domicile → 2 min à pied vers Chemin Vert → Tram vers Porte de Paris (~10 min) "
-            "→ 15 min à pied jusqu'à Basic-Fit Avenue Villars."
-        ),
-    )
-    retour = CalendarEvent(
-        id=f"constraint-commute-basicfit-retour-{event_id_prefix}-{e_local.strftime('%Y%m%d%H%M')}",
-        title="Trajet retour · Basic-Fit (27 min : 15m marche → Porte de Paris → Chemin Vert)",
-        start=e_local,
-        end=e_local + commute_delta,
-        source=EventSource.CONSTRAINT,
-        constraint_kind=ConstraintKind.COMMUTE,
-        location="Domicile",
-        description=(
-            "15 min à pied depuis Basic-Fit Avenue Villars vers Porte de Paris → Tram vers Chemin Vert (~10 min) "
-            "→ 2 min à pied jusqu'au domicile."
-        ),
-    )
-    return aller, retour
-
-
-def _build_basic_fit_commute_blocks(
-    events: Sequence[CalendarEvent],
-    window_start: datetime,
-    window_end: datetime,
-    tz: ZoneInfo,
-) -> list[CalendarEvent]:
-    """Génère les trajets aller/retour Basic-Fit (27 min) pour chaque séance Basic-Fit du profil Mattéo.
-
-    Ignore les trajets déjà matérialisés dans `events` (ex. synchronisés via Google Calendar) pour éviter tout doublon.
-    """
-    existing_commute_spans: list[tuple[datetime, datetime]] = []
-    for ev in events:
-        if ev.is_all_day or ev.is_holiday:
-            continue
-        title_low = (ev.title or "").lower()
-        if ("trajet" in title_low and is_basic_fit_text(ev.title)) or ev.constraint_kind == ConstraintKind.COMMUTE:
-            existing_commute_spans.append((ev.start.astimezone(tz), ev.end.astimezone(tz)))
-
-    def _already_covered(start_dt: datetime, end_dt: datetime) -> bool:
-        for es, ee in existing_commute_spans:
-            if abs((es - start_dt).total_seconds()) <= 300 and abs((ee - end_dt).total_seconds()) <= 300:
-                return True
-        return False
-
-    blocks: list[CalendarEvent] = []
-    seen_keys: set[tuple[str, str]] = set()
-    for idx, ev in enumerate(events):
-        if not is_basic_fit_event(ev, include_gym_synonyms=True):
-            continue
-        ev_s = ev.start.astimezone(tz)
-        ev_e = ev.end.astimezone(tz)
-        if ev_e <= window_start or ev_s >= window_end:
-            continue
-        aller, retour = build_basic_fit_commute_events(
-            ev_s,
-            ev_e,
-            tz=tz,
-            event_id_prefix=str(idx),
-        )
-        for blk in (aller, retour):
-            if blk.end <= window_start or blk.start >= window_end:
-                continue
-            key = (blk.start.strftime("%Y%m%d%H%M"), blk.end.strftime("%Y%m%d%H%M"))
-            if key in seen_keys or _already_covered(blk.start, blk.end):
-                continue
-            seen_keys.add(key)
-            blocks.append(blk)
-    return blocks
-
-
 def build_constraint_blocks(
     events: Sequence[CalendarEvent],
     window_start: datetime,
@@ -1423,7 +1155,7 @@ def build_constraint_blocks(
 
     Ordre de génération :
     1. Sommeil nocturne
-    2. Trajets aller/retour (1er et dernier cours, horaires réels Tram T1 Nungesser ↔ Mont Houy)
+    2. Trajets aller/retour (1er et dernier cours, selon mode de transport configuré)
     3. Tampon « lendemain de soirée »
     4. Repas adaptatifs (déjeuner / dîner ajustés autour des cours, trajets et règles dynamiques)
     """
@@ -1447,9 +1179,6 @@ def build_constraint_blocks(
         transvilles_service=transvilles_service,
         profile_id=getattr(config, "profile_id", "default"),
     )
-    if getattr(config, "profile_id", "default") == "matteo":
-        commute_blocks.extend(_build_basic_fit_commute_blocks(events, w_start, w_end, tz))
-        commute_blocks.extend(_build_train_approach_commute_blocks(events, w_start, w_end, tz, config.transport))
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 
     # Intervalles déjà occupés utilisés pour adapter intelligemment les pauses repas
@@ -2466,17 +2195,6 @@ def _is_interval_allowed_for_task(
     needs_home = is_home_required_task(check_text, task=task)
     explicit_weekday = task.preferred_weekday if task is not None else None
 
-    if basic_fit_commute_min > 0 and is_basic_fit_text(check_text, include_gym_synonyms=True):
-        bf_delta = timedelta(minutes=basic_fit_commute_min)
-        bf_start = start - bf_delta
-        bf_end = end + bf_delta
-        for b_start, b_end in busy_intervals:
-            if bf_start < b_end and bf_end > b_start:
-                return (
-                    False,
-                    f"les trajets aller/retour Basic-Fit ({basic_fit_commute_min} min chacun) chevauchent un autre créneau",
-                )
-
     # Plafond horaire strict à 21h30 pour toute tâche planifiée (hors soirées, et étendu si plage bruit > 21h30)
     latest_end_cap = max(DEFAULT_LATEST_TASK_END, noisy_latest) if is_noisy else DEFAULT_LATEST_TASK_END
     if not is_party:
@@ -2620,7 +2338,7 @@ def _find_nearest_relocation(
             day_latest = datetime.combine(day_d, day_latest_t, tzinfo=tz_local)
             effective_sub_e = min(effective_sub_e, day_latest)
 
-        # Tâches bruyantes / bricolage : plage configurée (09h00–20h00 par défaut, 09h00–23h00 pour Mattéo)
+        # Tâches bruyantes / bricolage : plage configurée (09h00–20h00 par défaut)
         if is_noisy:
             noisy_open = datetime.combine(day_d, noisy_earliest, tzinfo=tz_local)
             noisy_close = datetime.combine(day_d, noisy_latest, tzinfo=tz_local)
@@ -2635,11 +2353,6 @@ def _find_nearest_relocation(
             day_close = datetime.combine(day_d, SHOP_CLOSE_TIME, tzinfo=tz_local)
             effective_sub_s = max(effective_sub_s, day_open)
             effective_sub_e = min(effective_sub_e, day_close)
-
-        if basic_fit_commute_min > 0 and is_basic_fit_text(check_text, include_gym_synonyms=True):
-            bf_delta = timedelta(minutes=basic_fit_commute_min)
-            effective_sub_s = effective_sub_s + bf_delta
-            effective_sub_e = effective_sub_e - bf_delta
 
         if (effective_sub_e - effective_sub_s) < duration:
             continue
@@ -2966,11 +2679,7 @@ def validate_and_repair_proposal(
             )
             if relocated is not None:
                 new_sid, new_start, new_end = relocated
-                if basic_fit_commute_min > 0 and is_basic_fit_text(task_text, include_gym_synonyms=True):
-                    bf_delta = timedelta(minutes=basic_fit_commute_min)
-                    remaining = _carve_from_remaining(remaining, new_start - bf_delta, new_end + bf_delta)
-                else:
-                    remaining = _carve_from_remaining(remaining, new_start, new_end)
+                remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days_for_task.add(new_start.date())
                 weekend_tracker.record(new_start, new_end, task_text=task_text)
 
@@ -3115,8 +2824,6 @@ def _estimate_auto_duration(raw_text: str, *, profile_id: str = "default") -> in
     explicit = _extract_duration_from_text(raw_text, default_minutes=0)
     if explicit:
         return explicit
-    if profile_id == "matteo" and is_basic_fit_text(raw_text, include_gym_synonyms=True):
-        return BASIC_FIT_DEFAULT_DURATION_MINUTES
     norm = _normalize_text(raw_text or "")
     for minutes, pattern in _AUTO_DURATION_PATTERNS:
         if pattern.search(norm):
@@ -3310,7 +3017,7 @@ def _fallback_deterministic_schedule(
         if is_instant_mode
         else ["Planification effectuée par le moteur local déterministe (API Gemini indisponible ou quota atteint)."]
     )
-    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if profile_id == "matteo" else 0
+    basic_fit_commute_min = 0
 
     for task in ordered_tasks:
         total_dur = (
@@ -3383,11 +3090,7 @@ def _fallback_deterministic_schedule(
             )
             if relocated is not None:
                 sid, new_start, new_end = relocated
-                if basic_fit_commute_min > 0 and is_basic_fit_text(task.raw_text, include_gym_synonyms=True):
-                    bf_delta = timedelta(minutes=basic_fit_commute_min)
-                    remaining = _carve_from_remaining(remaining, new_start - bf_delta, new_end + bf_delta)
-                else:
-                    remaining = _carve_from_remaining(remaining, new_start, new_end)
+                remaining = _carve_from_remaining(remaining, new_start, new_end)
                 used_days.add(new_start.date())
                 weekend_tracker.record(new_start, new_end, task_text=task.raw_text)
                 ev_desc = (
@@ -3434,14 +3137,14 @@ def _fallback_deterministic_schedule(
     if error_reason == "mode_instantane":
         summary = (
             f"Planning instantané généré localement : {len(validated)} créneau(x) placé(s) "
-            "en respectant tes cours, trajets Transvilles et ton équilibre"
+            "en respectant tes cours, trajets et ton équilibre"
             + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
         )
         return validated, unscheduled, guardrail_notes, sanitize_natural_text(summary)
     if "annul" in err_low:
         summary = (
             f"Mode rapide activé : {len(validated)} créneau(x) placé(s) instantanément "
-            "en respectant tes cours, trajets Transvilles et ton équilibre"
+            "en respectant tes cours, trajets et ton équilibre"
             + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
         )
         return validated, unscheduled, guardrail_notes, sanitize_natural_text(summary)
@@ -3455,7 +3158,7 @@ def _fallback_deterministic_schedule(
 
     summary = (
         f"Mode local déterministe activé ({cause}) : "
-        f"{len(validated)} créneau(x) placé(s) en respectant tes cours, trajets Transvilles et ton équilibre"
+        f"{len(validated)} créneau(x) placé(s) en respectant tes cours, trajets et ton équilibre"
         + (f", {len(unscheduled)} tâche(s) non placée(s)." if unscheduled else ".")
     )
     return validated, unscheduled, guardrail_notes, sanitize_natural_text(summary)
@@ -3681,7 +3384,7 @@ def add_impromptu_event_and_reschedule(
 
     noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
     noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
-    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0
+    basic_fit_commute_min = 0
     for prop in conflicting:
         dur = prop.end - prop.start
         min_after = max(round_up_15_minutes(current_now, tz), prop.start.astimezone(tz))
@@ -3867,7 +3570,7 @@ def postpone_proposed_event(
 
     noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
     noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
-    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0
+    basic_fit_commute_min = 0
     relocated = _find_nearest_relocation(
         remaining,
         search_after,
@@ -4123,7 +3826,7 @@ def advance_proposed_event(
 
     noisy_earliest = parse_hhmm(config.constraints.noisy_task_start)
     noisy_latest = parse_hhmm(config.constraints.noisy_task_end)
-    basic_fit_commute_min = BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0
+    basic_fit_commute_min = 0
     for idx_tier, intensity_mode in enumerate(intensities_to_try):
         tracker = _WeekendBudgetTracker(intensity_mode)
         for prop in other_proposals:
@@ -4325,25 +4028,18 @@ def schedule_task_immediately(
 
     desired_dur = task.duration_minutes or _estimate_auto_duration(task.raw_text, profile_id=config.profile_id)
     desired_dur = max(MIN_PROPOSED_DURATION_MINUTES, min(MAX_PROPOSED_DURATION_MINUTES, desired_dur))
-    bf_commute_min = (
-        BASIC_FIT_COMMUTE_MINUTES
-        if config.profile_id == "matteo" and is_basic_fit_text(task.raw_text, include_gym_synonyms=True)
-        else 0
-    )
-    needed_total_dur = desired_dur + (2 * bf_commute_min)
 
-    # 1. Chercher le premier créneau libre pouvant contenir toute la durée (+ trajets Basic-Fit si applicable)
+    # 1. Chercher le premier créneau libre pouvant contenir toute la durée
     chosen_slot: FreeSlot | None = next(
-        (s for s in free_slots if s.duration_minutes >= needed_total_dur),
+        (s for s in free_slots if s.duration_minutes >= desired_dur),
         None,
     )
     eff_dur = desired_dur
     if chosen_slot is None:
-        chosen_slot = next((s for s in free_slots if s.duration_minutes >= desired_dur), None) or free_slots[0]
+        chosen_slot = free_slots[0]
         eff_dur = min(desired_dur, chosen_slot.duration_minutes)
-        bf_commute_min = 0
 
-    start_dt = chosen_slot.start.astimezone(tz) + timedelta(minutes=bf_commute_min)
+    start_dt = chosen_slot.start.astimezone(tz)
     end_dt = start_dt + timedelta(minutes=eff_dur)
     day_lbl = format_french_day_label(start_dt).lower()
     desc = task.description or f"Placé sur le créneau creux disponible ({eff_dur} min)."
@@ -4553,16 +4249,6 @@ def generate_schedule_proposal(
     else:
         try:
             ai_context_notes = list(party_notes)
-            if config.profile_id == "matteo":
-                ai_context_notes.append(
-                    "Profil Mattéo — Activité salle de sport / Basic-Fit (Avenue Villars) : "
-                    "les libellés « Basic-Fit », « aller à la salle de sport », « salle de sport », "
-                    "« aller à la salle », « muscu », « musculation » ou « séance sport » "
-                    "(sans durée explicite) correspondent à une séance de 70 min + 27 min de trajet aller "
-                    "+ 27 min de trajet retour = 124 min totales requises. "
-                    "Ne propose JAMAIS un créneau libre de moins de 124 min pour ces tâches et laisse "
-                    "27 min libres avant le début et 27 min libres après la fin de la séance."
-                )
             raw_proposal = gemini_service.propose_schedule(
                 now=current_now,
                 tasks=regular_tasks,
@@ -4584,7 +4270,6 @@ def generate_schedule_proposal(
                 work_intensity=config.work_intensity,
                 noisy_earliest=noisy_earliest_t,
                 noisy_latest=noisy_latest_t,
-                basic_fit_commute_min=BASIC_FIT_COMMUTE_MINUTES if config.profile_id == "matteo" else 0,
             )
             assistant_summary = sanitize_natural_text(raw_proposal.assistant_summary)
         except GeminiServiceError as exc:

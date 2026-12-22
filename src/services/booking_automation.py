@@ -107,7 +107,7 @@ def _build_proactive_daytime_candidates(
                     slot_id=f"proactive-{day.isoformat()}-{cand_t.strftime('%H%M')}",
                     start=start_dt,
                     end=end_dt,
-                    provider_name=request.provider_name or "Institut / Esthéticienne",
+                    provider_name=request.provider_name or "Prestataire",
                     booking_url=request.booking_url,
                     raw_label=f"{format_french_day_label(start_dt)} {cand_t.strftime('%H:%M')}",
                 )

@@ -29,6 +29,8 @@
     setSelectedOnboardGeo,
     handleCompleteOnboarding,
     handleSwitchProfile,
+    handleRenameProfile,
+    handleDeleteProfile,
     handlePickFlexibleActivity,
   } = SP.profile;
   const {
@@ -124,7 +126,6 @@
     handleConfirmGrocerySlot,
     renderProactiveAppointments,
     handleAssistBookAppointment,
-    handleAddPresetEstheticienne,
     updateDriveLaunchButton,
     renderDriveReminder,
     renderRecurringGroceriesList,
@@ -157,7 +158,6 @@
     persistDynamicRules,
     handleAddDynamicRule,
     startEditDynamicRule,
-    handleAddPresetLouanne,
     handleSyncDynamicRules,
     refreshAgenda,
     handleConnectGoogle,
@@ -269,10 +269,38 @@
     });
     $("sidebar-status-card").addEventListener("click", () => navigate("settings", "agenda"));
     if ($("btn-switch-profile")) {
-      $("btn-switch-profile").addEventListener("click", () => navigate("settings", "profile"));
+      $("btn-switch-profile").addEventListener("click", () => {
+        const hasProfiles = Array.isArray(state.availableProfiles) && state.availableProfiles.length > 0;
+        openProfilePickerModal(true, hasProfiles ? "picker" : "create");
+      });
     }
     if ($("btn-reopen-onboarding")) {
-      $("btn-reopen-onboarding").addEventListener("click", () => openProfilePickerModal(true));
+      $("btn-reopen-onboarding").addEventListener("click", () => openProfilePickerModal(true, "edit"));
+    }
+    if ($("btn-settings-create-profile")) {
+      $("btn-settings-create-profile").addEventListener("click", () => openProfilePickerModal(true, "create"));
+    }
+    if ($("btn-picker-create-profile")) {
+      $("btn-picker-create-profile").addEventListener("click", () => openProfilePickerModal(true, "create"));
+    }
+    if ($("btn-onboard-back-picker")) {
+      $("btn-onboard-back-picker").addEventListener("click", () => openProfilePickerModal(true, "picker"));
+    }
+    if ($("profile-picker-grid")) {
+      $("profile-picker-grid").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-pick-profile]");
+        if (btn) handleSwitchProfile(btn.dataset.pickProfile);
+      });
+    }
+    if ($("settings-profiles-list")) {
+      $("settings-profiles-list").addEventListener("click", (ev) => {
+        const btn = ev.target.closest("button[data-prof-action]");
+        if (!btn) return;
+        const { profAction, profId, profLabel } = btn.dataset;
+        if (profAction === "switch") handleSwitchProfile(profId);
+        if (profAction === "rename") handleRenameProfile(profId, profLabel || "");
+        if (profAction === "delete") handleDeleteProfile(profId, profLabel || "");
+      });
     }
     if ($("onboarding-form")) {
       $("onboarding-form").addEventListener("submit", handleCompleteOnboarding);
@@ -800,7 +828,6 @@
       $("btn-geocode-address").addEventListener("click", handleGeocodeAddress);
     }
     $("btn-import-ics").addEventListener("click", handleImportLocalIcs);
-    $("btn-open-uphf").addEventListener("click", () => callApi("open_uphf_portal").catch((e) => showToast(e.message, "error")));
     if ($("btn-restore-dismissed-ics")) {
       $("btn-restore-dismissed-ics").addEventListener("click", () => {
         const panel = $("settings-dismissed-courses-panel");
@@ -820,9 +847,6 @@
         ev.preventDefault();
         handleRestoreSingleIcsCourse(btn.dataset.dismissKey, btn.dataset.title || "");
       });
-    }
-    if ($("btn-settings-quick-louanne")) {
-      $("btn-settings-quick-louanne").addEventListener("click", handleAddPresetLouanne);
     }
     $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
     if ($("btn-test-ollama")) {
@@ -896,6 +920,8 @@
       "input-ollama-model",
       "input-party-keywords",
       "input-transport-home-address",
+      "input-profile-city",
+      "input-profile-school",
       "input-transport-tram-stop",
       "input-parents-home-address",
       "input-main-train-route",
@@ -903,6 +929,10 @@
       "input-id-lastname",
       "input-id-phone",
       "input-id-email",
+      "input-ai-proxy-url",
+      "input-update-manifest-url",
+      "input-tasks-api-url",
+      "input-tasks-api-token",
     ].forEach((id) => {
       const el = $(id);
       if (!el) return;
@@ -1097,9 +1127,6 @@
     });
 
     // Vue Rendez-vous externes, propositions proactives & bannière prioritaire
-    if ($("btn-preset-estheticienne")) {
-      $("btn-preset-estheticienne").addEventListener("click", handleAddPresetEstheticienne);
-    }
     if ($("proactive-appointments-list")) {
       $("proactive-appointments-list").addEventListener("click", (ev) => {
         const btn = ev.target.closest("button[data-proactive-book-idx]");
@@ -1675,6 +1702,7 @@
       state.config = initData.config;
       state.profileUi = initData.profile_ui || null;
       state.availableProfiles = initData.available_profiles || [];
+      state.campusPackActive = Boolean(initData.campus_pack_active);
       state.themePresets = initData.theme_presets || {};
       state.googleConnected = Boolean(initData.google_connected);
       state.googleEmail = initData.google_email || null;
@@ -1690,7 +1718,9 @@
       renderGroceryQuickAdds();
       restoreAllSubtabs();
       if (initData.needs_onboarding) {
-        openProfilePickerModal(false);
+        openProfilePickerModal(false, "create");
+      } else if (initData.prompt_profile_on_launch && state.availableProfiles.length > 0) {
+        openProfilePickerModal(true, "picker");
       }
       if (initData.auto_imported_ics && initData.auto_imported_ics.file_name) {
         showToast(

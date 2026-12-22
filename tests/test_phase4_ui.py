@@ -25,7 +25,7 @@ from src.services.gemini_service import GeminiSchedulerService
 from src.services.google_calendar import GoogleCalendarService
 from src.services.ics_service import ICSService
 from src.ui.app import get_web_index_path
-from src.ui.bridge import SmartPlannerBridge, UPHF_PORTAL_URL
+from src.ui.bridge import SmartPlannerBridge
 
 PARIS = ZoneInfo("Europe/Paris")
 
@@ -107,17 +107,16 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "Quantité / Unité (ex: 500 g, 1 kg, 6 pièces, 2 lots)" in html_text
     assert 'placeholder="ex: 500 g, 1 kg, 4 unités..."' in html_text
     assert "Qté (optionnel)" not in html_text
-    assert "E.Leclerc Express" in js_text
-    assert "Chemin Vert" in js_text
+    assert "Supermarché" in js_text
+    assert "Chemin Vert" not in js_text
 
-    # Vérifier la fiche Transports généralisée + pack campus optionnel et l'absence de Tertiales / durées manuelles par campus
+    # Vérifier la fiche Transports généralisée + pack campus optionnel (masqué par défaut)
     assert "Adresse locale &amp; Transports à proximité" in html_text
     assert "btn-geocode-address" in html_text
     assert "sel-transport-campus-pack" in html_text
-    assert "Mettre à jour les horaires Transvilles T1 / T2" in html_text
+    assert 'id="transvilles-pack-block"' in html_text
     assert '<span class="toggle-label">Actif</span>' in html_text
     assert "white-space: nowrap;" in css_text
-    assert "Campus Mont Houy" in html_text
     assert "tertiales" not in html_text.lower()
     assert "tertiales" not in js_text.lower()
     assert "campus-commutes-grid" not in html_text
@@ -157,7 +156,10 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "connect_google",
         "disconnect_google",
         "import_local_ics",
-        "open_uphf_portal",
+        "create_profile",
+        "rename_profile",
+        "delete_profile",
+        "switch_profile",
         "save_settings",
         "restore_default_gemini_key",
         "update_transvilles_schedule",
@@ -368,14 +370,7 @@ def test_bridge_end_to_end_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert imp_resp["data"]["cancelled"] is False
     assert imp_resp["data"]["file_name"] == "Edt_Test.ics"
 
-    # 6. open_uphf_portal()
-    opened_urls: list[str] = []
-    monkeypatch.setattr("src.ui.bridge.webbrowser.open", lambda url: opened_urls.append(url) or True)
-    portal_resp = bridge.open_uphf_portal()
-    assert portal_resp["ok"] is True
-    assert opened_urls == [UPHF_PORTAL_URL]
-
-    # 7. disconnect_google() & connect_google()
+    # 6. disconnect_google() & connect_google()
     fake_google.is_authenticated.return_value = False
     disc_resp = bridge.disconnect_google()
     assert disc_resp["ok"] is True
@@ -398,10 +393,9 @@ def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None
     init_resp = bridge.get_initial_state()
     assert init_resp["ok"] is True
     assert init_resp["data"]["config"]["course_start_grace_minutes"] == 5
-    assert init_resp["data"]["config"]["transport"]["tram_line"] == "T1"
+    assert init_resp["data"]["config"]["transport"]["tram_line"] == ""
     assert init_resp["data"]["config"]["transport"]["nearest_tram_stop"] == ""
     assert init_resp["data"]["config"]["transport"]["campus_pack"] == "auto"
-    assert init_resp["data"]["transvilles_status"]["ride_minutes"] == 9
 
     save_resp = bridge.save_settings(
         {
@@ -457,29 +451,26 @@ def test_bridge_settings_grace_t1_and_dynamic_rules_sync(tmp_path: Path) -> None
 
 def test_bridge_groceries_optimization_and_appearance_presets(tmp_path: Path) -> None:
     from src.services.gemini_service import compute_optimal_store_loop
-    from src.models import default_valenciennes_stores
+    from src.models import GroceryStore
 
-    # Vérifier que depuis Mont Houy (50.327, 3.513) vers domicile (50.357, 3.516),
-    # la boucle enchaîne logiquement Otera -> Picard (Chemin Vert) -> E.Leclerc Express (Chemin Vert) -> Auchan Petite-Forêt
+    # Vérifier l'optimisation de boucle géographique avec des coordonnées explicites
     stores = [
-        s
-        for s in default_valenciennes_stores()
-        if s.name in ("Auchan", "Otera", "Picard", "E.Leclerc Express")
+        GroceryStore(name="Magasin C", lat=45.780, lon=4.860, avg_shop_minutes=20),
+        GroceryStore(name="Magasin A", lat=45.755, lon=4.835, avg_shop_minutes=15),
+        GroceryStore(name="Magasin B", lat=45.764, lon=4.842, avg_shop_minutes=10),
     ]
     ordered, travel_min, shop_min = compute_optimal_store_loop(
         stores,
-        departure_coords=(50.327, 3.513),
-        home_coords=(50.357, 3.516),
+        departure_coords=(45.750, 4.830),
+        home_coords=(45.775, 4.855),
     )
-    assert [s.name for s in ordered] == ["Otera", "Picard", "E.Leclerc Express", "Auchan"]
-    assert travel_min > 0 and shop_min == 60
+    assert [s.name for s in ordered] == ["Magasin A", "Magasin B", "Magasin C"]
+    assert travel_min > 0 and shop_min == 45
 
     bridge, fake_google, fake_gemini_client, cfg_manager = _build_test_bridge(tmp_path)
     init_resp = bridge.get_initial_state()
     assert init_resp["ok"] is True
-    assert any(s["name"] == "E.Leclerc Express" for s in init_resp["data"]["store_presets"])
-    picard_preset = next(s for s in init_resp["data"]["store_presets"] if s["name"] == "Picard")
-    assert "Chemin Vert" in picard_preset["area"]
+    assert any(s["name"] == "Supermarché" for s in init_resp["data"]["store_presets"])
     assert set(init_resp["data"]["theme_presets"].keys()) == {
         "night-bordeaux",
         "jungle-brass",

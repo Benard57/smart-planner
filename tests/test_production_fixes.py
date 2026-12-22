@@ -445,15 +445,15 @@ def test_dismiss_ics_course_frees_slot_and_shifts_monday_louanne_rule(tmp_path: 
 
 
 def test_ui_permanent_rules_and_dismiss_controls_present() -> None:
-    """Vérifie la présence des contrôles UI visibles pour Louanne, le masquage de cours et `À domicile`."""
+    """Vérifie la présence des contrôles UI génériques pour les créneaux permanents, le masquage de cours et `À domicile`."""
     web_dir = Path(__file__).resolve().parents[1] / "src" / "ui" / "web"
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.rglob("*.js")))
 
     assert 'id="btn-planning-permanent-rules"' in html
-    assert 'id="btn-settings-quick-louanne"' in html
+    assert 'id="btn-add-dynamic-rule"' in html
     assert 'id="btn-restore-dismissed-ics"' in html
     assert 'id="task-requires-home"' in html
-    assert "Cours Complétude avec Louanne" in html
+    assert "Louanne" not in html
     assert "dismiss_ics_event" in js
     assert "restore_dismissed_ics_events" in js

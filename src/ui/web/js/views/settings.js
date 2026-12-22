@@ -43,6 +43,10 @@
   const renderWorkIntensityPills = (...a) => _hooks.renderWorkIntensityPills && _hooks.renderWorkIntensityPills(...a);
 
   function renderTransvillesStatus() {
+    const wrap = $("transvilles-pack-block");
+    if (wrap) {
+      wrap.classList.toggle("hidden", !state.campusPackActive);
+    }
     const badge = $("settings-transvilles-badge");
     const statusEl = $("settings-transvilles-status");
     const btn = $("btn-update-transvilles");
@@ -53,8 +57,8 @@
     if (btn && label) {
       btn.disabled = state.isUpdatingTransvilles;
       label.textContent = state.isUpdatingTransvilles
-        ? "Mise à jour Transvilles T1 / T2…"
-        : "Mettre à jour les horaires Transvilles T1 / T2";
+        ? "Mise à jour des horaires…"
+        : "Mettre à jour les horaires du pack campus";
     }
 
     if (!info) return;
@@ -67,12 +71,11 @@
     }
 
     const t = (state.config && state.config.transport) || {};
-    const stopLabel = t.nearest_tram_stop || info.origin_stop || "Nungesser";
+    const stopLabel = t.nearest_tram_stop || info.origin_stop || "Arrêt proche";
     const rideLabel = t.tram_ride_minutes ?? info.ride_minutes ?? 9;
     const updatedPart = info.updated_at ? ` · Mis à jour : ${info.updated_at.replace("T", " ")}` : "";
     statusEl.textContent =
-      `${info.weekday_outbound_count || 0} passages/jour en semaine (${rideLabel} min ${stopLabel} → Mont Houy)${updatedPart}. ` +
-      "Bâtiments couverts : Campus Mont Houy (INSA — Claudin Le Jeune, Abel de Pujol, Carpeaux).";
+      `${info.weekday_outbound_count || 0} passages/jour en semaine (${rideLabel} min depuis ${stopLabel})${updatedPart}.`;
   }
 
   async function handleUpdateTransvilles() {
@@ -200,6 +203,7 @@
     const t = cfg.transport || {};
     $("toggle-tram-enabled").checked = t.enabled !== false;
     if ($("input-transport-home-address")) $("input-transport-home-address").value = t.home_address || "";
+    if ($("input-profile-city")) $("input-profile-city").value = t.home_city || "";
     if ($("input-transport-tram-stop")) $("input-transport-tram-stop").value = t.nearest_tram_stop || "";
     if ($("sel-transport-commute-mode")) {
       const modeVal = t.commute_mode === "tram" ? "transit" : (t.commute_mode || "transit");
@@ -453,7 +457,7 @@
       if (data.config) state.config = data.config;
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderSettingsGoogleStatus();
-      showToast("Calendrier dédié « EDT INSA / UPHF (SmartPlanner) » créé et sélectionné !", "success", 4500);
+      showToast("Calendrier dédié « Emploi du temps (SmartPlanner) » créé et sélectionné !", "success", 4500);
     } catch (err) {
       showToast(err.message, "error", 6000);
     }
@@ -764,11 +768,14 @@
       if ($("input-transport-home-address")) {
         transportPayload.home_address = $("input-transport-home-address").value.trim();
       }
+      if ($("input-profile-city")) {
+        transportPayload.home_city = $("input-profile-city").value.trim();
+      }
       if ($("input-transport-tram-stop")) {
         transportPayload.nearest_tram_stop = $("input-transport-tram-stop").value.trim();
       }
       if ($("sel-transport-commute-mode")) {
-        transportPayload.commute_mode = $("sel-transport-commute-mode").value || "tram";
+        transportPayload.commute_mode = $("sel-transport-commute-mode").value || "transit";
       }
       if ($("sel-transport-campus-pack")) {
         transportPayload.campus_pack = $("sel-transport-campus-pack").value || "auto";
@@ -838,12 +845,16 @@
 
       const data = await callApi("save_settings", payload);
       state.config = data.config;
+      if (data.profile_ui) state.profileUi = data.profile_ui;
+      if (Array.isArray(data.available_profiles)) state.availableProfiles = data.available_profiles;
+      if (typeof data.campus_pack_active === "boolean") state.campusPackActive = data.campus_pack_active;
       if ($("input-tasks-api-url") && data.config) {
         $("input-tasks-api-url").value = data.config.tasks_api_url || "";
       }
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderTransportSummary();
       renderTransvillesStatus();
+      if (sp.profile && sp.profile.applyProfileUi) sp.profile.applyProfileUi();
       setSettingsDirty(false);
       showToast("Enregistré", "success", 1800);
     } catch (err) {
@@ -931,39 +942,6 @@
     });
     if ($("btn-add-dynamic-rule")) $("btn-add-dynamic-rule").textContent = "Enregistrer la modification";
     if ($("input-dyn-title")) $("input-dyn-title").focus();
-  }
-
-  async function handleAddPresetLouanne() {
-    const preset = (state.profileUi && state.profileUi.recurring_preset) || null;
-    const rule = preset
-      ? {
-          id: `preset-${Date.now().toString(36)}`,
-          title: preset.title || "Cours Complétude avec Louanne",
-          enabled: true,
-          days_of_week: Array.isArray(preset.days_of_week) ? preset.days_of_week : [0],
-          duration_minutes: Number(preset.duration_minutes || 60),
-          anchor_mode: preset.anchor_mode || "after_last_course",
-          offset_minutes: Number(preset.offset_minutes || 0),
-          fallback_start_time: preset.fallback_start_time || "17:30",
-          location: preset.location || "",
-          description: preset.description || "",
-        }
-      : {
-          id: `louanne-${Date.now().toString(36)}`,
-          title: "Cours Complétude avec Louanne",
-          enabled: true,
-          days_of_week: [0],
-          duration_minutes: 60,
-          anchor_mode: "after_last_course",
-          offset_minutes: 30,
-          fallback_start_time: "17:30",
-          location: "",
-          description: "Chaque lundi après le dernier cours ENT (+30 min de trajet)",
-        };
-    state.dynamicRules.push(rule);
-    renderDynamicRulesList();
-    await persistDynamicRules();
-    showToast(`« ${rule.title} » ajouté aux récurrents !`, "success");
   }
 
   async function handleSyncDynamicRules() {
@@ -1444,7 +1422,6 @@
     persistDynamicRules,
     handleAddDynamicRule,
     startEditDynamicRule,
-    handleAddPresetLouanne,
     handleSyncDynamicRules,
     refreshAgenda,
     handleConnectGoogle,

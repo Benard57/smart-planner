@@ -1,235 +1,271 @@
-"""Profils locaux isolés (Chloé par défaut vs Mattéo) pour SmartPlanner.
+"""Gestion dynamique et neutre des profils locaux isolés pour SmartPlanner.
 
-Permet d'adapter l'application à la machine locale (adresses, trajets tram/marche,
-magasins prioritaires, suggestions, synchronisation Google Calendar / Apple Calendar,
-raccourcis souples) sans jamais écraser le profil par défaut ni casser les tests.
+Chaque profil utilisateur est stocké dans `%LOCALAPPDATA%\\SmartPlanner\\profiles\\<id>\\`
+(tout en assurant la rétrocompatibilité avec un éventuel `config.json` legacy à la racine).
+Aucune donnée personnelle (prénom, ville, établissement, magasin local) n'est codée en dur.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from pathlib import Path
 from typing import Any
 
 from src.models import (
     AppConfig,
     ConstraintsConfig,
     DEFAULT_UI_THEME,
-    GroceryStore,
-    RoutineHabit,
     TransportConfig,
-    default_valenciennes_stores,
+    UserIdentity,
+    default_generic_stores,
 )
-from src.paths import normalize_profile_id
-
-MATTEO_HOME_ADDRESS = ""
-MATTEO_PARENTS_ADDRESS = ""
-MATTEO_TRAIN_ROUTE = ""
-
-
-def get_available_profiles() -> list[dict[str, str]]:
-    """Retourne les profils sélectionnables au lancement et depuis la barre latérale."""
-    return [
-        {
-            "id": "matteo",
-            "label": "Mattéo",
-            "subtitle": "Profil secondaire · adresse et transports configurés en local",
-        },
-        {
-            "id": "default",
-            "label": "Chloé",
-            "subtitle": "Profil principal · adresse et transports configurés en local",
-        },
-    ]
+from src.paths import (
+    discover_profiles,
+    get_profiles_dir,
+    get_root_data_dir,
+    normalize_profile_id,
+)
 
 
-def default_matteo_stores() -> list[GroceryStore]:
-    """Magasins correspondant uniquement à l'usage de Mattéo : E.Leclerc, Auchan, Picard."""
-    return [
-        GroceryStore(
-            name="E.Leclerc",
-            area="Aulnoy-lez-Valenciennes (Zone Chemin Vert, Auto-clé / Drive)",
-            lat=50.334,
-            lon=3.520,
-            avg_shop_minutes=12,
-        ),
-        GroceryStore(
-            name="Auchan",
-            area="Petite-Forêt (C.C. Aushopping)",
-            lat=50.371,
-            lon=3.479,
-            avg_shop_minutes=20,
-        ),
-        GroceryStore(
-            name="Picard",
-            area="Zone Chemin Vert / Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)",
-            lat=50.332,
-            lon=3.518,
-            avg_shop_minutes=10,
-        ),
-    ]
+def get_available_profiles(root_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Retourne la liste dynamique des profils détectés localement sur la machine."""
+    return discover_profiles(root_dir=root_dir)
 
 
-def build_profile_config(profile_id: str | None = None) -> AppConfig:
-    """Construit la configuration initiale isolée correspondant au profil demandé."""
+def slugify_profile_name(name: str, existing_ids: set[str] | None = None) -> str:
+    """Génère un identifiant de profil unique et sûr à partir d'un nom libre."""
+    base = normalize_profile_id(name)
+    if base == "default":
+        base = "profil"
+    taken = set(existing_ids or ())
+    if base not in taken:
+        return base
+    suffix = 2
+    while f"{base}-{suffix}" in taken:
+        suffix += 1
+    return f"{base}-{suffix}"
+
+
+def get_profile_dir(profile_id: str, root_dir: Path | None = None) -> Path:
+    """Résout le dossier de données d'un profil (`<root>` pour `default` legacy, sinon `<root>/profiles/<id>`)."""
     norm = normalize_profile_id(profile_id)
-    if norm == "matteo":
-        return AppConfig(
-            profile_id="matteo",
-            profile_label="Mattéo",
-            ui_theme=DEFAULT_UI_THEME,
-            theme_preset=DEFAULT_UI_THEME,
-            auto_sync_to_google=True,
-            auto_sync_ics_to_google=True,
-            google_ics_sync_calendar_id="primary",
-            course_start_grace_minutes=8,
-            show_dismissed_courses=True,
-            constraints=ConstraintsConfig(
-                commute_minutes=8,
-                noisy_task_start="09:00",
-                noisy_task_end="23:00",
-            ),
-            transport=TransportConfig(
-                enabled=True,
-                home_address=MATTEO_HOME_ADDRESS,
-                tram_line="T1",
-                nearest_tram_stop="Chemin Vert",
-                campus_stop="Campus Mont Houy",
-                walk_to_tram_minutes=2,
-                campus_walk_minutes=3,
-                tram_ride_minutes=2,
-                commute_mode="auto",
-                destination_modes={
-                    "carpeaux": "walk",
-                    "claudin_lejeune": "tram",
-                },
-                walk_minutes_by_destination={
-                    "carpeaux": 8,
-                    "claudin_lejeune": 15,
-                    "default": 10,
-                },
-                parents_home_address=MATTEO_PARENTS_ADDRESS,
-                main_train_route=MATTEO_TRAIN_ROUTE,
-                home_lat=50.334,
-                home_lon=3.520,
-            ),
-            favorite_stores=default_matteo_stores(),
-            last_drive_provider="E.Leclerc Drive",
-            recurring_grocery_reminder_enabled=False,
-            dynamic_rules=[],
-            recurring_dynamic_events=[],
-            routines=[
-                RoutineHabit(
-                    id="matteo-clarinette",
-                    title="Clarinette (banda)",
-                    time_slot="evening",
-                    duration_minutes=30,
-                    target_days=[0, 1, 2, 3, 4, 5, 6],
-                    auto_schedule=False,
-                    preferred_time="18:30",
-                    enabled=True,
-                ),
-            ],
-        )
+    base = get_root_data_dir(root_dir, create=False)
+    if norm == "default":
+        return base
+    return base / "profiles" / norm
 
+
+def build_profile_config(
+    profile_id: str | None = None,
+    *,
+    profile_label: str = "",
+) -> AppConfig:
+    """Construit une configuration initiale neutre et générique pour un profil."""
+    norm = normalize_profile_id(profile_id)
+    clean_label = str(profile_label or "").strip()
     return AppConfig(
-        profile_id="default",
-        profile_label="",
-        favorite_stores=default_valenciennes_stores(),
+        profile_id=norm,
+        profile_label=clean_label,
+        ui_theme=DEFAULT_UI_THEME,
+        theme_preset=DEFAULT_UI_THEME,
+        user_identity=UserIdentity(first_name=clean_label),
+        constraints=ConstraintsConfig(),
+        transport=TransportConfig(),
+        favorite_stores=default_generic_stores(),
     )
 
 
-def get_profile_ui_metadata(profile_id: str | None = None) -> dict[str, Any]:
-    """Retourne les libellés, exemples et raccourcis souples adaptés au profil actif."""
+def create_profile_on_disk(
+    name: str,
+    *,
+    root_dir: Path | None = None,
+    city: str = "",
+    address: str = "",
+    postcode: str = "",
+    school_or_workplace: str = "",
+    commute_mode: str = "transit",
+    sleep_start: str = "23:30",
+    sleep_end: str = "07:30",
+    home_lat: float | None = None,
+    home_lon: float | None = None,
+    nearby_stops: list[dict[str, Any]] | None = None,
+    nearest_tram_stop: str = "",
+    walk_to_tram_minutes: int | None = None,
+    transport_provider: str = "",
+    campus_pack: str = "auto",
+) -> tuple[str, Path, AppConfig]:
+    """Crée un nouveau profil isolé dans `<root>/profiles/<slug>/config.json`."""
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ValueError("Le nom du profil ne peut pas être vide.")
+
+    existing = {str(p["id"]) for p in discover_profiles(root_dir=root_dir)}
+    profiles_root = get_profiles_dir(root_dir=root_dir, create=True)
+    if profiles_root.is_dir():
+        for entry in profiles_root.iterdir():
+            if entry.is_dir():
+                existing.add(normalize_profile_id(entry.name))
+
+    slug = slugify_profile_name(clean_name, existing_ids=existing)
+    profile_dir = profiles_root / slug
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    valid_mode = str(commute_mode or "transit").strip().lower()
+    if valid_mode not in ("transit", "walk", "bike", "car", "tram", "auto"):
+        valid_mode = "transit"
+
+    transport_kwargs: dict[str, Any] = {
+        "home_address": str(address or "").strip(),
+        "home_city": str(city or "").strip(),
+        "home_postcode": str(postcode or "").strip(),
+        "commute_mode": valid_mode,
+        "campus_pack": campus_pack if campus_pack in ("auto", "insa_hdf_valenciennes", "none") else "auto",
+        "home_lat": home_lat,
+        "home_lon": home_lon,
+        "nearby_stops": list(nearby_stops or []),
+        "nearest_tram_stop": str(nearest_tram_stop or "").strip(),
+        "transport_provider": str(transport_provider or "").strip(),
+    }
+    if walk_to_tram_minutes is not None:
+        transport_kwargs["walk_to_tram_minutes"] = max(0, min(60, int(walk_to_tram_minutes)))
+
+    cfg = AppConfig(
+        profile_id=slug,
+        profile_label=clean_name,
+        school_or_workplace=str(school_or_workplace or "").strip(),
+        onboarding_completed=True,
+        ui_theme=DEFAULT_UI_THEME,
+        theme_preset=DEFAULT_UI_THEME,
+        user_identity=UserIdentity(first_name=clean_name),
+        constraints=ConstraintsConfig(
+            sleep_start=sleep_start or "23:30",
+            sleep_end=sleep_end or "07:30",
+        ),
+        transport=TransportConfig(**transport_kwargs),
+        favorite_stores=default_generic_stores(),
+    )
+
+    config_path = profile_dir / "config.json"
+    tmp_path = config_path.with_suffix(".json.tmp")
+    tmp_path.write_text(
+        json.dumps(cfg.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, config_path)
+    return slug, profile_dir, cfg
+
+
+def rename_profile_on_disk(
+    profile_id: str,
+    new_name: str,
+    *,
+    root_dir: Path | None = None,
+) -> AppConfig:
+    """Renomme l'étiquette d'affichage d'un profil existant sans perdre ses données."""
+    clean_name = str(new_name or "").strip()
+    if not clean_name:
+        raise ValueError("Le nouveau nom du profil ne peut pas être vide.")
+
     norm = normalize_profile_id(profile_id)
-    if norm == "matteo":
-        return {
-            "profile_id": "matteo",
-            "profile_label": "Mattéo",
-            "show_permanent_recurring_rules": False,
-            "show_drive_auto_tab": False,
-            "task_placeholder": "Ex : Réviser le partiel 2h avant jeudi, séance gaming 1h30 ce soir ou session MOO entre potes",
-            "task_examples": [
-                "Réviser le partiel 2h avant jeudi",
-                "Séance gaming 1h30 ce soir",
-                "Session MOO entre potes 2h vendredi soir",
-            ],
-            "flexible_activities": [
-                {
-                    "id": "basic-fit",
-                    "label": "Basic-Fit (70 min + trajets)",
-                    "title": "Basic-Fit (Avenue Villars)",
-                    "duration_minutes": 70,
-                    "commute_minutes": 27,
-                    "supports_hevy_note": True,
-                    "location": "Basic-Fit, Avenue Villars, Valenciennes",
-                    "hint": "Séance 70 min + 27 min aller/retour (Chemin Vert ↔ Porte de Paris + 15 min à pied) · note Hevy optionnelle",
-                },
-                {
-                    "id": "clarinette",
-                    "label": "Clarinette (banda)",
-                    "title": "Clarinette (banda)",
-                    "duration_minutes": 45,
-                    "location": "",
-                    "hint": "Pratique libre ou répétition",
-                },
-                {
-                    "id": "moo",
-                    "label": "Session MOO entre potes",
-                    "title": "Session MOO entre potes",
-                    "duration_minutes": 120,
-                    "location": "",
-                    "hint": "À placer sur un créneau libre",
-                },
-            ],
-            "recurring_card_title": "Habitudes récurrentes",
-            "recurring_desc": "Suivi quotidien de tes habitudes (ex. Clarinette / banda), sans créneaux permanents imposés.",
-            "routine_placeholder": "Ex : Clarinette (banda), Lire 15 min...",
-            "grocery_default_store": "E.Leclerc",
-            "grocery_placeholder": "Article ou action (ex : Poulet, Pâtes, Drive E.Leclerc en bas…)",
-            "minimal_appointments": True,
-            "show_estheticienne_preset": False,
-            "appointment_placeholder": "Ex : Coiffeur, Dentiste, Médecin...",
-            "appointment_provider_placeholder": "Ex : Cabinet / Coiffeur Valenciennes",
-            "default_drive_provider": "E.Leclerc Drive",
-            "apple_calendar_hint": "Les événements et cours synchronisés sur ton Google Calendar remontent automatiquement sur ton iPhone / Calendrier Apple.",
-            "transit_desc": "Configure ton adresse locale pour détecter automatiquement les arrêts à proximité (bus, tram, métro, train) et le pack campus optionnel.",
+    profile_dir = get_profile_dir(norm, root_dir=root_dir)
+    config_path = profile_dir / "config.json"
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Profil introuvable : {norm}")
+
+    raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    cfg = AppConfig.model_validate(raw)
+    old_label = cfg.profile_label.strip()
+    identity = cfg.user_identity
+    if not identity.first_name or identity.first_name == old_label:
+        identity = identity.model_copy(update={"first_name": clean_name})
+
+    updated = cfg.model_copy(
+        update={
+            "profile_label": clean_name,
+            "user_identity": identity,
         }
+    )
+    tmp_path = config_path.with_suffix(".json.tmp")
+    tmp_path.write_text(
+        json.dumps(updated.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, config_path)
+    return updated
+
+
+def delete_profile_on_disk(
+    profile_id: str,
+    *,
+    root_dir: Path | None = None,
+) -> bool:
+    """Supprime un profil isolé sous `<root>/profiles/<id>/` (ou le `config.json` legacy si `default`)."""
+    norm = normalize_profile_id(profile_id)
+    base = get_root_data_dir(root_dir, create=False)
+
+    if norm == "default":
+        legacy_cfg = base / "config.json"
+        if legacy_cfg.is_file():
+            legacy_cfg.unlink()
+            return True
+        return False
+
+    profiles_dir = (base / "profiles").resolve()
+    target_dir = (profiles_dir / norm).resolve()
+    # Sécurité : garantir que la cible est strictement un enfant direct de `profiles/`
+    if target_dir.parent != profiles_dir or not target_dir.is_dir():
+        return False
+
+    shutil.rmtree(target_dir)
+    return True
+
+
+def get_profile_ui_metadata(
+    profile_id: str | None = None,
+    *,
+    profile_label: str = "",
+    config: AppConfig | None = None,
+) -> dict[str, Any]:
+    """Retourne les libellés, exemples et placeholders génériques neutres pour l'UI."""
+    norm = normalize_profile_id(profile_id)
+    resolved_label = str(profile_label or "").strip()
+    if not resolved_label and config is not None:
+        resolved_label = (config.profile_label or config.user_identity.first_name or "").strip()
+
+    default_store = "Supermarché"
+    if config is not None and config.favorite_stores:
+        first_name = str(config.favorite_stores[0].name or "").strip()
+        if first_name:
+            default_store = first_name
 
     return {
-        "profile_id": "default",
-        "profile_label": "Chloé",
+        "profile_id": norm,
+        "profile_label": resolved_label,
         "show_permanent_recurring_rules": True,
         "show_drive_auto_tab": True,
-        "task_placeholder": "Ex : Finir le compte-rendu de TP 1h30 avant jeudi et faire les courses 1h demain",
+        "task_placeholder": "Ex : Préparer le dossier 1h30 avant jeudi, faire les courses 1h demain",
         "task_examples": [
-            "Finir le compte-rendu de TP 1h30 avant jeudi",
-            "Faire les courses 1h demain en fin d'aprèm",
-            "Préparer ma présentation 2h avant vendredi",
+            "Préparer le dossier 1h30 avant jeudi",
+            "Faire les courses 1h demain en fin d'après-midi",
+            "Réviser la présentation 2h avant vendredi",
         ],
         "flexible_activities": [],
         "recurring_card_title": "Récurrents",
-        "recurring_preset": {
-            "button_label": "+ Cours Complétude avec Louanne (Lun +30m)",
-            "title": "Cours Complétude avec Louanne",
-            "days_of_week": [0],
-            "duration_minutes": 60,
-            "anchor_mode": "after_last_course",
-            "offset_minutes": 30,
-            "fallback_start_time": "17:30",
-            "location": "",
-            "description": "Chaque lundi après le dernier cours ENT (+30 min de trajet)",
-        },
-        "recurring_desc": "Cours permanents ancrés sur ton EDT (ex. Cours Complétude avec Louanne chaque lundi après le dernier cours) et habitudes récurrentes.",
-        "recurring_title_placeholder": "Ex : Cours Complétude avec Louanne",
-        "quick_recurring_sub": "Créneau permanent (ex. Louanne le lundi)",
-        "planning_permanent_btn_label": "Cours & Tâches permanents (ex. Louanne le lundi)",
-        "routine_placeholder": "Ex : 5 min de planche, Lire 15 min...",
-        "grocery_default_store": "Otera",
-        "grocery_placeholder": "Article ou action (ex : Poulet, Récupérer colis, Acheter piles…)",
+        "recurring_preset": None,
+        "recurring_desc": "Créneaux permanents ancrés sur ton emploi du temps et habitudes récurrentes.",
+        "recurring_title_placeholder": "Ex : Sport, Cours particulier, Révision…",
+        "quick_recurring_sub": "Créneau permanent récurrent",
+        "planning_permanent_btn_label": "Créneaux permanents",
+        "routine_placeholder": "Ex : Lire 15 min, Sport 20 min...",
+        "grocery_default_store": default_store,
+        "grocery_placeholder": "Article ou action (ex : Poulet, Pâtes, Récupérer colis…)",
         "minimal_appointments": False,
-        "show_estheticienne_preset": True,
-        "appointment_placeholder": "Ex : RDV Épilation, Coiffeur, Dentiste...",
-        "appointment_provider_placeholder": "Ex : Institut Valenciennes",
-        "default_drive_provider": "Picnic",
-        "apple_calendar_hint": "",
-        "transit_desc": "Configure ton adresse locale pour géocoder ton domicile et détecter les transports autour de chez toi (pack campus Valenciennes activé automatiquement si concernée).",
+        "show_estheticienne_preset": False,
+        "appointment_placeholder": "Ex : Coiffeur, Dentiste, Médecin…",
+        "appointment_provider_placeholder": "Ex : Cabinet ou prestataire",
+        "default_drive_provider": (config.last_drive_provider if config and config.last_drive_provider else "E.Leclerc Drive"),
+        "apple_calendar_hint": "Pousse tes événements et ton emploi du temps (.ics) sur Google Calendar pour les retrouver sur tous tes appareils.",
+        "transit_desc": "Configure ton adresse ou ta ville pour détecter automatiquement les arrêts de transport à proximité (bus, tram, métro, train).",
     }

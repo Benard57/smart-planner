@@ -31,7 +31,13 @@ if not getattr(sys, "frozen", False):
     if _project_root not in sys.path:
         sys.path.insert(0, _project_root)
 
-from src.paths import get_app_data_dir, normalize_profile_id, resolve_local_profile_id, setup_logging
+from src.paths import (
+    get_app_data_dir,
+    get_root_data_dir,
+    normalize_profile_id,
+    resolve_local_profile_id,
+    setup_logging,
+)
 from src.ui.app import launch_app
 
 
@@ -49,9 +55,13 @@ def main() -> None:
     """Initialise les journaux et lance l'interface desktop SmartPlanner."""
     cli_profile = _parse_cli_profile()
     profile_id = cli_profile or resolve_local_profile_id()
-    data_dir = get_app_data_dir(profile=profile_id)
-    logger = setup_logging(level=logging.INFO, data_dir=data_dir)
-    logger.info("Démarrage de SmartPlanner (pywebview, profil=%s, data_dir=%s).", profile_id, data_dir)
+    log_data_dir = get_app_data_dir(profile=profile_id) if profile_id else get_root_data_dir()
+    logger = setup_logging(level=logging.INFO, data_dir=log_data_dir)
+    logger.info(
+        "Démarrage de SmartPlanner (pywebview, profil=%s, data_dir=%s).",
+        profile_id or "<aucun>",
+        log_data_dir,
+    )
     launch_app(
         data_dir=None,
         profile=profile_id,

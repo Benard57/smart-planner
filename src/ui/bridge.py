@@ -26,14 +26,10 @@ from src.config_manager import ConfigManager
 from src.updater import UpdateError, UpdaterManager
 from src.core.fr_parser import parse_french_datetime
 from src.core.scheduler import (
-    BASIC_FIT_COMMUTE_MINUTES,
-    BASIC_FIT_DEFAULT_DURATION_MINUTES,
-    BASIC_FIT_LOCATION,
     SchedulingResult,
     SmartScheduler,
     add_impromptu_event_and_reschedule,
     advance_proposed_event,
-    build_basic_fit_commute_events,
     build_constraint_blocks,
     build_dynamic_rule_events,
     build_routine_events,
@@ -47,7 +43,6 @@ from src.core.scheduler import (
     format_french_week_label,
     generate_schedule_proposal,
     get_calendar_week_bounds,
-    is_basic_fit_text,
     is_train_event,
     match_ics_dismissal_key,
     postpone_proposed_event,
@@ -101,8 +96,24 @@ from src.services.gemini_service import (
     classify_mobile_capture_local,
     merge_grocery_items,
 )
-from src.paths import get_app_data_dir, get_default_ai_proxy_url, get_default_tasks_api_token, normalize_profile_id
-from src.profiles import get_available_profiles, get_profile_ui_metadata
+from src.paths import (
+    discover_profiles,
+    get_app_data_dir,
+    get_default_ai_proxy_url,
+    get_default_tasks_api_token,
+    get_last_profile_id,
+    get_root_data_dir,
+    normalize_profile_id,
+    set_last_profile_id,
+)
+from src.profiles import (
+    create_profile_on_disk,
+    delete_profile_on_disk,
+    get_available_profiles,
+    get_profile_dir,
+    get_profile_ui_metadata,
+    rename_profile_on_disk,
+)
 from src.services.google_calendar import (
     GoogleCalendarService,
     ICS_SYNC_CALENDAR_DESCRIPTION,
@@ -117,7 +128,6 @@ from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.bridge")
 
-UPHF_PORTAL_URL = "https://vtmob.uphf.fr/esup-vtclient-up4/stylesheets/desktop/welcome.xhtml"
 _SHORT_WEEKDAYS = ("Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim")
 
 
@@ -167,8 +177,6 @@ def _classify_event(ev: CalendarEvent) -> tuple[str, str, bool]:
             return "train", "Train", False
         desc_low = (ev.description or "").lower()
         title_low = ev.title.lower()
-        if title_low.startswith("trajet ") and is_basic_fit_text(ev.title):
-            return "commute", "", False
         if title_low.startswith("courses") or "tournée courses smartplanner" in desc_low:
             return "courses", "Courses", False
         return "personal", "", False
@@ -234,23 +242,48 @@ class SmartPlannerBridge:
             "error": "",
         }
         self._explicit_data_dir = Path(data_dir) if data_dir is not None else None
-        self._profile = normalize_profile_id(profile) if profile is not None else "default"
+        self._root_data_dir = get_root_data_dir(self._explicit_data_dir, create=True)
         self._prompt_profile_on_launch = bool(prompt_profile_on_launch)
-        if self._explicit_data_dir is not None:
-            if (
-                config_manager is None
-                and self._profile != "default"
-                and self._explicit_data_dir.parent.name != "profiles"
-            ):
-                effective_data_dir: Path | None = self._explicit_data_dir / "profiles" / self._profile
-                effective_data_dir.mkdir(parents=True, exist_ok=True)
+        self._has_active_profile = True
+
+        if profile is not None:
+            self._profile = normalize_profile_id(profile)
+            if self._explicit_data_dir is not None:
+                if (
+                    config_manager is None
+                    and self._profile != "default"
+                    and self._explicit_data_dir.parent.name != "profiles"
+                ):
+                    effective_data_dir: Path | None = self._explicit_data_dir / "profiles" / self._profile
+                    effective_data_dir.mkdir(parents=True, exist_ok=True)
+                else:
+                    effective_data_dir = self._explicit_data_dir
             else:
-                effective_data_dir = self._explicit_data_dir
+                effective_data_dir = get_app_data_dir(profile=self._profile)
+            create_if_missing = True
+        elif config_manager is not None:
+            self._profile = config_manager.profile_id
+            effective_data_dir = self._explicit_data_dir
+            create_if_missing = True
         else:
-            effective_data_dir = get_app_data_dir(profile=self._profile) if profile is not None else None
+            discovered = discover_profiles(root_dir=self._root_data_dir)
+            if discovered:
+                discovered_ids = {str(p["id"]) for p in discovered}
+                last_id = get_last_profile_id(root_dir=self._root_data_dir)
+                chosen_id = last_id if (last_id and last_id in discovered_ids) else str(discovered[0]["id"])
+                self._profile = chosen_id
+                effective_data_dir = get_profile_dir(chosen_id, root_dir=self._root_data_dir)
+                effective_data_dir.mkdir(parents=True, exist_ok=True)
+                create_if_missing = True
+            else:
+                self._profile = "default"
+                self._has_active_profile = False
+                effective_data_dir = self._explicit_data_dir if self._explicit_data_dir is not None else self._root_data_dir
+                create_if_missing = False
+
         self._data_dir = effective_data_dir
         self._config_manager = config_manager or ConfigManager(data_dir=effective_data_dir, profile=self._profile)
-        self._config: AppConfig = self._config_manager.load()
+        self._config: AppConfig = self._config_manager.load(create_if_missing=create_if_missing)
 
         self._ics_service = ics_service or ICSService(
             data_dir=effective_data_dir,
@@ -1010,15 +1043,6 @@ class SmartPlannerBridge:
             )
             for ev in merged
         }
-        seen_bf_spans = {
-            (
-                "commute" if (ev.constraint_kind == ConstraintKind.COMMUTE or ev.title.lower().startswith("trajet ")) else "session",
-                ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
-                ev.end.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
-            )
-            for ev in merged
-            if is_basic_fit_text(ev.title) or is_basic_fit_text(ev.location)
-        }
         seen_train_spans = {
             (
                 ev.start.astimezone(tz).strftime("%Y-%m-%dT%H:%M"),
@@ -1043,12 +1067,6 @@ class SmartPlannerBridge:
                 if (s_key, e_key) in seen_train_spans:
                     continue
                 seen_train_spans.add((s_key, e_key))
-            if is_basic_fit_text(cal_ev.title) or is_basic_fit_text(cal_ev.location):
-                bf_kind = "commute" if (cal_ev.constraint_kind == ConstraintKind.COMMUTE or cal_ev.title.lower().startswith("trajet ")) else "session"
-                bf_span = (bf_kind, s_key, e_key)
-                if bf_span in seen_bf_spans:
-                    continue
-                seen_bf_spans.add(bf_span)
             seen_keys.add(key)
             if cal_ev.id:
                 seen_ids.add(cal_ev.id)
@@ -1219,7 +1237,7 @@ class SmartPlannerBridge:
         """
         try:
             with self._lock:
-                self._config = self._config_manager.load()
+                self._config = self._config_manager.load(create_if_missing=self._has_active_profile)
                 if not self._config.tasks_api_token and self._explicit_data_dir is None:
                     default_tasks_token = get_default_tasks_api_token()
                     if default_tasks_token:
@@ -1233,18 +1251,26 @@ class SmartPlannerBridge:
                     else self._sync_events_internal()
                 )
                 agenda["auto_imported_ics"] = auto_imported
+                available_profiles = get_available_profiles(root_dir=self._root_data_dir)
+                has_profiles = len(available_profiles) > 0
+                needs_onboarding = (not has_profiles) or (
+                    not bool(
+                        self._config.onboarding_completed
+                        or self._config.profile_label
+                        or self._config.user_identity.first_name
+                    )
+                )
                 return _ok(
                     {
                         "version": __version__,
-                        "profile_id": self._config.profile_id,
-                        "profile_ui": get_profile_ui_metadata(self._config.profile_id),
-                        "available_profiles": get_available_profiles(),
-                        "prompt_profile_on_launch": self._prompt_profile_on_launch,
-                        "needs_onboarding": not bool(
-                            self._config.onboarding_completed
-                            or self._config.profile_label
-                            or self._config.user_identity.first_name
+                        "profile_id": self._config.profile_id if self._has_active_profile else "",
+                        "profile_ui": get_profile_ui_metadata(
+                            self._config.profile_id,
+                            config=self._config,
                         ),
+                        "available_profiles": available_profiles,
+                        "prompt_profile_on_launch": bool(self._prompt_profile_on_launch and has_profiles),
+                        "needs_onboarding": needs_onboarding,
                         "config": self._config.model_dump(mode="json"),
                         "theme_presets": THEME_PRESETS,
                         "store_presets": [s.model_dump(mode="json") for s in STORE_PRESETS],
@@ -1282,68 +1308,226 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de get_initial_state")
             return _err(f"Impossible de charger l'état initial : {exc}")
 
+    def _bind_profile_context(self, profile_id: str, target_dir: Path, *, active: bool = True) -> None:
+        """Réinitialise tous les services du bridge sur le dossier du profil donné."""
+        self._profile = profile_id
+        self._data_dir = target_dir
+        self._has_active_profile = active
+        self._prompt_profile_on_launch = False
+        self._config_manager = ConfigManager(data_dir=target_dir, profile=profile_id)
+        self._config = self._config_manager.load(create_if_missing=active)
+
+        self._ics_service = ICSService(
+            data_dir=target_dir,
+            timezone=self._config.timezone,
+            known_campuses=self._config.known_campuses,
+        )
+        self._google_service = GoogleCalendarService(
+            data_dir=target_dir,
+            timezone=self._config.timezone,
+            known_campuses=self._config.known_campuses,
+        )
+        self._transvilles_service = TransvillesT1Service(
+            data_dir=target_dir,
+            timezone=self._config.timezone,
+        )
+        self._appointment_service = AppointmentService(
+            data_dir=target_dir,
+            timezone=self._config.timezone,
+        )
+        self._booking_automation = BookingAutomationService(
+            data_dir=target_dir,
+            timezone=self._config.timezone,
+        )
+        self._drive_automation = DriveAutomationService(
+            data_dir=target_dir,
+        )
+        self._tasks_sync = None
+
+        self._events = []
+        self._raw_events = []
+        self._dynamic_events = []
+        self._constraints = []
+        self._proposals = []
+        self._google_connected = False
+        self._google_email = None
+        self._google_calendars = []
+        self._voice_inbox_calendar_id = None
+        self._voice_inbox_tasks = []
+        self._proposal_inbox_event_ids = {}
+        self._has_synced_once = False
+        self._week_offset = 0
+        self._last_auto_imported_ics = None
+
+    def list_profiles(self) -> dict[str, Any]:
+        """Liste dynamiquement les profils locaux détectés dans `%LOCALAPPDATA%\\SmartPlanner\\profiles\\`."""
+        try:
+            with self._lock:
+                profiles = get_available_profiles(root_dir=self._root_data_dir)
+                return _ok(
+                    {
+                        "profiles": profiles,
+                        "active_profile_id": self._config.profile_id if self._has_active_profile else "",
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de list_profiles")
+            return _err(f"Impossible de lister les profils : {exc}")
+
+    def create_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Crée un nouveau profil local isolé dans `profiles/<slug>/` et bascule dessus."""
+        try:
+            if not isinstance(payload, dict):
+                return _err("Données de création de profil invalides.")
+            with self._lock:
+                name = str(payload.get("name") or payload.get("first_name") or "").strip()
+                if not name:
+                    return _err("Renseigne un nom pour créer ton profil.")
+
+                address = str(payload.get("address") or "").strip()
+                city = str(payload.get("city") or "").strip()
+                postcode = str(payload.get("postcode") or "").strip()
+                school = str(payload.get("school_or_workplace") or "").strip()
+                commute_mode = str(payload.get("commute_mode") or "transit").strip().lower()
+                sleep_start = str(payload.get("sleep_start") or "23:30").strip()
+                sleep_end = str(payload.get("sleep_end") or "07:30").strip()
+                campus_pack = str(payload.get("campus_pack") or "auto").strip().lower()
+                if payload.get("enable_campus_pack") is True:
+                    campus_pack = "insa_hdf_valenciennes"
+
+                home_lat: float | None = None
+                home_lon: float | None = None
+                nearby_stops: list[dict[str, Any]] = []
+                nearest_stop = ""
+                walk_to_stop: int | None = None
+                provider_label = ""
+
+                lat = payload.get("lat")
+                lon = payload.get("lon")
+                if lat is not None and lon is not None:
+                    try:
+                        home_lat, home_lon = float(lat), float(lon)
+                        stops = fetch_nearby_stops_overpass(home_lat, home_lon, radius_m=800)
+                        if stops:
+                            nearby_stops = [s.model_dump(mode="json") for s in stops]
+                            nearest_stop = stops[0].name
+                            walk_to_stop = max(1, min(60, stops[0].walk_minutes))
+                        if city:
+                            providers = discover_transport_providers(city)
+                            if providers:
+                                provider_label = providers[0].title
+                    except Exception:
+                        pass
+                elif address or city:
+                    query = address or city
+                    try:
+                        res = resolve_local_transport(query, campus_pack_pref=campus_pack)
+                        geo = res["geocoded"]
+                        address = address or geo["label"]
+                        city = city or geo["city"]
+                        postcode = postcode or geo["postcode"]
+                        home_lat = geo["lat"]
+                        home_lon = geo["lon"]
+                        nearby_stops = res["nearby_stops"]
+                        provider_label = res["provider_label"]
+                        if res.get("nearest_stop"):
+                            nearest_stop = str(res["nearest_stop"]["name"])
+                            walk_to_stop = max(1, min(60, int(res["nearest_stop"].get("walk_minutes") or 5)))
+                    except Exception as exc:
+                        logger.info("Géocodage création profil ignoré (hors ligne ?) : %s", exc)
+
+                slug, profile_dir, _cfg = create_profile_on_disk(
+                    name,
+                    root_dir=self._root_data_dir,
+                    city=city,
+                    address=address,
+                    postcode=postcode,
+                    school_or_workplace=school,
+                    commute_mode=commute_mode,
+                    sleep_start=sleep_start,
+                    sleep_end=sleep_end,
+                    home_lat=home_lat,
+                    home_lon=home_lon,
+                    nearby_stops=nearby_stops,
+                    nearest_tram_stop=nearest_stop,
+                    walk_to_tram_minutes=walk_to_stop,
+                    transport_provider=provider_label,
+                    campus_pack=campus_pack,
+                )
+                set_last_profile_id(slug, root_dir=self._root_data_dir)
+                self._bind_profile_context(slug, profile_dir, active=True)
+                logger.info("Nouveau profil créé et activé : '%s' (%s).", slug, profile_dir)
+                init_resp = self.get_initial_state(fast_boot=True)
+                if init_resp.get("ok") and isinstance(init_resp.get("data"), dict):
+                    init_resp["data"]["created_profile_id"] = slug
+                return init_resp
+        except Exception as exc:
+            logger.exception("Erreur lors de create_profile")
+            return _err(f"Impossible de créer le profil : {exc}")
+
+    def rename_profile(self, profile_id: str, new_name: str) -> dict[str, Any]:
+        """Renomme un profil local existant sans perdre ses données."""
+        try:
+            with self._lock:
+                norm = normalize_profile_id(profile_id)
+                updated = rename_profile_on_disk(norm, new_name, root_dir=self._root_data_dir)
+                if norm == self._profile:
+                    self._config = self._config_manager.load(force_reload=True)
+                available = get_available_profiles(root_dir=self._root_data_dir)
+                return _ok(
+                    {
+                        "profile_id": norm,
+                        "new_name": updated.profile_label,
+                        "config": self._config.model_dump(mode="json"),
+                        "profile_ui": get_profile_ui_metadata(self._config.profile_id, config=self._config),
+                        "available_profiles": available,
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de rename_profile")
+            return _err(f"Impossible de renommer le profil : {exc}")
+
+    def delete_profile(self, profile_id: str) -> dict[str, Any]:
+        """Supprime un profil local isolé et bascule sur un profil restant (ou l'onboarding si aucun)."""
+        try:
+            with self._lock:
+                norm = normalize_profile_id(profile_id)
+                deleted = delete_profile_on_disk(norm, root_dir=self._root_data_dir)
+                if not deleted:
+                    return _err("Profil introuvable ou impossible à supprimer.")
+
+                remaining = get_available_profiles(root_dir=self._root_data_dir)
+                if norm == self._profile:
+                    if remaining:
+                        next_id = str(remaining[0]["id"])
+                        return self.switch_profile(next_id)
+                    set_last_profile_id(None, root_dir=self._root_data_dir)
+                    self._bind_profile_context("default", self._root_data_dir, active=False)
+                    init_resp = self.get_initial_state(fast_boot=True)
+                    if init_resp.get("ok") and isinstance(init_resp.get("data"), dict):
+                        init_resp["data"]["deleted_profile_id"] = norm
+                    return init_resp
+
+                return _ok(
+                    {
+                        "deleted_profile_id": norm,
+                        "available_profiles": remaining,
+                        "active_profile_id": self._config.profile_id if self._has_active_profile else "",
+                    }
+                )
+        except Exception as exc:
+            logger.exception("Erreur lors de delete_profile")
+            return _err(f"Impossible de supprimer le profil : {exc}")
+
     def switch_profile(self, profile_id: str) -> dict[str, Any]:
-        """Bascule à chaud vers un profil isolé (`matteo` ou `default` pour Chloé) avec ses propres données."""
+        """Bascule à chaud vers un profil local isolé avec ses propres données."""
         try:
             norm = normalize_profile_id(profile_id)
             with self._lock:
-                if self._explicit_data_dir is not None:
-                    base_root = self._explicit_data_dir
-                    if base_root.parent.name == "profiles":
-                        base_root = base_root.parent.parent
-                    target_dir = base_root if norm == "default" else (base_root / "profiles" / norm)
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                else:
-                    target_dir = get_app_data_dir(profile=norm)
-
-                self._profile = norm
-                self._data_dir = target_dir
-                self._prompt_profile_on_launch = False
-                self._config_manager = ConfigManager(data_dir=target_dir, profile=norm)
-                self._config = self._config_manager.load()
-
-                self._ics_service = ICSService(
-                    data_dir=target_dir,
-                    timezone=self._config.timezone,
-                    known_campuses=self._config.known_campuses,
-                )
-                self._google_service = GoogleCalendarService(
-                    data_dir=target_dir,
-                    timezone=self._config.timezone,
-                    known_campuses=self._config.known_campuses,
-                )
-                self._transvilles_service = TransvillesT1Service(
-                    data_dir=target_dir,
-                    timezone=self._config.timezone,
-                )
-                self._appointment_service = AppointmentService(
-                    data_dir=target_dir,
-                    timezone=self._config.timezone,
-                )
-                self._booking_automation = BookingAutomationService(
-                    data_dir=target_dir,
-                    timezone=self._config.timezone,
-                )
-                self._drive_automation = DriveAutomationService(
-                    data_dir=target_dir,
-                )
-                self._tasks_sync = None
-
-                self._events = []
-                self._raw_events = []
-                self._dynamic_events = []
-                self._constraints = []
-                self._proposals = []
-                self._google_connected = False
-                self._google_email = None
-                self._google_calendars = []
-                self._voice_inbox_calendar_id = None
-                self._voice_inbox_tasks = []
-                self._proposal_inbox_event_ids = {}
-                self._has_synced_once = False
-                self._week_offset = 0
-                self._last_auto_imported_ics = None
-
+                target_dir = get_profile_dir(norm, root_dir=self._root_data_dir)
+                target_dir.mkdir(parents=True, exist_ok=True)
+                set_last_profile_id(norm, root_dir=self._root_data_dir)
+                self._bind_profile_context(norm, target_dir, active=True)
                 logger.info("Changement de profil vers '%s' (%s).", norm, target_dir)
                 return self.get_initial_state(fast_boot=True)
         except Exception as exc:
@@ -1378,6 +1562,8 @@ class SmartPlannerBridge:
 
     def _ensure_daily_habits_reset(self, reference_date: Any | None = None) -> bool:
         """Remet à zéro `checked_today` des habitudes à chaque changement de jour (`last_reset_date`)."""
+        if not self._has_active_profile:
+            return False
         tz = self._config.get_zoneinfo()
         today = reference_date or datetime.now(tz).date()
         today_iso = today.isoformat()
@@ -1700,65 +1886,6 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de generate_proposal")
             return _err(str(exc))
 
-    def _sync_basic_fit_commutes_if_needed(
-        self,
-        title: str,
-        session_start: datetime,
-        session_end: datetime,
-        *,
-        tz: ZoneInfo,
-    ) -> list[LocalConfirmedEvent]:
-        """Pour le profil Mattéo, synchronise les trajets aller/retour Basic-Fit (27 min) sur Google Calendar
-        si connecté et retourne les LocalConfirmedEvent associés."""
-        if self._config.profile_id != "matteo" or not is_basic_fit_text(title, include_gym_synonyms=True):
-            return []
-        if not (self._google_service.is_authenticated() and self._config.auto_sync_to_google):
-            return []
-        aller, retour = build_basic_fit_commute_events(session_start, session_end, tz=tz)
-        extra_locals: list[LocalConfirmedEvent] = []
-        for blk in (aller, retour):
-            gcal_id: str | None = None
-            pushed = False
-            try:
-                prop_blk = ValidatedProposedEvent(
-                    title=blk.title,
-                    description=blk.description,
-                    start=blk.start,
-                    end=blk.end,
-                    slot_id="BASIC_FIT_COMMUTE",
-                    original_task=blk.title,
-                    rationale=blk.description,
-                    category="trajet",
-                    selected=True,
-                )
-                created_blk = self._google_service.create_event(
-                    prop_blk,
-                    calendar_id=self._config.google_target_calendar_id,
-                    location=blk.location,
-                    extra_private_props={"smartplanner_kind": "basic_fit_commute"},
-                )
-                pushed = True
-                if isinstance(created_blk, dict):
-                    gcal_id = str(created_blk.get("id") or "").strip() or None
-            except Exception as exc:
-                logger.warning("Synchro Google trajet Basic-Fit ignorée : %s", exc)
-            if pushed:
-                extra_locals.append(
-                    LocalConfirmedEvent(
-                        title=blk.title,
-                        start_iso=blk.start.astimezone(tz).isoformat(),
-                        end_iso=blk.end.astimezone(tz).isoformat(),
-                        description=blk.description,
-                        location=blk.location,
-                        category="trajet",
-                        status="confirmed",
-                        synced_google=True,
-                        google_event_id=gcal_id,
-                        google_calendar_id=self._config.google_target_calendar_id,
-                    )
-                )
-        return extra_locals
-
     def confirm_proposals(self, selected_ids: list[str]) -> dict[str, Any]:
         """Confirme immédiatement les créneaux sélectionnés dans le planning local, et synchronise Google Calendar si connecté."""
         try:
@@ -1842,14 +1969,6 @@ class SmartPlannerBridge:
                                     matched_todo_for_prop.importance if matched_todo_for_prop else "normal"
                                 ),
                                 placed_minutes=prop.duration_minutes,
-                            )
-                        )
-                        existing_local.extend(
-                            self._sync_basic_fit_commutes_if_needed(
-                                prop.title,
-                                prop.start.astimezone(tz),
-                                prop.end.astimezone(tz),
-                                tz=tz,
                             )
                         )
                     if prop.original_task:
@@ -2140,13 +2259,6 @@ class SmartPlannerBridge:
                 if not title:
                     return _err("Tâche introuvable.")
 
-                is_matteo_basic_fit = (
-                    self._config.profile_id == "matteo"
-                    and is_basic_fit_text(title, include_gym_synonyms=True)
-                )
-                if is_matteo_basic_fit and not has_explicit_task_dur:
-                    task_total_dur = BASIC_FIT_DEFAULT_DURATION_MINUTES
-
                 # Validation via la source de vérité unique `compute_free_gaps_for_day`
                 requested_dur = (
                     max(10, min(480, int(duration_minutes)))
@@ -2177,16 +2289,6 @@ class SmartPlannerBridge:
                     if slot_end_dt is not None and slot_end_dt > start_dt:
                         effective_slot_end = min(effective_slot_end, slot_end_dt)
 
-                    if is_matteo_basic_fit:
-                        bf_delta = timedelta(minutes=BASIC_FIT_COMMUTE_MINUTES)
-                        if (start_dt - bf_delta) < containing_gap.start.astimezone(tz) or (
-                            start_dt + timedelta(minutes=requested_dur) + bf_delta
-                        ) > effective_slot_end:
-                            return _err(
-                                f"Les trajets aller/retour Basic-Fit ({BASIC_FIT_COMMUTE_MINUTES} min chacun) "
-                                "dépassent ce créneau libre. Décale l'heure de début ou choisis un créneau d'au moins 2h04."
-                            )
-
                     max_avail = int((effective_slot_end - start_dt).total_seconds() // 60)
                     if max_avail < 10:
                         return _err("Ce créneau est trop court pour placer une tâche.")
@@ -2195,7 +2297,7 @@ class SmartPlannerBridge:
                 end_dt = start_dt + timedelta(minutes=placed_dur)
                 remaining_after = max(0, task_total_dur - placed_dur)
 
-                event_location = BASIC_FIT_LOCATION if is_matteo_basic_fit else ""
+                event_location = ""
                 event_desc = task_description or (
                     f"Session partielle ({placed_dur} min — reste {remaining_after} min)."
                     if remaining_after > 0
@@ -2251,18 +2353,12 @@ class SmartPlannerBridge:
                     original_importance=orig_importance if orig_importance in ("high", "normal", "low") else "normal",
                     placed_minutes=placed_dur,
                 )
-                bf_commute_locals = self._sync_basic_fit_commutes_if_needed(
-                    title,
-                    start_dt,
-                    end_dt,
-                    tz=tz,
-                )
                 updated_local = list(self._config.local_confirmed_events)
                 existing_loc_keys = {
                     (e.title.strip().lower(), e.start_iso[:16], e.end_iso[:16])
                     for e in updated_local
                 }
-                for cand_loc in (loc_ev, *bf_commute_locals):
+                for cand_loc in (loc_ev,):
                     ck = (cand_loc.title.strip().lower(), cand_loc.start_iso[:16], cand_loc.end_iso[:16])
                     if ck not in existing_loc_keys:
                         existing_loc_keys.add(ck)
@@ -2344,16 +2440,13 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de assign_task_to_free_slot")
             return _err(f"Impossible de placer la tâche sur ce créneau libre : {exc}")
 
-    def _remove_event_and_basic_fit_cascade(
+    def _remove_placed_event_internal(
         self,
         clean_id: str,
         *,
         delete_on_google: bool = True,
     ) -> tuple[LocalConfirmedEvent | None, CalendarEvent | None, list[LocalConfirmedEvent]]:
-        """Supprime un événement local/Google et, s'il s'agit d'une séance Basic-Fit (profil Mattéo),
-        supprime automatiquement en cascade les trajets aller et retour (27 min) associés
-        dans `local_confirmed_events`, `self._events`, `self._raw_events` et Google Calendar."""
-        tz = self._config.get_zoneinfo()
+        """Supprime un événement local/Google dans `local_confirmed_events`, `self._events` et Google Calendar."""
         loc_target = next(
             (
                 e
@@ -2391,88 +2484,6 @@ class SmartPlannerBridge:
                 if ev_target.calendar_id and not ev_target.id.startswith("constraint-"):
                     _queue_gcal_delete(ev_target.calendar_id, ev_target.id)
 
-        # Cascade Basic-Fit uniquement sur le profil Mattéo et uniquement lorsqu'on supprime une séance (pas un trajet isolé)
-        target_title = (
-            loc_target.title
-            if loc_target is not None
-            else (ev_target.title if ev_target is not None else "")
-        )
-        is_target_commute = (
-            (loc_target is not None and (loc_target.category or "").strip().lower() == "trajet")
-            or (ev_target is not None and ev_target.constraint_kind == ConstraintKind.COMMUTE)
-            or target_title.strip().lower().startswith("trajet ")
-        )
-        if (
-            self._config.profile_id == "matteo"
-            and is_basic_fit_text(target_title, include_gym_synonyms=True)
-            and not is_target_commute
-        ):
-            s_dt: datetime | None = None
-            e_dt: datetime | None = None
-            if loc_target is not None:
-                try:
-                    s_tmp = datetime.fromisoformat(loc_target.start_iso.replace("Z", "+00:00"))
-                    e_tmp = datetime.fromisoformat(loc_target.end_iso.replace("Z", "+00:00"))
-                    s_dt = s_tmp.replace(tzinfo=tz) if s_tmp.tzinfo is None else s_tmp.astimezone(tz)
-                    e_dt = e_tmp.replace(tzinfo=tz) if e_tmp.tzinfo is None else e_tmp.astimezone(tz)
-                except ValueError:
-                    s_dt, e_dt = None, None
-            if (s_dt is None or e_dt is None) and ev_target is not None:
-                s_dt = ev_target.start.astimezone(tz)
-                e_dt = ev_target.end.astimezone(tz)
-
-            if s_dt is not None and e_dt is not None:
-                bf_delta = timedelta(minutes=BASIC_FIT_COMMUTE_MINUTES)
-                expected_windows = (
-                    (s_dt - bf_delta, s_dt),  # Trajet aller
-                    (e_dt, e_dt + bf_delta),  # Trajet retour
-                )
-
-                def _matches_bf_commute_window(cand_s: datetime, cand_e: datetime) -> bool:
-                    for exp_s, exp_e in expected_windows:
-                        if (
-                            abs((cand_s - exp_s).total_seconds()) <= 300
-                            and abs((cand_e - exp_e).total_seconds()) <= 300
-                        ):
-                            return True
-                    return False
-
-                for loc in self._config.local_confirmed_events:
-                    if loc.id in ids_to_remove:
-                        continue
-                    loc_is_bf_commute = (
-                        ((loc.category or "").strip().lower() == "trajet" or loc.title.strip().lower().startswith("trajet "))
-                        and is_basic_fit_text(loc.title)
-                    )
-                    if not loc_is_bf_commute:
-                        continue
-                    try:
-                        ls = datetime.fromisoformat(loc.start_iso.replace("Z", "+00:00"))
-                        le = datetime.fromisoformat(loc.end_iso.replace("Z", "+00:00"))
-                        ls = ls.replace(tzinfo=tz) if ls.tzinfo is None else ls.astimezone(tz)
-                        le = le.replace(tzinfo=tz) if le.tzinfo is None else le.astimezone(tz)
-                    except ValueError:
-                        continue
-                    if _matches_bf_commute_window(ls, le):
-                        ids_to_remove.add(loc.id)
-                        if loc.google_event_id:
-                            ids_to_remove.add(loc.google_event_id)
-                            _queue_gcal_delete(loc.google_calendar_id, loc.google_event_id)
-
-                for ev in (*self._events, *self._raw_events):
-                    if ev.id in ids_to_remove:
-                        continue
-                    ev_is_bf_commute = (
-                        (ev.constraint_kind == ConstraintKind.COMMUTE or ev.title.strip().lower().startswith("trajet "))
-                        and is_basic_fit_text(ev.title)
-                    )
-                    if not ev_is_bf_commute:
-                        continue
-                    if _matches_bf_commute_window(ev.start.astimezone(tz), ev.end.astimezone(tz)):
-                        ids_to_remove.add(ev.id)
-                        if ev.calendar_id and not ev.id.startswith("constraint-"):
-                            _queue_gcal_delete(ev.calendar_id, ev.id)
-
         if delete_on_google and google_deletes and self._google_service.is_authenticated():
             for cal_id, gid in google_deletes:
                 try:
@@ -2497,7 +2508,7 @@ class SmartPlannerBridge:
                 return _err("Placement introuvable.")
 
             with self._lock:
-                loc_target, ev_target, updated_local = self._remove_event_and_basic_fit_cascade(
+                loc_target, ev_target, updated_local = self._remove_placed_event_internal(
                     clean_id,
                     delete_on_google=True,
                 )
@@ -2591,7 +2602,7 @@ class SmartPlannerBridge:
                 return _err("Placement introuvable.")
 
             with self._lock:
-                loc_target, ev_target, updated_local = self._remove_event_and_basic_fit_cascade(
+                loc_target, ev_target, updated_local = self._remove_placed_event_internal(
                     clean_id,
                     delete_on_google=False,
                 )
@@ -2636,7 +2647,7 @@ class SmartPlannerBridge:
                 return _err("Événement introuvable.")
 
             with self._lock:
-                _loc_del, _ev_del, updated_local = self._remove_event_and_basic_fit_cascade(
+                _loc_del, _ev_del, updated_local = self._remove_placed_event_internal(
                     clean_id,
                     delete_on_google=True,
                 )
@@ -3267,13 +3278,6 @@ class SmartPlannerBridge:
                     start_dt = start_dt.replace(tzinfo=tz)
                 if end_dt is not None and end_dt.tzinfo is None:
                     end_dt = end_dt.replace(tzinfo=tz)
-                if (
-                    start_dt is not None
-                    and end_dt is None
-                    and self._config.profile_id == "matteo"
-                    and is_basic_fit_text(clean_title, include_gym_synonyms=True)
-                ):
-                    end_dt = start_dt + timedelta(minutes=BASIC_FIT_DEFAULT_DURATION_MINUTES)
                 if start_dt is not None and end_dt is not None and end_dt <= start_dt:
                     end_dt = end_dt + timedelta(days=1)
 
@@ -3326,16 +3330,10 @@ class SmartPlannerBridge:
                     google_event_id=google_event_id,
                     google_calendar_id=self._config.google_target_calendar_id if synced_google else None,
                 )
-                bf_imp_locals = self._sync_basic_fit_commutes_if_needed(
-                    new_event.title,
-                    new_event.start.astimezone(tz),
-                    new_event.end.astimezone(tz),
-                    tz=tz,
-                )
                 self._config = self._config_manager.save(
                     self._config.model_copy(
                         update={
-                            "local_confirmed_events": [*list(self._config.local_confirmed_events), loc_imp, *bf_imp_locals],
+                            "local_confirmed_events": [*list(self._config.local_confirmed_events), loc_imp],
                         }
                     )
                 )
@@ -3422,14 +3420,13 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de sync_dynamic_rules")
             return _err(f"Erreur lors de la synchronisation des tâches dynamiques : {exc}")
 
-    @staticmethod
-    def _campus_coords(campus_or_loc: str | None) -> tuple[float, float]:
-        text = (campus_or_loc or "").lower()
-        if "chemin vert" in text or "aulnoy" in text:
-            return (50.333, 3.519)
-        if any(k in text for k in ("mont houy", "insa", "claudin", "abel", "carpeaux", "mabuse", "louise")):
-            return (50.327, 3.513)
-        return (50.357, 3.516)
+    def _campus_coords(self, _campus_or_loc: str | None) -> tuple[float, float] | None:
+        if (
+            self._config.transport.home_lat is not None
+            and self._config.transport.home_lon is not None
+        ):
+            return (self._config.transport.home_lat, self._config.transport.home_lon)
+        return None
 
     def optimize_groceries(
         self,
@@ -3490,9 +3487,12 @@ class SmartPlannerBridge:
                     self._config.transport.home_lat is not None
                     and self._config.transport.home_lon is not None
                 ):
-                    home_coords = (self._config.transport.home_lat, self._config.transport.home_lon)
+                    home_coords: tuple[float, float] | None = (
+                        self._config.transport.home_lat,
+                        self._config.transport.home_lon,
+                    )
                 else:
-                    home_coords = (50.357, 3.516)
+                    home_coords = None
                 dep_label = home_addr
                 dep_coords = home_coords
 
@@ -3576,7 +3576,7 @@ class SmartPlannerBridge:
                 default_store_name = (
                     self._config.favorite_stores[0].name
                     if self._config.favorite_stores
-                    else "Otera"
+                    else "Supermarché"
                 )
                 existing_items: list[GroceryItemInput] = list(self._config.grocery_items)
                 if isinstance(current_grocery_items, list):
@@ -3820,14 +3820,17 @@ class SmartPlannerBridge:
             return _ok({"suggestions": []})
 
     def complete_onboarding(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Enregistre le profil utilisateur local (prénom, adresse BAN, établissement) dans `config.json` & `profile.local.json`."""
+        """Crée le premier profil (si aucun n'existe) ou met à jour le profil actif dans `config.json`."""
         try:
             if not isinstance(payload, dict):
                 return _err("Données d'onboarding invalides.")
             with self._lock:
-                first_name = str(payload.get("first_name") or "").strip()
+                if not self._has_active_profile:
+                    return self.create_profile(payload)
+
+                first_name = str(payload.get("name") or payload.get("first_name") or "").strip()
                 if not first_name:
-                    return _err("Renseigne ton prénom pour créer ton profil.")
+                    return _err("Renseigne un nom pour créer ton profil.")
 
                 address = str(payload.get("address") or "").strip()
                 school = str(payload.get("school_or_workplace") or "").strip()
@@ -3835,6 +3838,8 @@ class SmartPlannerBridge:
                 if commute_mode not in ("transit", "walk", "bike", "car", "tram", "auto"):
                     commute_mode = "transit"
                 enable_campus_pack = bool(payload.get("enable_campus_pack", False))
+                sleep_start = str(payload.get("sleep_start") or "").strip()
+                sleep_end = str(payload.get("sleep_end") or "").strip()
 
                 lat = payload.get("lat")
                 lon = payload.get("lon")
@@ -3843,7 +3848,7 @@ class SmartPlannerBridge:
 
                 t_updates: dict[str, Any] = {
                     "commute_mode": commute_mode,
-                    "campus_pack": "insa_hdf_valenciennes" if enable_campus_pack else "auto",
+                    "campus_pack": "insa_hdf_valenciennes" if enable_campus_pack else self._config.transport.campus_pack,
                 }
                 if address:
                     t_updates["home_address"] = address
@@ -3867,13 +3872,13 @@ class SmartPlannerBridge:
                                 t_updates["transport_provider"] = providers[0].title
                     except (TypeError, ValueError):
                         pass
-                elif address:
+                elif address or city:
                     try:
-                        res = resolve_local_transport(address, campus_pack_pref=self._config.transport.campus_pack)
+                        res = resolve_local_transport(address or city, campus_pack_pref=self._config.transport.campus_pack)
                         geo = res["geocoded"]
-                        t_updates["home_address"] = geo["label"]
-                        t_updates["home_city"] = geo["city"]
-                        t_updates["home_postcode"] = geo["postcode"]
+                        t_updates["home_address"] = address or geo["label"]
+                        t_updates["home_city"] = city or geo["city"]
+                        t_updates["home_postcode"] = postcode or geo["postcode"]
                         t_updates["home_lat"] = geo["lat"]
                         t_updates["home_lon"] = geo["lon"]
                         t_updates["nearby_stops"] = res["nearby_stops"]
@@ -3888,6 +3893,15 @@ class SmartPlannerBridge:
 
                 new_identity = self._config.user_identity.model_copy(update={"first_name": first_name})
                 new_transport = self._config.transport.model_copy(update=t_updates)
+                new_constraints = self._config.constraints
+                c_updates: dict[str, Any] = {}
+                if sleep_start:
+                    c_updates["sleep_start"] = sleep_start
+                if sleep_end:
+                    c_updates["sleep_end"] = sleep_end
+                if c_updates:
+                    new_constraints = new_constraints.model_copy(update=c_updates)
+
                 self._config = self._config_manager.save(
                     self._config.model_copy(
                         update={
@@ -3896,36 +3910,20 @@ class SmartPlannerBridge:
                             "onboarding_completed": True,
                             "user_identity": new_identity,
                             "transport": new_transport,
+                            "constraints": new_constraints,
                         }
                     )
                 )
 
-                # Stockage local complémentaire dans profile.local.json (strictement local, ignoré par Git)
-                try:
-                    local_profile_path = self._data_dir / "profile.local.json"
-                    local_profile_data = {
-                        "profile": self._config.profile_id,
-                        "first_name": first_name,
-                        "school_or_workplace": school,
-                        "home_address": new_transport.home_address,
-                        "home_city": new_transport.home_city,
-                        "home_postcode": new_transport.home_postcode,
-                    }
-                    local_profile_path.write_text(
-                        json.dumps(local_profile_data, ensure_ascii=False, indent=2) + "\n",
-                        encoding="utf-8",
-                    )
-                except OSError as exc:
-                    logger.warning("Impossible d'écrire profile.local.json : %s", exc)
-
                 self._prompt_profile_on_launch = False
+                set_last_profile_id(self._config.profile_id, root_dir=self._root_data_dir)
                 agenda = self._sync_events_internal()
-                profile_ui = dict(get_profile_ui_metadata(self._config.profile_id))
-                profile_ui["profile_label"] = first_name
+                profile_ui = dict(get_profile_ui_metadata(self._config.profile_id, config=self._config))
                 return _ok(
                     {
                         "config": self._config.model_dump(mode="json"),
                         "profile_ui": profile_ui,
+                        "available_profiles": get_available_profiles(root_dir=self._root_data_dir),
                         "onboarding_completed": True,
                         "campus_pack_active": is_campus_pack_active(self._config.transport),
                         "agenda": agenda,
@@ -4532,15 +4530,6 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de restore_dismissed_ics_events")
             return _err(f"Impossible de rétablir les cours annulés : {exc}")
 
-    def open_uphf_portal(self) -> dict[str, Any]:
-        """Ouvre le portail ESUP-VTClient de l'UPHF dans le navigateur par défaut."""
-        try:
-            webbrowser.open(UPHF_PORTAL_URL)
-            return _ok({"url": UPHF_PORTAL_URL})
-        except Exception as exc:
-            logger.exception("Erreur lors de open_uphf_portal")
-            return _err(f"Impossible d'ouvrir le portail UPHF : {exc}")
-
     def save_settings(self, config_dict: dict[str, Any]) -> dict[str, Any]:
         """Valide et sauvegarde `AppConfig` dans `%LOCALAPPDATA%\\SmartPlanner\\config.json`."""
         try:
@@ -4613,6 +4602,9 @@ class SmartPlannerBridge:
                 return _ok(
                     {
                         "config": saved.model_dump(mode="json"),
+                        "profile_ui": get_profile_ui_metadata(saved.profile_id, config=saved),
+                        "available_profiles": get_available_profiles(root_dir=self._root_data_dir),
+                        "campus_pack_active": is_campus_pack_active(saved.transport),
                         "agenda": agenda,
                     }
                 )
@@ -5052,7 +5044,7 @@ class SmartPlannerBridge:
                 except (TypeError, ValueError):
                     duration_minutes = match.duration_minutes
                 quantity = str(edits.get("quantity") if "quantity" in edits else match.quantity).strip()
-                store = str(edits.get("store") if "store" in edits else match.store).strip() or "E.Leclerc Express"
+                store = str(edits.get("store") if "store" in edits else match.store).strip() or "Supermarché"
 
                 remaining_inbox = [m for m in self._config.mobile_inbox if m.id != target]
                 updated_fields: dict[str, Any] = {"mobile_inbox": remaining_inbox}
@@ -5209,13 +5201,7 @@ class SmartPlannerBridge:
                     original_importance=task.importance,
                     placed_minutes=proposed.duration_minutes,
                 )
-                bf_now_locals = self._sync_basic_fit_commutes_if_needed(
-                    proposed.title,
-                    proposed.start.astimezone(tz),
-                    proposed.end.astimezone(tz),
-                    tz=tz,
-                )
-                updated_locals = [*list(self._config.local_confirmed_events), loc_now, *bf_now_locals]
+                updated_locals = [*list(self._config.local_confirmed_events), loc_now]
 
                 # Marquer la tâche comme terminée dans `todo_tasks` si elle y figure
                 updated_todos = [

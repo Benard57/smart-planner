@@ -20,9 +20,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from src.models import AppConfig, default_valenciennes_stores
+from src.models import AppConfig
 from src.paths import get_config_path, get_default_gemini_api_key, normalize_profile_id
-from src.profiles import MATTEO_HOME_ADDRESS, build_profile_config, default_matteo_stores
+from src.profiles import build_profile_config
 
 logger = logging.getLogger("smartplanner.config")
 
@@ -45,7 +45,7 @@ class ConfigManager:
 
     @property
     def profile_id(self) -> str:
-        """Identifiant du profil actif (`default` ou `matteo`, etc.)."""
+        """Identifiant du profil actif."""
         return self._profile
 
     @property
@@ -74,61 +74,6 @@ class ConfigManager:
         updated = config.model_copy(update={"gemini_api_key": default_key})
         return updated, True
 
-    def _migrate_default_stores(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Met à jour les magasins Chemin Vert (Picard & E.Leclerc Express) dans les configs par défaut existantes."""
-        if normalize_profile_id(config.profile_id) != "default" or self._profile != "default":
-            return config, False
-        defaults_by_name = {s.name.lower(): s for s in default_valenciennes_stores()}
-        picard_default = defaults_by_name.get("picard")
-        leclerc_default = defaults_by_name.get("e.leclerc express")
-
-        updated_stores = []
-        modified = False
-        has_leclerc = False
-
-        for store in config.favorite_stores:
-            lower_name = store.name.strip().lower()
-            if lower_name == "picard" and picard_default is not None:
-                lower_area = (store.area or "").lower()
-                if "clemenceau" in lower_area or "valenciennes centre" in lower_area or not lower_area:
-                    updated_stores.append(picard_default.model_copy(deep=True))
-                    modified = True
-                    continue
-            if "leclerc" in lower_name:
-                has_leclerc = True
-            updated_stores.append(store)
-
-        if not has_leclerc and leclerc_default is not None:
-            # Insérer juste après Picard ou Otera pour conserver l'ordre logique sur l'axe T1
-            insert_idx = next(
-                (i + 1 for i, st in enumerate(updated_stores) if st.name.strip().lower() == "picard"),
-                min(2, len(updated_stores)),
-            )
-            updated_stores.insert(insert_idx, leclerc_default.model_copy(deep=True))
-            modified = True
-
-        if not modified:
-            return config, False
-        return config.model_copy(update={"favorite_stores": updated_stores}), True
-
-    def _migrate_transport_config(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Migre les anciens noms d'arrêts Transvilles hérités vers Nungesser si configuré."""
-        if normalize_profile_id(config.profile_id) != "default" or self._profile != "default":
-            return config, False
-        transport = config.transport
-        stop_lower = (transport.nearest_tram_stop or "").lower()
-
-        updates: dict[str, Any] = {}
-        if "saint-waast" in stop_lower or "pont jacob" in stop_lower:
-            updates["nearest_tram_stop"] = "Nungesser"
-            if transport.walk_to_tram_minutes == 5:
-                updates["walk_to_tram_minutes"] = 9
-
-        if not updates:
-            return config, False
-        new_transport = transport.model_copy(update=updates)
-        return config.model_copy(update={"transport": new_transport}), True
-
     def _migrate_gemini_model(self, config: AppConfig) -> tuple[AppConfig, bool]:
         """Migre les anciens modèles (`gemini-2.5-*`, `gemini-2.0-*`, `gemini-1.5-*`, `gemini-4-hydrogen`)
         vers le modèle Free Tier recommandé `gemini-3.5-flash-lite`."""
@@ -140,71 +85,6 @@ class ConfigManager:
         ):
             return config.model_copy(update={"gemini_model": "gemini-3.5-flash-lite"}), True
         return config, False
-
-    def _migrate_matteo_profile(self, config: AppConfig) -> tuple[AppConfig, bool]:
-        """Met à jour un profil Mattéo déjà créé sur disque avec les paramètres locaux par défaut
-        (temps de marche, tolérance 8 min, tâches bruyantes 09:00–23:00, magasins E.Leclerc/Auchan/Picard).
-        """
-        if normalize_profile_id(config.profile_id) != "matteo" and self._profile != "matteo":
-            return config, False
-
-        modified = False
-        updates: dict[str, Any] = {}
-
-        transport = config.transport
-        t_updates: dict[str, Any] = {}
-        if transport.walk_to_tram_minutes in (3, 4, 9):
-            t_updates["walk_to_tram_minutes"] = 2
-        if transport.campus_walk_minutes == 4:
-            t_updates["campus_walk_minutes"] = 3
-        walk_map = dict(transport.walk_minutes_by_destination or {})
-        walk_changed = False
-        if walk_map.get("carpeaux") in (None, 11):
-            walk_map["carpeaux"] = 8
-            walk_changed = True
-        if walk_map.get("claudin_lejeune") in (None, 16):
-            walk_map["claudin_lejeune"] = 15
-            walk_changed = True
-        if walk_map.get("default") in (None, 12):
-            walk_map["default"] = 10
-            walk_changed = True
-        if walk_changed:
-            t_updates["walk_minutes_by_destination"] = walk_map
-        if t_updates:
-            updates["transport"] = transport.model_copy(update=t_updates)
-            modified = True
-
-        constraints = config.constraints
-        c_updates: dict[str, Any] = {}
-        if constraints.noisy_task_end == "20:00":
-            c_updates["noisy_task_end"] = "23:00"
-        if constraints.commute_minutes == 11:
-            c_updates["commute_minutes"] = 8
-        if c_updates:
-            updates["constraints"] = constraints.model_copy(update=c_updates)
-            modified = True
-
-        if config.course_start_grace_minutes == 5:
-            updates["course_start_grace_minutes"] = 8
-            modified = True
-
-        # Nettoyer les anciennes enseignes héritées (Otera, Carrefour City, Lidl) si présentes
-        legacy_unused = {"otera", "carrefour city", "lidl"}
-        if any(st.name.strip().lower() in legacy_unused for st in config.favorite_stores) or any(
-            "moriamé" in (st.area or "").lower() for st in config.favorite_stores
-        ):
-            kept_custom = [
-                st
-                for st in config.favorite_stores
-                if st.name.strip().lower() not in legacy_unused
-                and st.name.strip().lower() not in {"e.leclerc", "e.leclerc express", "auchan", "picard"}
-            ]
-            updates["favorite_stores"] = [*default_matteo_stores(), *kept_custom]
-            modified = True
-
-        if not modified:
-            return config, False
-        return config.model_copy(update=updates), True
 
     def _backup_corrupt_file(self, path: Path) -> Path | None:
         """Renomme un `config.json` illisible afin de ne pas perdre silencieusement le contenu."""
@@ -220,7 +100,7 @@ class ConfigManager:
             logger.error("Impossible de sauvegarder config.json corrompu : %s", exc)
             return None
 
-    def load(self, *, force_reload: bool = False) -> AppConfig:
+    def load(self, *, force_reload: bool = False, create_if_missing: bool = True) -> AppConfig:
         """Charge la configuration depuis le disque ou crée les valeurs par défaut."""
         with self._lock:
             if self._cached_config is not None and not force_reload:
@@ -228,9 +108,12 @@ class ConfigManager:
 
             path = self.config_path
             if not path.is_file():
-                logger.info("Première initialisation (profil=%s) : création de %s", self._profile, path)
                 config = build_profile_config(self._profile)
                 config, _ = self._hydrate_default_api_key(config)
+                if not create_if_missing:
+                    self._cached_config = config.model_copy(deep=True)
+                    return config
+                logger.info("Première initialisation (profil=%s) : création de %s", self._profile, path)
                 return self.save(config)
 
             try:
@@ -245,21 +128,12 @@ class ConfigManager:
                 return self.save(config)
 
             config, hydrated = self._hydrate_default_api_key(config)
-            config, stores_migrated = self._migrate_default_stores(config)
-            config, transport_migrated = self._migrate_transport_config(config)
             config, model_migrated = self._migrate_gemini_model(config)
-            config, matteo_migrated = self._migrate_matteo_profile(config)
-            if hydrated or stores_migrated or transport_migrated or model_migrated or matteo_migrated:
+            if hydrated or model_migrated:
                 if hydrated:
                     logger.info("Clé API Gemini par défaut hydratée dans %s", path)
-                if stores_migrated:
-                    logger.info("Magasins Chemin Vert (Picard / E.Leclerc Express) mis à jour dans %s", path)
-                if transport_migrated:
-                    logger.info("Paramètres trajet Nungesser (9 min à pied) migrés dans %s", path)
                 if model_migrated:
                     logger.info("Modèle Gemini migré vers gemini-3.5-flash-lite (Free Tier) dans %s", path)
-                if matteo_migrated:
-                    logger.info("Paramètres du profil Mattéo mis à jour dans %s", path)
                 return self.save(config)
 
             self._cached_config = config.model_copy(deep=True)

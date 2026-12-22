@@ -281,7 +281,7 @@ def test_v030_universal_onboarding_ban_autocomplete_and_local_profile(tmp_path: 
     assert onboard["data"]["config"]["profile_label"] == "Camille"
     assert onboard["data"]["config"]["school_or_workplace"] == "Université Lyon 1"
     assert onboard["data"]["config"]["transport"]["commute_mode"] == "bike"
-    assert (tmp_path / "profile.local.json").is_file()
+    assert (tmp_path / "config.json").is_file()
 
     init_after = bridge.get_initial_state(fast_boot=True)
     assert init_after["data"]["needs_onboarding"] is False

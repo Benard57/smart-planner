@@ -692,16 +692,16 @@ def test_tram_t1_official_timetable_commute_blocks_weekday() -> None:
     assert len(commutes) == 2
 
     # Aller pour 08:00 à AB2 (Moriamez Recherche, 11 min de rame) :
-    # renfort Tram T2 07:49 Nungesser -> 08:00 Moriamez Recherche, départ domicile 07:40 (9 min), arrivée INSA 08:04
+    # renfort Tram T2 07:49 Nungesser -> 08:00 Moriamez Recherche, départ domicile 07:44 (5 min marche), arrivée 08:05 (5 min marche)
     aller, retour = commutes[0], commutes[1]
-    assert aller.start == _dt(2026, 12, 4, 7, 40)
-    assert aller.end == _dt(2026, 12, 4, 8, 4)
+    assert aller.start == _dt(2026, 12, 4, 7, 44)
+    assert aller.end == _dt(2026, 12, 4, 8, 5)
     assert "Tram T2 (07:49 Nungesser → 08:00 Moriamez Recherche)" in aller.title
     assert "Tram T2 (07:49 Nungesser → 08:00 Moriamez Recherche)" in (aller.description or "")
 
-    # Retour après 16:00 depuis CLJ1 (Moriamez Recherche) : à l'arrêt 16:04 -> tram T1 16:10 -> Nungesser 16:21 -> domicile 16:30
+    # Retour après 16:00 depuis CLJ1 (Moriamez Recherche) : à l'arrêt 16:05 -> tram T1 16:10 -> Nungesser 16:21 -> domicile 16:26
     assert retour.start == _dt(2026, 12, 4, 16, 0)
-    assert retour.end == _dt(2026, 12, 4, 16, 30)
+    assert retour.end == _dt(2026, 12, 4, 16, 26)
     assert "Tram T1 (16:10 Moriamez Recherche → 16:21 Nungesser)" in retour.title
 
 

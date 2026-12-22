@@ -1,7 +1,7 @@
 /**
  * SmartPlanner — Vue Courses, Menu de la semaine, Drive auto & Rendez-vous (`window.SmartPlanner.views.groceries`).
  * Gère la liste d'articles, les magasins/tournées optimisées, le générateur de menu,
- * le panier récurrent Drive (masqué sur Mattéo) et la recherche/réservation de rendez-vous.
+ * le panier récurrent Drive et la recherche/réservation de rendez-vous.
  */
 (function (root) {
   "use strict";
@@ -380,12 +380,10 @@
   }
 
   const STORE_PRESETS = [
-    { name: "Otera", area: "Aulnoy-lez-Valenciennes (Zone Mont Houy)" },
-    { name: "Picard", area: "Zone Chemin Vert / Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)" },
-    { name: "E.Leclerc Express", area: "Aulnoy-lez-Valenciennes (Zone Chemin Vert, Arrêt Tram T1)" },
-    { name: "Auchan", area: "Petite-Forêt (C.C. Aushopping)" },
-    { name: "Carrefour City", area: "Valenciennes Centre (Place d'Armes)" },
-    { name: "Lidl", area: "Valenciennes / Saint-Waast (Rue Ernest Macarez)" },
+    { name: "Supermarché", area: "" },
+    { name: "Primeur / Frais", area: "" },
+    { name: "Surgelés", area: "" },
+    { name: "Pharmacie / Hygiène", area: "" },
   ];
 
   function populateStoreSelect(selectedStore = null) {
@@ -813,34 +811,8 @@
     }
   }
 
-  async function handleAddPresetEstheticienne() {
-    const req = {
-      title: "RDV Esthéticienne",
-      provider_name: "Institut Valenciennes",
-      service_label: "Épilation",
-      booking_url: "https://www.planity.com/",
-      duration_minutes: 45,
-      target_window_days: 14,
-      min_gap_before_next_event_minutes: 60,
-      preferred_time_range: ["09:30", "18:30"],
-      no_courses_same_day: true,
-      is_recurring: true,
-      recurrence_weeks: 4,
-    };
-    try {
-      const data = await callApi("save_appointment_requests", [...(state.appointmentRequests || []), req]);
-      state.appointmentRequests = data.appointment_requests || [];
-      await refreshAgenda(true);
-      renderAppointmentRequests();
-      renderProactiveAppointments();
-      showToast("Modèle « RDV Esthéticienne » ajouté, créneau calculé.", "success");
-    } catch (err) {
-      showToast(err.message, "error", 5000);
-    }
-  }
-
   // =========================================================================
-  // Courses récurrentes & automatisation panier Drive (Picnic / Leclerc Drive)
+  // Courses récurrentes & automatisation panier Drive
   // =========================================================================
 
   function updateDriveLaunchButton() {
@@ -1024,7 +996,6 @@
     handleConfirmGrocerySlot,
     renderProactiveAppointments,
     handleAssistBookAppointment,
-    handleAddPresetEstheticienne,
     updateDriveLaunchButton,
     renderDriveReminder,
     renderRecurringGroceriesList,

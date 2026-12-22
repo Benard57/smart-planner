@@ -1,7 +1,8 @@
 /**
- * SmartPlanner — Module Profils & Résumé Transports (`window.SmartPlanner.profile`).
- * Gère l'isolation UI entre profils (« matteo » et « default » / Chloé), le sélecteur au lancement,
- * les règles de domicile/trajets et les raccourcis d'activités souples (ex. Basic-Fit 70 min + trajets).
+ * SmartPlanner — Module Profils dynamiques & Résumé Transports (`window.SmartPlanner.profile`).
+ * Charge dynamiquement les profils locaux depuis `%LOCALAPPDATA%\SmartPlanner\profiles\`,
+ * gère l'écran d'onboarding neutre (0 profil), le sélecteur de profils existants,
+ * la création, le renommage et la suppression de profils dans les Réglages.
  */
 (function (root) {
   "use strict";
@@ -22,9 +23,9 @@
 
   const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 
-  const DEFAULT_PROFILES = [];
-
   let _hooks = {};
+  let _selectedOnboardGeo = null;
+  let _modalMode = "create"; // "picker" | "create" | "edit"
 
   function configure(hooks = {}) {
     _hooks = { ..._hooks, ...hooks };
@@ -32,34 +33,30 @@
 
   function getAvailableProfiles(availableProfiles = null) {
     const src = availableProfiles !== null ? availableProfiles : state.availableProfiles;
-    return Array.isArray(src) && src.length > 0 ? src : DEFAULT_PROFILES;
+    return Array.isArray(src) ? src : [];
   }
 
   /**
-   * Calcule le modèle d'affichage pur des règles domicile / trajets / bruit pour un profil donné.
+   * Calcule le modèle d'affichage pur des règles domicile / trajets / bruit pour la configuration active.
    */
-  function computeTransportSummaryViewModel(config, profileUi) {
+  function computeTransportSummaryViewModel(config, _profileUi) {
     const t = (config && config.transport) || {};
     const c = (config && config.constraints) || {};
-    const ui = profileUi || {};
-    const isMatteo = ui.profile_id === "matteo";
-    const homeAddr = t.home_address || "Non configurée (Réglages → Transports)";
+    const packActive = Boolean(state.campusPackActive);
+    const homeAddr = t.home_address || t.home_city || "Non configurée (Réglages → Transports)";
     const stopName = t.nearest_tram_stop || "Arrêt proche";
-    const walkToStop = t.walk_to_tram_minutes ?? 9;
-    const rideMin = t.tram_ride_minutes ?? 9;
-    const campusWalk = t.campus_walk_minutes ?? 4;
-    const commuteMode = t.commute_mode || "tram";
+    const walkToStop = t.walk_to_tram_minutes ?? 5;
+    const rideMin = t.tram_ride_minutes ?? 10;
+    const campusWalk = t.campus_walk_minutes ?? 5;
+    const commuteMode = t.commute_mode || "transit";
     const walkByDest = t.walk_minutes_by_destination || {};
-    const walkCarpeaux = walkByDest.carpeaux ?? 8;
-    const walkClaudin = walkByDest.claudin_lejeune ?? 15;
+    const defaultWalkMin = walkByDest.default ?? c.commute_minutes ?? 15;
     const totalDoor = walkToStop + rideMin + campusWalk;
     const shortHome = homeAddr.split(",")[0].trim() || homeAddr;
 
     let commutePillText;
-    if (isMatteo || commuteMode === "auto") {
-      commutePillText = `Carpeaux : ${walkCarpeaux} min à pied · Claudin Lejeune : ${walkClaudin} min à pied · Tram ${stopName} à ${walkToStop} min`;
-    } else if (commuteMode === "walk") {
-      commutePillText = `À pied (${walkCarpeaux} min estimé)`;
+    if (commuteMode === "walk") {
+      commutePillText = `À pied (${defaultWalkMin} min estimé)`;
     } else if (commuteMode === "bike") {
       commutePillText = `À vélo (${c.commute_minutes || 12} min estimé)`;
     } else if (commuteMode === "car") {
@@ -68,9 +65,8 @@
       commutePillText = `${totalDoor} min porte-à-porte (${walkToStop}m + ${rideMin}m + ${campusWalk}m)`;
     }
 
-    const isWalkOrAuto = isMatteo || commuteMode === "auto" || commuteMode === "walk";
+    const isWalkOrAuto = commuteMode === "auto" || commuteMode === "walk";
     return {
-      isMatteo,
       homeAddr,
       shortHome,
       stopName,
@@ -78,15 +74,14 @@
       rideMin,
       campusWalk,
       commuteMode,
-      walkCarpeaux,
-      walkClaudin,
+      defaultWalkMin,
       totalDoor,
       commutePillText,
       noisyStart: c.noisy_task_start || "09:00",
       noisyEnd: c.noisy_task_end || "20:00",
       isWalkOrAuto,
-      showDestModesRow: commuteMode === "auto",
-      showTrainStationMargin: isMatteo,
+      showDestModesRow: packActive && commuteMode === "auto",
+      showTrainStationMargin: Boolean(t.main_train_route),
     };
   }
 
@@ -107,6 +102,7 @@
 
   function renderTransportSummary() {
     const vm = computeTransportSummaryViewModel(state.config, state.profileUi);
+    const destLabel = (state.config && state.config.school_or_workplace) || "Destination";
 
     if ($("home-address-pill")) $("home-address-pill").textContent = vm.homeAddr;
     if ($("home-commute-pill")) $("home-commute-pill").textContent = vm.commutePillText;
@@ -122,30 +118,14 @@
       $("transit-step-stop").innerHTML = `Arrêt ${escapeHtml(vm.stopName)} <strong>(${escapeHtml(vm.walkToStop)} min à pied)</strong>`;
     }
     if ($("transit-step-ride")) {
-      $("transit-step-ride").innerHTML = vm.isWalkOrAuto
-        ? `À pied : Carpeaux <strong>(${escapeHtml(vm.walkCarpeaux)} min)</strong> · Claudin Lejeune <strong>(${escapeHtml(vm.walkClaudin)} min)</strong>`
-        : `Tram T1 / T2 <strong>(${escapeHtml(vm.rideMin)} min)</strong>`;
+      $("transit-step-ride").innerHTML = vm.commuteMode === "walk"
+        ? `À pied <strong>(${escapeHtml(vm.defaultWalkMin)} min)</strong>`
+        : `Transport <strong>(${escapeHtml(vm.rideMin)} min)</strong>`;
     }
     if ($("transit-step-campus")) {
-      $("transit-step-campus").innerHTML = vm.isWalkOrAuto
-        ? `ou Tram T1 / T2 depuis ${escapeHtml(vm.stopName)} <strong>(${escapeHtml(vm.rideMin)} min)</strong>`
-        : `Campus Mont Houy INSA <strong>(${escapeHtml(vm.campusWalk)} min)</strong>`;
+      $("transit-step-campus").innerHTML = `${escapeHtml(destLabel)} <strong>(${escapeHtml(vm.campusWalk)} min)</strong>`;
     }
 
-    const selClaudin = $("sel-mode-claudin");
-    if (selClaudin) {
-      const walkOpt = selClaudin.querySelector('option[value="walk"]');
-      const tramOpt = selClaudin.querySelector('option[value="tram"]');
-      if (walkOpt) walkOpt.textContent = `À pied (${vm.walkClaudin} min)`;
-      if (tramOpt) tramOpt.textContent = `En tram depuis ${vm.stopName} (T1 / T2)`;
-    }
-    const selCarpeaux = $("sel-mode-carpeaux");
-    if (selCarpeaux) {
-      const walkOpt = selCarpeaux.querySelector('option[value="walk"]');
-      const tramOpt = selCarpeaux.querySelector('option[value="tram"]');
-      if (walkOpt) walkOpt.textContent = `À pied (${vm.walkCarpeaux} min)`;
-      if (tramOpt) tramOpt.textContent = `En tram depuis ${vm.stopName} (T1 / T2)`;
-    }
     if ($("transport-dest-modes-row")) {
       $("transport-dest-modes-row").classList.toggle("hidden", !vm.showDestModesRow);
     }
@@ -154,40 +134,167 @@
     }
   }
 
-  function renderProfilePickerModal() {
-    // Onboarding universel : plus de sélecteur figé à 2 profils
+  function _applyInitPayloadToState(initData) {
+    state.config = initData.config;
+    state.profileUi = initData.profile_ui || null;
+    state.availableProfiles = Array.isArray(initData.available_profiles)
+      ? initData.available_profiles
+      : state.availableProfiles;
+    state.campusPackActive = Boolean(initData.campus_pack_active);
+    state.themePresets = initData.theme_presets || state.themePresets;
+    state.googleConnected = Boolean(initData.google_connected);
+    state.googleEmail = initData.google_email || null;
+    state.calendars = initData.calendars || [];
+
+    if (_hooks.populateSettingsForm && state.config) _hooks.populateSettingsForm(state.config);
+    if (initData.agenda && _hooks.applyAgendaPayload) {
+      _hooks.applyAgendaPayload(initData.agenda);
+    }
+    applyProfileUi();
+    if (_hooks.renderTasksList) _hooks.renderTasksList();
+    if (_hooks.renderProposalsList) _hooks.renderProposalsList();
+    if (_hooks.renderGroceryQuickAdds) _hooks.renderGroceryQuickAdds();
+    if (_hooks.renderGroceryPlan) _hooks.renderGroceryPlan();
+    if (_hooks.renderRoutinesPanel) _hooks.renderRoutinesPanel();
+    if (_hooks.renderOverviewPanel) _hooks.renderOverviewPanel();
+    if (_hooks.renderSidebarStatus) _hooks.renderSidebarStatus();
   }
 
-  let _selectedOnboardGeo = null;
+  function renderSettingsProfilesList() {
+    const container = $("settings-profiles-list");
+    if (!container) return;
+    const profiles = getAvailableProfiles();
+    const activeId = (state.config && state.config.profile_id) || "";
+    if (profiles.length === 0) {
+      container.innerHTML = `<p class="hint-text">Aucun profil enregistré pour le moment.</p>`;
+      return;
+    }
+    container.innerHTML = profiles
+      .map((p) => {
+        const isActive = p.id === activeId;
+        return `
+          <div class="profile-manager-row ${isActive ? "is-active" : ""}" data-profile-id="${escapeHtml(p.id)}">
+            <div class="profile-manager-meta">
+              <div class="profile-manager-name">
+                <strong>${escapeHtml(p.label || p.id)}</strong>
+                ${isActive ? `<span class="pill pill-ai">Actif</span>` : ""}
+              </div>
+              <div class="hint-text" style="margin: 2px 0 0;">${escapeHtml(p.subtitle || "Profil local")}</div>
+            </div>
+            <div class="btn-group">
+              ${!isActive ? `<button class="btn btn-secondary btn-sm" type="button" data-prof-action="switch" data-prof-id="${escapeHtml(p.id)}">Ouvrir</button>` : ""}
+              <button class="btn btn-ghost btn-sm" type="button" data-prof-action="rename" data-prof-id="${escapeHtml(p.id)}" data-prof-label="${escapeHtml(p.label || p.id)}">Renommer</button>
+              <button class="btn btn-danger-soft btn-sm" type="button" data-prof-action="delete" data-prof-id="${escapeHtml(p.id)}" data-prof-label="${escapeHtml(p.label || p.id)}">Supprimer</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
 
-  function openProfilePickerModal(allowClose = true) {
+  function renderProfilePickerModal() {
+    const pickerPane = $("profile-picker-pane");
+    const formEl = $("onboarding-form");
+    const grid = $("profile-picker-grid");
+    const titleEl = $("profile-launch-title");
+    const subEl = $("profile-launch-subtitle");
+    const backBtn = $("btn-onboard-back-picker");
+    const submitLabel = $("onboarding-btn-label");
+    if (!pickerPane || !formEl) return;
+
+    const profiles = getAvailableProfiles();
+    const activeId = (state.config && state.config.profile_id) || "";
+
+    if (_modalMode === "picker" && profiles.length > 0) {
+      pickerPane.classList.remove("hidden");
+      formEl.classList.add("hidden");
+      if (titleEl) titleEl.textContent = "Choisir un profil";
+      if (subEl) subEl.textContent = "Sélectionne un profil local ou crées-en un nouveau.";
+      if (grid) {
+        grid.innerHTML = profiles
+          .map((p) => {
+            const isActive = p.id === activeId;
+            return `
+              <button
+                class="profile-choice-btn ${isActive ? "is-active" : ""}"
+                type="button"
+                data-pick-profile="${escapeHtml(p.id)}"
+                ${state.isSwitchingProfile ? "disabled" : ""}
+              >
+                <span class="profile-choice-name">${escapeHtml(p.label || p.id)}</span>
+                <span class="profile-choice-sub">${escapeHtml(p.subtitle || "Profil local")}</span>
+              </button>
+            `;
+          })
+          .join("");
+      }
+      return;
+    }
+
+    pickerPane.classList.add("hidden");
+    formEl.classList.remove("hidden");
+    if (backBtn) backBtn.classList.toggle("hidden", profiles.length === 0 || _modalMode === "edit");
+    if (_modalMode === "edit") {
+      if (titleEl) titleEl.textContent = "Modifier mon profil";
+      if (subEl) subEl.textContent = "Met à jour tes informations locales (jamais partagées).";
+      if (submitLabel) submitLabel.textContent = "Enregistrer le profil";
+    } else {
+      if (titleEl) titleEl.textContent = profiles.length === 0 ? "Bienvenue sur SmartPlanner" : "Créer un profil";
+      if (subEl) subEl.textContent = "Crée un profil local isolé (stocké uniquement sur cet ordinateur).";
+      if (submitLabel) submitLabel.textContent = "Créer mon profil";
+    }
+  }
+
+  function openProfilePickerModal(allowClose = true, mode = null) {
     const bd = $("profile-launch-backdrop");
     if (!bd) return;
-    const cfg = state.config || {};
-    const ident = cfg.user_identity || {};
-    const t = cfg.transport || {};
-    if ($("input-onboard-firstname")) {
-      $("input-onboard-firstname").value = cfg.profile_label || ident.first_name || "";
+    const profiles = getAvailableProfiles();
+    if (mode === "create" || mode === "edit" || mode === "picker") {
+      _modalMode = mode;
+    } else {
+      _modalMode = profiles.length > 0 ? "picker" : "create";
     }
-    if ($("input-onboard-address")) {
-      $("input-onboard-address").value = t.home_address || "";
+
+    if (_modalMode === "edit") {
+      const cfg = state.config || {};
+      const ident = cfg.user_identity || {};
+      const t = cfg.transport || {};
+      const c = cfg.constraints || {};
+      if ($("input-onboard-firstname")) {
+        $("input-onboard-firstname").value = cfg.profile_label || ident.first_name || "";
+      }
+      if ($("input-onboard-address")) {
+        $("input-onboard-address").value = t.home_address || t.home_city || "";
+      }
+      if ($("input-onboard-school")) {
+        $("input-onboard-school").value = cfg.school_or_workplace || "";
+      }
+      if ($("sel-onboard-commute-mode")) {
+        const m = t.commute_mode === "tram" || t.commute_mode === "auto" ? "transit" : (t.commute_mode || "transit");
+        $("sel-onboard-commute-mode").value = m;
+      }
+      if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = c.sleep_start || "23:30";
+      if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = c.sleep_end || "07:30";
+      _selectedOnboardGeo = t.home_lat != null && t.home_lon != null
+        ? { label: t.home_address || "", lat: t.home_lat, lon: t.home_lon, city: t.home_city || "", postcode: t.home_postcode || "" }
+        : null;
+    } else if (_modalMode === "create") {
+      if ($("input-onboard-firstname")) $("input-onboard-firstname").value = "";
+      if ($("input-onboard-address")) $("input-onboard-address").value = "";
+      if ($("input-onboard-school")) $("input-onboard-school").value = "";
+      if ($("sel-onboard-commute-mode")) $("sel-onboard-commute-mode").value = "transit";
+      if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = "23:30";
+      if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = "07:30";
+      _selectedOnboardGeo = null;
     }
-    if ($("input-onboard-school")) {
-      $("input-onboard-school").value = cfg.school_or_workplace || "";
-    }
-    if ($("sel-onboard-commute-mode")) {
-      const mode = t.commute_mode === "tram" || t.commute_mode === "auto" ? "transit" : (t.commute_mode || "transit");
-      $("sel-onboard-commute-mode").value = mode;
-    }
-    if ($("chk-onboard-campus-pack")) {
-      $("chk-onboard-campus-pack").checked = t.campus_pack === "insa_hdf_valenciennes";
-    }
-    _selectedOnboardGeo = t.home_lat != null && t.home_lon != null
-      ? { label: t.home_address || "", lat: t.home_lat, lon: t.home_lon, city: t.home_city || "", postcode: t.home_postcode || "" }
-      : null;
+
     const closeBtn = $("btn-profile-modal-close");
     if (closeBtn) closeBtn.classList.toggle("hidden", !allowClose);
+    renderProfilePickerModal();
     bd.classList.remove("hidden");
+    if (_modalMode !== "picker" && $("input-onboard-firstname")) {
+      $("input-onboard-firstname").focus();
+    }
   }
 
   function setSelectedOnboardGeo(geo) {
@@ -198,12 +305,14 @@
     if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
     const firstName = ($("input-onboard-firstname") && $("input-onboard-firstname").value.trim()) || "";
     if (!firstName) {
-      showToast("Renseigne ton prénom pour créer ton profil.", "warn");
+      showToast("Renseigne un nom pour créer ton profil.", "warn");
       return;
     }
     const address = ($("input-onboard-address") && $("input-onboard-address").value.trim()) || "";
     const school = ($("input-onboard-school") && $("input-onboard-school").value.trim()) || "";
     const commuteMode = ($("sel-onboard-commute-mode") && $("sel-onboard-commute-mode").value) || "transit";
+    const sleepStart = ($("sel-onboard-sleep-start") && $("sel-onboard-sleep-start").value) || "23:30";
+    const sleepEnd = ($("sel-onboard-sleep-end") && $("sel-onboard-sleep-end").value) || "07:30";
 
     const btn = $("btn-complete-onboarding");
     const spinner = $("onboarding-spinner");
@@ -212,11 +321,13 @@
 
     try {
       const payload = {
+        name: firstName,
         first_name: firstName,
         address,
         school_or_workplace: school,
         commute_mode: commuteMode,
-        enable_campus_pack: Boolean($("chk-onboard-campus-pack") && $("chk-onboard-campus-pack").checked),
+        sleep_start: sleepStart,
+        sleep_end: sleepEnd,
       };
       if (_selectedOnboardGeo && _selectedOnboardGeo.label === address) {
         payload.lat = _selectedOnboardGeo.lat;
@@ -224,14 +335,25 @@
         payload.city = _selectedOnboardGeo.city || "";
         payload.postcode = _selectedOnboardGeo.postcode || "";
       }
-      const data = await callApi("complete_onboarding", payload);
-      if (data.config) state.config = data.config;
-      if (data.profile_ui) state.profileUi = data.profile_ui;
-      if (_hooks.populateSettingsForm && state.config) _hooks.populateSettingsForm(state.config);
-      if (data.agenda && _hooks.applyAgendaPayload) _hooks.applyAgendaPayload(data.agenda);
-      applyProfileUi();
-      closeProfilePickerModal();
-      showToast(`Bienvenue ${firstName} ! Profil local enregistré.`, "success", 3600);
+
+      if (_modalMode === "create") {
+        const initData = await callApi("create_profile", payload);
+        resetProfileScopedState(state);
+        _applyInitPayloadToState(initData);
+        closeProfilePickerModal();
+        showToast(`Profil « ${firstName} » créé et activé !`, "success", 3600);
+      } else {
+        const data = await callApi("complete_onboarding", payload);
+        if (data.config) state.config = data.config;
+        if (data.profile_ui) state.profileUi = data.profile_ui;
+        if (Array.isArray(data.available_profiles)) state.availableProfiles = data.available_profiles;
+        if (typeof data.campus_pack_active === "boolean") state.campusPackActive = data.campus_pack_active;
+        if (_hooks.populateSettingsForm && state.config) _hooks.populateSettingsForm(state.config);
+        if (data.agenda && _hooks.applyAgendaPayload) _hooks.applyAgendaPayload(data.agenda);
+        applyProfileUi();
+        closeProfilePickerModal();
+        showToast(`Profil « ${firstName} » enregistré.`, "success", 3200);
+      }
     } catch (err) {
       showToast(err.message, "error", 5500);
     } finally {
@@ -341,10 +463,6 @@
       }
     }
 
-    const recPreset = ui.recurring_preset || null;
-    if ($("btn-settings-quick-louanne") && recPreset && recPreset.button_label) {
-      $("btn-settings-quick-louanne").textContent = recPreset.button_label;
-    }
     if ($("settings-recurring-desc") && ui.recurring_desc) {
       $("settings-recurring-desc").textContent = ui.recurring_desc;
     }
@@ -372,20 +490,21 @@
     if ($("appt-provider-input") && ui.appointment_provider_placeholder) {
       $("appt-provider-input").placeholder = ui.appointment_provider_placeholder;
     }
-    if ($("btn-preset-estheticienne")) {
-      $("btn-preset-estheticienne").classList.toggle("hidden", ui.show_estheticienne_preset === false);
-    }
     if ($("settings-apple-cal-hint") && ui.apple_calendar_hint) {
       $("settings-apple-cal-hint").textContent = ui.apple_calendar_hint;
     }
     renderTransportSummary();
+    renderSettingsProfilesList();
     if (_hooks.renderProactiveAppointments) _hooks.renderProactiveAppointments();
     renderProfilePickerModal();
   }
 
   async function handleSwitchProfile(profileId) {
     if (state.isSwitchingProfile) return;
-    const currentId = (state.profileUi && state.profileUi.profile_id) || "default";
+    const currentId = (state.config && state.config.profile_id) || "";
+    if (profileId === currentId && !($("profile-launch-backdrop") && !$("profile-launch-backdrop").classList.contains("hidden"))) {
+      return;
+    }
     if (profileId === currentId) {
       closeProfilePickerModal();
       return;
@@ -395,30 +514,10 @@
     try {
       const initData = await callApi("switch_profile", profileId);
       resetProfileScopedState(state);
-
-      state.config = initData.config;
-      state.profileUi = initData.profile_ui || null;
-      state.availableProfiles = initData.available_profiles || state.availableProfiles;
-      state.themePresets = initData.theme_presets || state.themePresets;
-      state.googleConnected = Boolean(initData.google_connected);
-      state.googleEmail = initData.google_email || null;
-      state.calendars = initData.calendars || [];
-
-      if (_hooks.populateSettingsForm) _hooks.populateSettingsForm(state.config);
-      if (initData.agenda && _hooks.applyAgendaPayload) {
-        _hooks.applyAgendaPayload(initData.agenda);
-      }
-      applyProfileUi();
-      if (_hooks.renderTasksList) _hooks.renderTasksList();
-      if (_hooks.renderProposalsList) _hooks.renderProposalsList();
-      if (_hooks.renderGroceryQuickAdds) _hooks.renderGroceryQuickAdds();
-      if (_hooks.renderGroceryPlan) _hooks.renderGroceryPlan();
-      if (_hooks.renderRoutinesPanel) _hooks.renderRoutinesPanel();
-      if (_hooks.renderOverviewPanel) _hooks.renderOverviewPanel();
-      if (_hooks.renderSidebarStatus) _hooks.renderSidebarStatus();
+      _applyInitPayloadToState(initData);
       closeProfilePickerModal();
 
-      const lbl = (state.profileUi && state.profileUi.profile_label) || profileId;
+      const lbl = (state.config && state.config.profile_label) || (state.profileUi && state.profileUi.profile_label) || profileId;
       showToast(`Profil « ${lbl} » chargé (données isolées).`, "success", 3200);
 
       if (initData.sync_pending) {
@@ -438,6 +537,48 @@
     } finally {
       state.isSwitchingProfile = false;
       renderProfilePickerModal();
+    }
+  }
+
+  async function handleRenameProfile(profileId, currentLabel) {
+    const newName = typeof window !== "undefined" && typeof window.prompt === "function"
+      ? window.prompt("Nouveau nom du profil :", currentLabel || "")
+      : null;
+    if (!newName || !newName.trim() || newName.trim() === currentLabel) return;
+    try {
+      const data = await callApi("rename_profile", profileId, newName.trim());
+      if (data.config) state.config = data.config;
+      if (data.profile_ui) state.profileUi = data.profile_ui;
+      if (Array.isArray(data.available_profiles)) state.availableProfiles = data.available_profiles;
+      if (_hooks.populateSettingsForm && state.config) _hooks.populateSettingsForm(state.config);
+      applyProfileUi();
+      showToast(`Profil renommé en « ${newName.trim()} ».`, "success", 2800);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
+    }
+  }
+
+  async function handleDeleteProfile(profileId, label) {
+    const confirmed = typeof window !== "undefined" && typeof window.confirm === "function"
+      ? window.confirm(`Supprimer définitivement le profil « ${label || profileId} » et ses données locales ?`)
+      : false;
+    if (!confirmed) return;
+    try {
+      const data = await callApi("delete_profile", profileId);
+      if (data.config) {
+        resetProfileScopedState(state);
+        _applyInitPayloadToState(data);
+        if (data.needs_onboarding) {
+          openProfilePickerModal(false, "create");
+        }
+      } else if (Array.isArray(data.available_profiles)) {
+        state.availableProfiles = data.available_profiles;
+        renderSettingsProfilesList();
+        renderProfilePickerModal();
+      }
+      showToast(`Profil « ${label || profileId} » supprimé.`, "info", 3000);
+    } catch (err) {
+      showToast(err.message, "error", 5000);
     }
   }
 
@@ -467,6 +608,7 @@
     computeTransportSummaryViewModel,
     selectIdealFlexibleSlot,
     renderTransportSummary,
+    renderSettingsProfilesList,
     applyProfileUi,
     renderProfilePickerModal,
     openProfilePickerModal,
@@ -474,6 +616,8 @@
     setSelectedOnboardGeo,
     handleCompleteOnboarding,
     handleSwitchProfile,
+    handleRenameProfile,
+    handleDeleteProfile,
     handlePickFlexibleActivity,
   };
 

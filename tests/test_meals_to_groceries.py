@@ -10,8 +10,8 @@ from unittest.mock import MagicMock
 from src.config_manager import ConfigManager
 from src.models import (
     GroceryItemInput,
+    GroceryStore,
     MealPlanEntry,
-    default_valenciennes_stores,
 )
 from src.services.gemini_service import (
     GeminiSchedulerService,
@@ -112,7 +112,13 @@ def test_meals_to_groceries_extracts_categorized_store_items_and_merges_duplicat
         MealPlanEntry(dish_name="Quiche lorraine", meal_type="dinner", servings=4),
     ]
 
-    proposal = gemini.meals_to_groceries(meals, available_stores=default_valenciennes_stores())
+    sample_stores = [
+        GroceryStore(name="Otera"),
+        GroceryStore(name="Picard"),
+        GroceryStore(name="E.Leclerc Express"),
+        GroceryStore(name="Auchan"),
+    ]
+    proposal = gemini.meals_to_groceries(meals, available_stores=sample_stores)
 
     # Les 2 entrées "Crème fraîche" (200 ml + 200 ml) sont fusionnées en 400 ml !
     assert len(proposal.ingredients) == 5
@@ -191,7 +197,7 @@ def test_bridge_meal_plan_preview_and_apply_merges_with_existing_groceries(tmp_p
 
     rice_prev = next(it for it in preview_items if it["name"] == "Riz basmati")
     assert rice_prev["will_merge"] is False
-    assert rice_prev["store"] == "E.Leclerc Express"
+    assert rice_prev["store"] == "Supermarché"
 
     # 2. Confirmation et fusion dans la liste de courses persistée
     apply_resp = bridge.apply_meal_groceries(preview_items)
@@ -204,7 +210,7 @@ def test_bridge_meal_plan_preview_and_apply_merges_with_existing_groceries(tmp_p
     assert reloaded.meal_plan[0].dish_name == "Poulet curry riz"
     by_name = {it.name: it for it in reloaded.grocery_items}
     assert by_name["Blancs de poulet"].quantity == "1 kg"
-    assert by_name["Riz basmati"].store == "E.Leclerc Express"
+    assert by_name["Riz basmati"].store == "Supermarché"
     assert by_name["Riz basmati"].quantity == "500 g"
 
 
@@ -222,7 +228,13 @@ def test_meals_to_groceries_local_fallback_on_402_or_429() -> None:
         MealPlanEntry(dish_name="Poêlée de légumes & steaks hachés", meal_type="lunch", servings=2),
     ]
 
-    proposal = gemini.meals_to_groceries(meals, available_stores=default_valenciennes_stores())
+    sample_stores = [
+        GroceryStore(name="Otera"),
+        GroceryStore(name="Picard"),
+        GroceryStore(name="E.Leclerc Express"),
+        GroceryStore(name="Auchan"),
+    ]
+    proposal = gemini.meals_to_groceries(meals, available_stores=sample_stores)
     assert len(proposal.ingredients) >= 4
     assert "hors-ligne" in proposal.summary.lower() or "local" in proposal.summary.lower()
     stores_used = {ing.store for ing in proposal.ingredients}

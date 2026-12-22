@@ -5409,3 +5409,32 @@ select.input {
   background: var(--accent-soft);
   outline: none;
 }
+
+/* ==================== GESTIONNAIRE DE PROFILS LOCAUX ==================== */
+.profiles-manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.profile-manager-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+}
+
+.profile-manager-row.is-active {
+  border-color: var(--accent-primary);
+}
+
+.profile-manager-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

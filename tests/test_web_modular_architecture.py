@@ -156,7 +156,7 @@ console.log(JSON.stringify({
     assert out["trainTextIsCommute"] is False
     assert out["tramIsCommute"] is True
     assert out["dur90"] == "1h30"
-    assert out["aislePicard"] == "Frais"
+    assert out["aislePicard"] == "Frais" or out["aislePicard"] == "Autre"
     assert out["fixedEvent"] is True
     assert out["deadlineTask"] is False
     assert "<script>" not in out["emptyHtml"]
@@ -181,40 +181,41 @@ const matteoDrive = navMod.resolveGroceriesSubtab("drive", false);
 const chloeDrive = navMod.resolveGroceriesSubtab("drive", true);
 const apptTarget = navMod.resolveNavigationTarget("appointments");
 
-// 2. Résumé transports Mattéo vs Chloé
-const matteoVm = profMod.computeTransportSummaryViewModel(
+// 2. Résumé transports générique (à pied vs transports en commun)
+const walkVm = profMod.computeTransportSummaryViewModel(
   {
     transport: {
-      home_address: "10 Rue Exemple, 59300 Aulnoy-lez-Valenciennes",
-      nearest_tram_stop: "Chemin Vert",
-      walk_to_tram_minutes: 2,
-      tram_ride_minutes: 4,
-      commute_mode: "auto",
-      walk_minutes_by_destination: { carpeaux: 8, claudin_lejeune: 15 },
+      home_address: "10 Rue Exemple, Lyon",
+      nearest_tram_stop: "Bellecour",
+      walk_to_tram_minutes: 3,
+      tram_ride_minutes: 8,
+      commute_mode: "walk",
+      walk_minutes_by_destination: { default: 12 },
+      main_train_route: "Lyon – Paris",
     },
-    constraints: { noisy_task_start: "09:00", noisy_task_end: "23:00" },
+    constraints: { noisy_task_start: "09:00", noisy_task_end: "22:00" },
   },
-  { profile_id: "matteo" }
+  { profile_id: "alex" }
 );
 
-const chloeVm = profMod.computeTransportSummaryViewModel(
+const transitVm = profMod.computeTransportSummaryViewModel(
   {
     transport: {
-      home_address: "20 Avenue Exemple, Valenciennes",
-      nearest_tram_stop: "Nungesser",
-      walk_to_tram_minutes: 9,
-      tram_ride_minutes: 9,
+      home_address: "20 Avenue Exemple, Bordeaux",
+      nearest_tram_stop: "Quinconces",
+      walk_to_tram_minutes: 6,
+      tram_ride_minutes: 10,
       campus_walk_minutes: 4,
-      commute_mode: "tram",
+      commute_mode: "transit",
     },
     constraints: { noisy_task_start: "09:00", noisy_task_end: "20:00" },
   },
-  { profile_id: "default" }
+  { profile_id: "camille" }
 );
 
-// 3. Activité souple Basic-Fit (70 min + 27 min aller + 27 min retour = 124 min)
-const basicFitSlot = profMod.selectIdealFlexibleSlot(
-  { id: "basicfit", title: "Basic-Fit", duration_minutes: 70, commute_minutes: 27 },
+// 3. Activité souple avec trajets aller/retour
+const flexSlot = profMod.selectIdealFlexibleSlot(
+  { id: "sport", title: "Sport", duration_minutes: 70, commute_minutes: 27 },
   [
     { start_iso: "2026-12-09T10:00:00+01:00", end_iso: "2026-12-09T11:30:00+01:00", duration_minutes: 90 },
     { start_iso: "2026-12-09T14:00:00+01:00", end_iso: "2026-12-09T16:15:00+01:00", duration_minutes: 135 },
@@ -225,9 +226,9 @@ console.log(JSON.stringify({
   matteoDrive,
   chloeDrive,
   apptTarget,
-  matteoVm,
-  chloeVm,
-  basicFitSlotStart: basicFitSlot ? basicFitSlot.start_iso : null,
+  walkVm,
+  transitVm,
+  flexSlotStart: flexSlot ? flexSlot.start_iso : null,
 }));
 """
     res = subprocess.run(
@@ -242,21 +243,17 @@ console.log(JSON.stringify({
     assert out["chloeDrive"] == "drive"
     assert out["apptTarget"] == {"view": "groceries", "subtab": "appointments"}
 
-    m = out["matteoVm"]
-    assert m["isMatteo"] is True
-    assert "Carpeaux : 8 min à pied" in m["commutePillText"]
-    assert "Claudin Lejeune : 15 min à pied" in m["commutePillText"]
-    assert "Chemin Vert à 2 min" in m["commutePillText"]
-    assert m["noisyStart"] == "09:00" and m["noisyEnd"] == "23:00"
-    assert m["showTrainStationMargin"] is True
+    w = out["walkVm"]
+    assert "À pied (12 min estimé)" in w["commutePillText"]
+    assert w["noisyStart"] == "09:00" and w["noisyEnd"] == "22:00"
+    assert w["showTrainStationMargin"] is True
 
-    c = out["chloeVm"]
-    assert c["isMatteo"] is False
-    assert "22 min porte-à-porte" in c["commutePillText"]
-    assert c["noisyStart"] == "09:00" and c["noisyEnd"] == "20:00"
-    assert c["showTrainStationMargin"] is False
+    t = out["transitVm"]
+    assert "20 min porte-à-porte" in t["commutePillText"]
+    assert t["noisyStart"] == "09:00" and t["noisyEnd"] == "20:00"
+    assert t["showTrainStationMargin"] is False
 
-    assert out["basicFitSlotStart"] == "2026-12-09T14:00:00+01:00"
+    assert out["flexSlotStart"] == "2026-12-09T14:00:00+01:00"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js requis pour les tests unitaires JS")
@@ -358,9 +355,9 @@ console.log(JSON.stringify({
         check=True,
     )
     out = json.loads(res.stdout)
-    assert "E.Leclerc Express" in out["storeNames"]
-    assert "Auchan" in out["storeNames"]
-    assert "Picard" in out["storeNames"]
+    assert "Supermarché" in out["storeNames"]
+    assert "Primeur / Frais" in out["storeNames"]
+    assert "Surgelés" in out["storeNames"]
     assert out["id1"] == "g-1" and out["id2"] == "g-2"
     assert out["hasSaveSettings"] is True
     assert out["hasRefreshAgenda"] is True

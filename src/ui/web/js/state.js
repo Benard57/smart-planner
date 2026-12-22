@@ -61,6 +61,7 @@
       weekDrawerUserToggled: false,
       profileUi: null,
       availableProfiles: [],
+      campusPackActive: false,
       isSwitchingProfile: false,
       config: null,
       googleConnected: false,
@@ -134,7 +135,7 @@
 
   /**
    * Réinitialise les données liées au profil actif lors d'un basculement
-   * (garantit l'isolation stricte entre « matteo » et « default » / Chloé).
+   * (garantit l'isolation stricte entre profils locaux).
    */
   function resetProfileScopedState(targetState) {
     if (!targetState) return targetState;

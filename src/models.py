@@ -138,20 +138,7 @@ DEFAULT_PARTY_KEYWORDS: list[str] = [
     "tonus",
 ]
 
-DEFAULT_UPHF_CAMPUSES: list[str] = [
-    "Campus Mont Houy",
-    "Mont Houy",
-    "INSA Hauts-de-France",
-    "Claudin Le Jeune 1",
-    "Claudin Le Jeune 2",
-    "Claudin Le Jeune 3",
-    "Abel de Pujol 1",
-    "Abel de Pujol 2",
-    "Abel de Pujol 3",
-    "Carpeaux",
-    "Mabuse",
-    "Louise d'Épinay",
-]
+DEFAULT_UPHF_CAMPUSES: list[str] = []
 
 
 def normalize_hhmm(value: str) -> str:
@@ -540,7 +527,7 @@ def classify_grocery_aisle(name: str, store: str = "") -> GroceryAisle:
         "pain frais",
         "baguette",
     )
-    if any(k in low for k in frais_kw) or "otera" in st or "picard" in st:
+    if any(k in low for k in frais_kw) or "primeur" in st or "surgel" in st or "boucherie" in st:
         return "Frais"
 
     epicerie_kw = (
@@ -911,13 +898,13 @@ class TransportConfig(BaseModel):
     home_address: str = ""
     home_city: str = ""
     home_postcode: str = ""
-    tram_line: str = "T1"
+    tram_line: str = ""
     nearest_tram_stop: str = ""
     campus_stop: str = ""
-    walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 9
-    campus_walk_minutes: Annotated[int, Field(ge=0, le=60)] = 4
-    tram_ride_minutes: Annotated[int, Field(ge=1, le=60)] = 9
-    commute_mode: Literal["transit", "walk", "bike", "car", "tram", "auto"] = "tram"
+    walk_to_tram_minutes: Annotated[int, Field(ge=0, le=60)] = 5
+    campus_walk_minutes: Annotated[int, Field(ge=0, le=60)] = 5
+    tram_ride_minutes: Annotated[int, Field(ge=1, le=60)] = 10
+    commute_mode: Literal["transit", "walk", "bike", "car", "tram", "auto"] = "transit"
     destination_modes: dict[str, Literal["tram", "walk"]] = Field(default_factory=dict)
     walk_minutes_by_destination: dict[str, int] = Field(default_factory=dict)
     parents_home_address: str = ""
@@ -1001,7 +988,7 @@ class DynamicAnchorMode(str, Enum):
 
 
 class DynamicRecurringRule(BaseModel):
-    """Tâche récurrente dynamique qui suit la fin des cours (ex: cours particulier avec Louanne)."""
+    """Tâche récurrente dynamique qui suit la fin des cours ou une heure fixe."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     title: str = Field(..., min_length=1)
@@ -1079,7 +1066,7 @@ class DynamicRecurringRule(BaseModel):
 
 
 class GroceryStore(BaseModel):
-    """Magasin favori autour de Valenciennes pour les courses multi-magasins."""
+    """Magasin favori configuré localement pour les courses multi-magasins."""
 
     name: str = Field(..., min_length=1)
     area: str = ""
@@ -1100,55 +1087,17 @@ class GroceryStore(BaseModel):
         return value
 
 
-def default_valenciennes_stores() -> list[GroceryStore]:
-    """Magasins favoris par défaut sur l'axe Campus Mont Houy / Chemin Vert / Valenciennes."""
+def default_generic_stores() -> list[GroceryStore]:
+    """Magasins génériques neutres par défaut (modifiables dans les réglages)."""
     return [
-        GroceryStore(
-            name="Otera",
-            area="Aulnoy-lez-Valenciennes (Zone Mont Houy)",
-            lat=50.324,
-            lon=3.516,
-            avg_shop_minutes=15,
-        ),
-        GroceryStore(
-            name="Picard",
-            area="Zone Chemin Vert / Aulnoy-lez-Valenciennes (Arrêt Tram T1 Chemin Vert)",
-            lat=50.332,
-            lon=3.518,
-            avg_shop_minutes=10,
-        ),
-        GroceryStore(
-            name="E.Leclerc Express",
-            area="Aulnoy-lez-Valenciennes (Zone Chemin Vert, Arrêt Tram T1)",
-            lat=50.334,
-            lon=3.520,
-            avg_shop_minutes=15,
-        ),
-        GroceryStore(
-            name="Auchan",
-            area="Petite-Forêt (C.C. Aushopping)",
-            lat=50.371,
-            lon=3.479,
-            avg_shop_minutes=20,
-        ),
-        GroceryStore(
-            name="Carrefour City",
-            area="Valenciennes Centre (Place d'Armes)",
-            lat=50.357,
-            lon=3.523,
-            avg_shop_minutes=12,
-        ),
-        GroceryStore(
-            name="Lidl",
-            area="Valenciennes / Saint-Waast (Rue Ernest Macarez)",
-            lat=50.359,
-            lon=3.503,
-            avg_shop_minutes=15,
-        ),
+        GroceryStore(name="Supermarché", area="", avg_shop_minutes=15),
+        GroceryStore(name="Primeur / Frais", area="", avg_shop_minutes=12),
+        GroceryStore(name="Surgelés", area="", avg_shop_minutes=10),
+        GroceryStore(name="Pharmacie / Hygiène", area="", avg_shop_minutes=10),
     ]
 
 
-STORE_PRESETS: tuple[GroceryStore, ...] = tuple(default_valenciennes_stores())
+STORE_PRESETS: tuple[GroceryStore, ...] = tuple(default_generic_stores())
 
 
 class GroceryItemInput(BaseModel):
@@ -1214,7 +1163,7 @@ class MealGroceryIngredient(BaseModel):
 
     name: str = Field(..., min_length=1, description="Nom précis de l'ingrédient (ex: Blancs de poulet, Riz basmati).")
     quantity: str = Field(..., min_length=1, description="Quantité et unité précises (ex: 400 g, 6 œufs, 1 L, 2 boîtes).")
-    store: str = Field(..., min_length=1, description="Magasin favori le plus pertinent (Otera, Picard, E.Leclerc Express, Auchan…).")
+    store: str = Field(..., min_length=1, description="Magasin favori le plus pertinent parmi les magasins configurés.")
     aisle: str = Field(default="Épicerie", description="Rayon du magasin (Fruits & Légumes, Boucherie/Frais, Surgelés, Crèmerie, Épicerie).")
     from_meals: list[str] = Field(default_factory=list, description="Plats du menu utilisant cet ingrédient.")
 
@@ -1253,12 +1202,12 @@ class UserIdentity(BaseModel):
 
 
 class RecurringGroceryItem(BaseModel):
-    """Article de courses récurrent (Picnic / E.Leclerc Drive) avec fréquence."""
+    """Article de courses récurrent (Drive) avec fréquence."""
 
     id: str = Field(default_factory=lambda: uuid4().hex[:10])
     name: str = Field(..., min_length=1)
     quantity: str = "1"
-    store: str = "Picnic"
+    store: str = "Supermarché"
     frequency: Literal["weekly", "biweekly", "monthly"] = "weekly"
     enabled: bool = True
     aisle: str = ""
@@ -1484,7 +1433,7 @@ class MobileCaptureTriageResult(BaseModel):
     duration_minutes: int | None = Field(default=None, ge=5, le=480)
     due_date: str | None = None
     quantity: str = Field(default="", max_length=80)
-    store: str = Field(default="E.Leclerc Express", max_length=80)
+    store: str = Field(default="Supermarché", max_length=80)
     rationale: str = Field(default="", max_length=240)
 
     @field_validator("title")
@@ -1530,7 +1479,7 @@ class MobileInboxItem(BaseModel):
     duration_minutes: int | None = Field(default=None, ge=5, le=480)
     due_date: str | None = None
     quantity: str = Field(default="", max_length=80)
-    store: str = Field(default="E.Leclerc Express", max_length=80)
+    store: str = Field(default="Supermarché", max_length=80)
     rationale: str = Field(default="", max_length=240)
     inbox_event_id: str | None = None
     created_at_iso: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
@@ -1607,7 +1556,7 @@ class AppConfig(BaseModel):
     google_ics_sync_calendar_id: str = "primary"
     auto_sync_to_google: bool = True
     auto_sync_ics_to_google: bool = False
-    known_campuses: list[str] = Field(default_factory=lambda: list(DEFAULT_UPHF_CAMPUSES))
+    known_campuses: list[str] = Field(default_factory=list)
     gemini_api_key: str = ""
     gemini_api_key_overridden: bool = False
     gemini_model: str = "gemini-3.5-flash-lite"
@@ -1643,11 +1592,11 @@ class AppConfig(BaseModel):
     ui_theme: str = DEFAULT_UI_THEME
     theme_preset: str = DEFAULT_UI_THEME
     category_colors: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_CATEGORY_COLORS))
-    favorite_stores: list[GroceryStore] = Field(default_factory=default_valenciennes_stores)
+    favorite_stores: list[GroceryStore] = Field(default_factory=default_generic_stores)
     grocery_items: list[GroceryItemInput] = Field(default_factory=list)
     recurring_groceries: list[RecurringGroceryItem] = Field(default_factory=list)
     recurring_grocery_reminder_enabled: bool = True
-    last_drive_provider: str = "Picnic"
+    last_drive_provider: str = ""
     meal_plan: list[MealPlanEntry] = Field(default_factory=list)
     user_identity: UserIdentity = Field(default_factory=UserIdentity)
     appointment_requests: list[AppointmentRequest] = Field(default_factory=list)

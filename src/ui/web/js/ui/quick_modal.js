@@ -202,7 +202,7 @@
           </div>
           <div class="field">
             <label for="qm-mob-store">Magasin (courses)</label>
-            <input type="text" id="qm-mob-store" class="input" value="${escapeHtml(item.store || (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name) || (state.profileUi && state.profileUi.grocery_default_store) || "E.Leclerc Express")}" />
+            <input type="text" id="qm-mob-store" class="input" value="${escapeHtml(item.store || (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name) || (state.profileUi && state.profileUi.grocery_default_store) || "Supermarché")}" />
           </div>
         </div>
         <div class="quick-modal-footer">
@@ -221,7 +221,7 @@
         const defaultMobStore =
           (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name)
             || (state.profileUi && state.profileUi.grocery_default_store)
-            || "E.Leclerc Express";
+            || "Supermarché";
         const overrides = {
           kind: chosenKind,
           title: (q("#qm-mob-title").value || "").trim() || item.title,
@@ -594,7 +594,7 @@
         const defaultQuickStore =
           (state.favoriteStores && state.favoriteStores[0] && state.favoriteStores[0].name)
             || (state.profileUi && state.profileUi.grocery_default_store)
-            || "E.Leclerc Express";
+            || "Supermarché";
         const chosenAisle = q("#qm-groc-aisle").value || classifyGroceryAisle(cleanName, defaultQuickStore);
         state.groceryItems.push({
           id: nextGroceryId(),
@@ -616,21 +616,11 @@
     }
 
     if (kind === "recurring") {
-      const recPreset = (state.profileUi && state.profileUi.recurring_preset) || {
-        button_label: "+ Cours Complétude avec Louanne (Lun +30m)",
-        title: "Cours Complétude avec Louanne",
-        days_of_week: [0],
-        duration_minutes: 60,
-        anchor_mode: "after_last_course",
-        offset_minutes: 30,
-        fallback_start_time: "17:30",
-      };
-      const recPlaceholder = (state.profileUi && state.profileUi.recurring_title_placeholder) || "Ex : Cours Complétude avec Louanne";
+      const recPlaceholder = (state.profileUi && state.profileUi.recurring_title_placeholder) || "Ex : Sport, Cours particulier, Révision…";
       titleEl.textContent = "Nouveau créneau récurrent";
       bodyEl.innerHTML = `
         <div class="btn-group" style="justify-content:space-between;">
           <span class="hint-text">Actif en local dans Semaine (sans Google requis)</span>
-          <button class="btn btn-secondary btn-sm" type="button" id="qm-rec-preset-louanne">${escapeHtml(recPreset.button_label)}</button>
         </div>
         <div class="field">
           <label for="qm-rec-title">Titre</label>
@@ -682,17 +672,6 @@
         const chip = ev.target.closest(".weekday-chip");
         if (chip) chip.classList.toggle("active");
       });
-      q("#qm-rec-preset-louanne").addEventListener("click", () => {
-        titleInp.value = recPreset.title;
-        q("#qm-rec-anchor").value = recPreset.anchor_mode || "after_last_course";
-        q("#qm-rec-offset").value = String(recPreset.offset_minutes ?? 30);
-        q("#qm-rec-dur").value = String(recPreset.duration_minutes ?? 60);
-        q("#qm-rec-fallback").value = recPreset.fallback_start_time || "17:30";
-        const presetDays = new Set((recPreset.days_of_week || [0]).map((d) => String(d)));
-        q("#qm-rec-days").querySelectorAll(".weekday-chip").forEach((c) => {
-          c.classList.toggle("active", presetDays.has(c.dataset.day));
-        });
-      });
       q("#qm-submit-rec").addEventListener("click", async () => {
         const title = (titleInp.value || "").trim();
         if (!title) {
@@ -729,8 +708,8 @@
     }
 
     if (kind === "appointment") {
-      const apptPh = (state.profileUi && state.profileUi.appointment_placeholder) || "Ex : Coiffeur, Esthéticienne, Dentiste...";
-      const provPh = (state.profileUi && state.profileUi.appointment_provider_placeholder) || "Ex : Institut Valenciennes";
+      const apptPh = (state.profileUi && state.profileUi.appointment_placeholder) || "Ex : Coiffeur, Dentiste, Médecin…";
+      const provPh = (state.profileUi && state.profileUi.appointment_provider_placeholder) || "Ex : Cabinet ou prestataire";
       titleEl.textContent = "Demander un rendez-vous";
       bodyEl.innerHTML = `
         <div class="field">

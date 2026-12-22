@@ -1124,26 +1124,12 @@
     let activeStartIso = startIso;
     let activeEndIso = endIso;
     let activeGapDur = Math.max(10, Number(gapDurationMin || 30));
-    const isMatteoProfile = Boolean(state.profileUi && state.profileUi.profile_id === "matteo");
-    const isMatteoBasicFit =
-      isMatteoProfile
-      && /\b(?:basic[\s-]?fit|salle\s+de\s+sport|aller\s+[àa]\s+la\s+salle|muscu(?:lation)?|s[ée]ance\s+(?:de\s+)?sport)\b/i.test(
-        taskObj.raw_text || ""
-      );
-    const bfCommuteMin = isMatteoBasicFit ? 27 : 0;
-    const rawTaskDur = getTaskRemainingDuration(taskObj);
-    const taskDur = isMatteoBasicFit && !taskObj.duration_minutes && !taskObj.remaining_minutes ? 70 : rawTaskDur;
-    const defaultDur = isMatteoBasicFit ? taskDur : Math.min(taskDur, activeGapDur);
+    const taskDur = getTaskRemainingDuration(taskObj);
+    const defaultDur = Math.min(taskDur, activeGapDur);
 
     const toMins = (hhmm) => {
       const [h, m] = String(hhmm || "00:00").split(":").map((n) => parseInt(n, 10) || 0);
       return h * 60 + m;
-    };
-    const fromMins = (totalM) => {
-      const clamped = Math.max(0, Math.min(23 * 60 + 59, totalM));
-      const hh = String(Math.floor(clamped / 60)).padStart(2, "0");
-      const mm = String(clamped % 60).padStart(2, "0");
-      return `${hh}:${mm}`;
     };
     const allSlots = collectAvailableFreeSlots(null).slice(0, 16);
     const slotOptionsHtml = allSlots
@@ -1155,10 +1141,7 @@
 
     const gapStartHHMM = String(activeStartIso || "").slice(11, 16) || "14:00";
     const gapEndHHMM = String(activeEndIso || "").slice(11, 16) || "15:00";
-    const initialStartHHMM =
-      isMatteoBasicFit && activeGapDur >= defaultDur + (bfCommuteMin * 2)
-        ? fromMins(toMins(gapStartHHMM) + bfCommuteMin)
-        : gapStartHHMM;
+    const initialStartHHMM = gapStartHHMM;
 
     titleEl.textContent = `Placer « ${taskObj.raw_text} »`;
     bodyEl.innerHTML = `
@@ -1174,7 +1157,7 @@
       `}
       <div class="quick-modal-row-2">
         <div class="field">
-          <label for="qm-place-start">${isMatteoBasicFit ? "Début de la séance" : "Début"}</label>
+          <label for="qm-place-start">Début</label>
           <input type="time" id="qm-place-start" class="input" value="${escapeHtml(initialStartHHMM)}" />
         </div>
         <div class="field">
@@ -1186,16 +1169,9 @@
         <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="30">30 min</button>
         <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="45">45 min</button>
         <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="60">1h</button>
-        ${isMatteoBasicFit ? `<button class="btn btn-ghost btn-sm" type="button" data-dur-preset="70">70 min</button>` : ""}
         <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="90">1h30</button>
         <button class="btn btn-ghost btn-sm" type="button" data-dur-preset="120">2h</button>
       </div>
-      ${isMatteoBasicFit ? `
-        <div class="field" style="margin-top:8px;">
-          <label for="qm-place-hevy-note">Entraînement Hevy (optionnel)</label>
-          <input type="text" id="qm-place-hevy-note" class="input input-compact" placeholder="Ex : Push A, Pull B, Legs, Upper…" autocomplete="off" />
-        </div>
-      ` : ""}
       <div class="hint-text" id="qm-place-remaining-note" style="margin-top:8px;"></div>
       <div class="quick-modal-actions">
         <button class="btn btn-ghost" type="button" id="qm-place-cancel">Annuler</button>
@@ -1207,7 +1183,6 @@
     const slotSel = bodyEl.querySelector("#qm-place-slot-select");
     const startInp = bodyEl.querySelector("#qm-place-start");
     const durInp = bodyEl.querySelector("#qm-place-dur");
-    const hevyInp = bodyEl.querySelector("#qm-place-hevy-note");
     const presetsEl = bodyEl.querySelector("#qm-place-dur-presets");
     const remNote = bodyEl.querySelector("#qm-place-remaining-note");
     const confirmBtn = bodyEl.querySelector("#qm-place-confirm");
@@ -1220,20 +1195,10 @@
       const maxInGap = Math.max(0, gapEndM - chosenStartM);
       const rawDur = parseInt(durInp.value, 10);
       const chosenDur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : defaultDur;
-      const exceedsGap =
-        (chosenStartM - bfCommuteMin) < gapStartM || (chosenDur + bfCommuteMin) > maxInGap;
+      const exceedsGap = chosenStartM < gapStartM || chosenDur > maxInGap;
       const rem = Math.max(0, taskDur - chosenDur);
 
-      if (isMatteoBasicFit) {
-        const depM = chosenStartM - bfCommuteMin;
-        const retEndM = chosenStartM + chosenDur + bfCommuteMin;
-        const totalMin = chosenDur + (bfCommuteMin * 2);
-        const overflowHint = exceedsGap ? " · placement libre (déborde du créneau)" : "";
-        remNote.textContent =
-          `Aller ${fromMins(depM)}–${startInp.value} (27 min : Chemin Vert → Porte de Paris + 15 min) · ` +
-          `Séance ${chosenDur} min · Retour ${fromMins(chosenStartM + chosenDur)}–${fromMins(retEndM)} (27 min) — total ${totalMin} min${overflowHint}.`;
-        confirmBtn.textContent = `Placer (${chosenDur} min + trajets)`;
-      } else if (exceedsGap) {
+      if (exceedsGap) {
         remNote.textContent = `Placement libre (${chosenDur} min à partir de ${startInp.value}) — sans découpage forcé.`;
         confirmBtn.textContent = `Placer ${chosenDur} min`;
       } else if (rem > 0) {
@@ -1253,10 +1218,8 @@
         activeEndIso = opt.dataset.end || activeEndIso;
         activeGapDur = Math.max(10, parseInt(opt.dataset.dur, 10) || activeGapDur);
         const sHHMM = String(activeStartIso).slice(11, 16);
-        const nextDur = isMatteoBasicFit ? taskDur : Math.min(taskDur, activeGapDur);
-        startInp.value = isMatteoBasicFit && activeGapDur >= nextDur + (bfCommuteMin * 2)
-          ? fromMins(toMins(sHHMM) + bfCommuteMin)
-          : sHHMM;
+        const nextDur = Math.min(taskDur, activeGapDur);
+        startInp.value = sHHMM;
         durInp.value = String(nextDur);
         refreshSummary();
       });
@@ -1281,15 +1244,7 @@
       const gapStartM = toMins(String(activeStartIso || "").slice(11, 16) || "00:00");
       const gapEndM = toMins(String(activeEndIso || "").slice(11, 16) || "23:59");
       const chosenStartM = toMins(startInp.value);
-      const allowOverflow =
-        (chosenStartM - bfCommuteMin) < gapStartM || (chosenDur + bfCommuteMin) > Math.max(0, gapEndM - chosenStartM);
-      if (hevyInp) {
-        const hevyNote = (hevyInp.value || "").trim();
-        if (hevyNote) {
-          const baseDesc = String(taskObj.description || "").trim();
-          taskObj.description = baseDesc ? `${baseDesc} · Hevy : ${hevyNote}` : `Hevy : ${hevyNote}`;
-        }
-      }
+      const allowOverflow = chosenStartM < gapStartM || chosenDur > Math.max(0, gapEndM - chosenStartM);
       closeQuickModal();
       handleAssignTaskToFreeSlot(taskObj.id, chosenStartIso, activeEndIso, chosenDur, allowOverflow);
     });

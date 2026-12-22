@@ -329,7 +329,7 @@
           remote_id: rt.id,
           name: rt.title.trim(),
           quantity: meta.quantity || "",
-          store: meta.store || "E.Leclerc Express",
+          store: meta.store || "Supermarché",
           aisle: meta.aisle || classifyAisle(rt.title),
           checked: rChecked,
         });
@@ -342,7 +342,7 @@
         title: item.name,
         notes: JSON.stringify({
           id: item.id,
-          store: item.store || "E.Leclerc Express",
+          store: item.store || "Supermarché",
           quantity: item.quantity || "",
           aisle: item.aisle || classifyAisle(item.name),
         }),
@@ -672,7 +672,7 @@
       id: uid("g"),
       name,
       quantity: "",
-      store: "E.Leclerc Express",
+      store: "Supermarché",
       aisle: classifyAisle(name),
       checked: false,
     });

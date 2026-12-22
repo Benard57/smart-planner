@@ -37,7 +37,7 @@ from src.models import (
     ScheduleProposal,
     TaskInput,
     WeeklyMealPlanProposal,
-    default_valenciennes_stores,
+    default_generic_stores,
 )
 
 logger = logging.getLogger("smartplanner.gemini")
@@ -77,7 +77,7 @@ _FRENCH_WEEKDAYS = (
     "Dimanche",
 )
 
-SYSTEM_INSTRUCTION = """Tu es SmartPlanner, un assistant d'organisation bienveillant et rigoureux pour une étudiante universitaire.
+SYSTEM_INSTRUCTION = """Tu es SmartPlanner, un assistant d'organisation bienveillant et rigoureux.
 Ta mission : placer des tâches saisies en langage naturel dans les créneaux libres exacts qui te sont fournis.
 
 RÈGLES IMPÉRATIVES :
@@ -98,16 +98,16 @@ RÈGLES IMPÉRATIVES :
    INTERDICTION ABSOLUE : ne cite JAMAIS les identifiants techniques internes de créneaux (`S1`, `S2`, `S8`, `slot_id`...) dans `rationale`, `description`, `title` ou `assistant_summary` ! Utilise uniquement le langage naturel (« samedi après-midi », « dimanche matin », « lundi en fin de journée »). Réserve `S1`, `S2`... exclusivement au champ JSON `slot_id`.
 10. RÈGLE COMMERCES FERMÉS LE DIMANCHE : en France, toute tâche impliquant des achats, magasins, courses, shopping, cadeaux, poste, banque ou administration en personne est STRICTEMENT INTERDITE le dimanche. Place ces tâches en priorité le samedi après-midi (13:30–19:00) ou en semaine (16:00–19:00), toujours entre 09:30 et 19:00.
 11. ÉQUILIBRE TRAVAIL / PLAISIR & RYTHME WEEK-END (14 JOURS) :
-    - Soins personnels & détente (épilation, lumière pulsée, sourcils, soin, masque, relax) = temps personnel bien-être hors plafond de travail : place-les en priorité le week-end en fin d'après-midi ou soirée (18:30–22:00, samedi soir ou dimanche soir).
-    - Études, rattrapages de cours, présentations, TP, TD, révisions & CV : privilégie le dimanche au calme (10:00–12:30 et 14:00–18:30) avant lundi matin avec des pauses entre les blocs, au lieu de tout repousser à mardi/mercredi.
+    - Soins personnels & détente (sport, lecture, bien-être, loisirs, relax) = temps personnel hors plafond de travail : place-les en priorité en fin d'après-midi ou soirée (18:30–22:00) ou le week-end.
+    - Travail de fond, études, présentations, dossiers, révisions & CV : privilégie des créneaux calmes (matinée ou week-end 10:00–12:30 et 14:00–18:30) avec des pauses entre les blocs.
     - Respecte le rythme hebdomadaire (`relax`, `balanced` jusqu'à 4h30 de travail/courses sur le week-end en gardant une demi-journée libre, ou `productive`) et fais déborder le surplus sur la semaine suivante (J+7 à J+14).
-12. PRIORITÉ ÉCHÉANCES SCOLAIRES (« AVANT LUNDI ») : toute tâche scolaire contenant `rattraper`, `cours`, `réviser`, `tp`, `td`, `présentation`, `devoir` ou `partiel` a une priorité haute et une échéance implicite avant le prochain lundi 08:00. Place ces tâches scolaires en priorité pendant le week-end en cours (notamment le dimanche au calme), en repoussant si nécessaire les tâches sans échéance à partir de lundi ou mardi.
+12. PRIORITÉ ÉCHÉANCES (« AVANT LUNDI ») : toute tâche scolaire ou professionnelle urgente contenant `rattraper`, `cours`, `réviser`, `tp`, `td`, `présentation`, `devoir` ou `partiel` a une priorité haute et une échéance implicite avant le prochain lundi 08:00. Place-la en priorité pendant le week-end en cours, en repoussant si nécessaire les tâches sans échéance à partir de lundi ou mardi.
 13. MARGE AVANT COURS, TÂCHES À DOMICILE, BRUIT & PLAFOND 21h30 :
-    - Laisse toujours une marge minimale de 20 minutes avant le début du cours suivant (en plus du trajet) : ne colle jamais une tâche 10 min avant un cours.
-    - Toute tâche nécessitant d'être chez soi (PC fixe, comptes, prêt, courses, scier, lattes, bricolage, ménage, lessive, cuisiner, épilation...) est STRICTEMENT INTERDITE dans un trou entre deux cours sur le campus : place-la uniquement avant le 1er cours, après le dernier cours + trajet retour, ou le week-end.
+    - Laisse toujours une marge minimale de 20 minutes avant le début de l'événement suivant (en plus du trajet) : ne colle jamais une tâche 10 min avant un cours.
+    - Toute tâche nécessitant d'être chez soi (bricolage, ménage, lessive, cuisiner, courses à ranger...) est STRICTEMENT INTERDITE dans un trou entre deux cours en présentiel : place-la uniquement avant le 1er cours, après le dernier cours + trajet retour, ou le week-end.
     - Plafond horaire strict : aucune tâche ne doit finir après 21:30 (jamais 23:30).
-    - Tâches bruyantes ou de bricolage (scier, percer, clouer, lattes, meuble, bricolage, aspirateur, tondre) : STRICTEMENT entre 09:00 et 20:00 (jamais après 20:00 ni avant 09:00).
-    - Équilibrage Samedi / Dimanche : répartis la charge du week-end entre le samedi (courses/magasins 13:30–19:00, bricolage/maison en journée) et le dimanche (max 55% du volume week-end sur un seul jour quand les deux jours ont des créneaux libres).
+    - Tâches bruyantes ou de bricolage (percer, clouer, bricolage, aspirateur, tondre) : STRICTEMENT entre 09:00 et 20:00 (jamais après 20:00 ni avant 09:00).
+    - Équilibrage Samedi / Dimanche : répartis la charge du week-end entre le samedi (courses/magasins 13:30–19:00, tâches maison en journée) et le dimanche (max 55% du volume week-end sur un seul jour quand les deux jours ont des créneaux libres).
 """
 
 
@@ -869,9 +869,9 @@ class GeminiSchedulerService:
         stores: Sequence[GroceryStore],
         free_slots: Sequence[FreeSlot],
         departure_label: str = "Domicile",
-        departure_coords: tuple[float, float] = (50.357, 3.516),
+        departure_coords: tuple[float, float] | None = None,
         home_address: str = "Domicile",
-        home_coords: tuple[float, float] = (50.357, 3.516),
+        home_coords: tuple[float, float] | None = None,
         temperature: float = 0.1,
     ) -> GroceryOptimizationProposal:
         """Trie les courses par rayon et calcule la tournée multi-magasins optimale + créneaux libres."""
@@ -884,7 +884,7 @@ class GeminiSchedulerService:
 
         store_lookup = {s.name.lower(): s for s in stores}
         selected_stores = [
-            store_lookup.get(name.lower(), GroceryStore(name=name, area="Valenciennes"))
+            store_lookup.get(name.lower(), GroceryStore(name=name, area=""))
             for name in grouped.keys()
         ]
         ordered_route, est_travel_min, est_shop_min = compute_optimal_store_loop(
@@ -894,20 +894,17 @@ class GeminiSchedulerService:
         )
         est_total_min = est_travel_min + est_shop_min
 
+        def _fmt_store(st: GroceryStore) -> str:
+            return f"{st.name} ({st.area})" if st.area else st.name
+
         lines: list[str] = [
             f"Date et heure actuelles : {_format_french_day(now)} à {now.strftime('%H:%M')} (ISO: {now.isoformat()})",
             f"Point de départ : {departure_label}",
             f"Point de retour (domicile) : {home_address}",
             "",
-            "=== CONTEXTE GÉOGRAPHIQUE VALENCIENNES / TRAM T1 ===",
-            f"Sur le trajet retour depuis Campus Mont Houy (INSA) vers le domicile ({home_address}) :",
-            "- Zone Mont Houy / Arrêt Tram T1 Chemin Vert (Aulnoy-lez-Valenciennes) : E.Leclerc (Zone Chemin Vert / Auto-clé & Drive), "
-            "Picard (Zone Chemin Vert), Otera (Zone Mont Houy).",
-            "- Petite-Forêt : Auchan (C.C. Aushopping), à enchaîner logiquement sans aller-retour inutile.",
-            "",
-            "=== ORDRE GÉOGRAPHIQUE OPTIMAL ESTIMÉ (boucle sans détour) ===",
+            "=== ORDRE OPTIMAL ESTIMÉ (boucle sans détour) ===",
             f"Itinéraire suggéré : {departure_label} -> "
-            + " -> ".join(f"{s.name} ({s.area or 'Valenciennes'})" for s in ordered_route)
+            + " -> ".join(_fmt_store(s) for s in ordered_route)
             + f" -> {home_address}",
             f"Estimation indicative : ~{est_travel_min} min de trajet + ~{est_shop_min} min en magasin = ~{est_total_min} min au total.",
             "",
@@ -923,7 +920,7 @@ class GeminiSchedulerService:
                 f"{it.name} ({it.quantity})" if it.quantity else it.name
                 for it in store_items
             ]
-            lines.append(f"- {store_obj.name} ({store_obj.area or 'Valenciennes'}) : {', '.join(item_labels)}")
+            lines.append(f"- {_fmt_store(store_obj)} : {', '.join(item_labels)}")
 
         lines.extend(["", "=== CRÉNEAUX LIBRES DE LA SEMAINE ==="])
         suitable_slots = [s for s in free_slots if s.duration_minutes >= max(30, est_total_min)]
@@ -949,7 +946,7 @@ class GeminiSchedulerService:
 
         cleaned_json = self._call_gemini_json(
             system_instruction=(
-                "Tu es SmartPlanner, assistant d'organisation pour une étudiante à Valenciennes. "
+                "Tu es SmartPlanner, assistant d'organisation des courses. "
                 "Réponds en français clair et chaleureux, strictement au format JSON demandé."
             ),
             prompt="\n".join(lines),
@@ -1000,7 +997,7 @@ class GeminiSchedulerService:
             )
 
         store_objs: list[GroceryStore] = []
-        for st in (available_stores if available_stores else default_valenciennes_stores()):
+        for st in (available_stores if available_stores else default_generic_stores()):
             if isinstance(st, GroceryStore):
                 store_objs.append(st)
             else:
@@ -1008,7 +1005,7 @@ class GeminiSchedulerService:
                 if name:
                     store_objs.append(GroceryStore(name=name))
         if not store_objs:
-            store_objs = default_valenciennes_stores()
+            store_objs = default_generic_stores()
 
         store_names_map = {_norm_grocery_key(s.name): s.name for s in store_objs}
         fallback_store = store_objs[0].name
@@ -1037,9 +1034,7 @@ class GeminiSchedulerService:
             [
                 "",
                 "=== RÈGLES D'AFFECTATION & QUANTITÉS ===",
-                "- Otera : fruits, légumes frais, boucherie / volaille / viande fraîche.",
-                "- Picard : produits surgelés (poêlées de légumes surgelées, steaks hachés surgelés, poissons surgelés, plats surgelés).",
-                "- E.Leclerc Express ou Auchan : épicerie sèche (pâtes, riz, sauces, conserves, lait de coco, épices), crèmerie (œufs, crème, beurre, fromage, lait, pâte brisée).",
+                "- Répartis les ingrédients de façon cohérente entre les magasins favoris fournis (frais/primeur, surgelés, supermarché/épicerie).",
                 "- Indique des quantités et unités précises et réalistes adaptées au nombre total de portions (ex: `400 g`, `6 œufs`, `1 L`, `2 boîtes`, `4 steaks`).",
                 "- Fusionne les ingrédients identiques utilisés dans plusieurs plats en additionnant leurs quantités.",
                 "- Retourne strictement un objet JSON conforme au schéma MealsToGroceriesProposal.",
@@ -1049,7 +1044,7 @@ class GeminiSchedulerService:
         try:
             cleaned_json = self._call_gemini_json(
                 system_instruction=(
-                    "Tu es SmartPlanner, assistant cuisine et courses pour une étudiante à Valenciennes. "
+                    "Tu es SmartPlanner, assistant cuisine et courses. "
                     "Réponds en français clair, strictement au format JSON demandé."
                 ),
                 prompt="\n".join(lines),
@@ -1133,7 +1128,7 @@ class GeminiSchedulerService:
                 "",
                 "Extrais aussi un `title` propre en français (sans verbe de commande superflu comme « ajouter à la liste de courses »), "
                 "et si pertinent : `date_iso` (YYYY-MM-DD), `start_time` (HH:MM), `duration_minutes` (entier), `due_date` (YYYY-MM-DD), "
-                "`quantity` (pour grocery), `store` (E.Leclerc Express, Otera, Picard, Auchan ou Lidl), et une `rationale` courte (1 phrase max).",
+                "`quantity` (pour grocery), `store` (nom du magasin si mentionné, sinon « Supermarché »), et une `rationale` courte (1 phrase max).",
                 "Retourne strictement un objet JSON conforme au schéma MobileCaptureTriageResult.",
             ]
         )
@@ -1212,40 +1207,40 @@ class GeminiSchedulerService:
 
 
 _LOCAL_RECIPE_TEMPLATES: dict[str, list[tuple[str, float, str, str, str]]] = {
-    # clé_recette -> [(nom_ingrédient, qté_pour_2_portions, unité, magasin_préféré, rayon)]
+    # clé_recette -> [(nom_ingrédient, qté_pour_2_portions, unité, type_magasin, rayon)]
     "poulet curry": [
-        ("Blancs de poulet", 350, "g", "Otera", "Boucherie/Frais"),
-        ("Riz basmati", 200, "g", "E.Leclerc Express", "Épicerie"),
-        ("Lait de coco", 200, "ml", "E.Leclerc Express", "Épicerie"),
-        ("Curry en poudre", 1, "pot", "E.Leclerc Express", "Épicerie"),
-        ("Oignons", 2, "pièces", "Otera", "Fruits & Légumes"),
+        ("Blancs de poulet", 350, "g", "Primeur / Frais", "Boucherie/Frais"),
+        ("Riz basmati", 200, "g", "Supermarché", "Épicerie"),
+        ("Lait de coco", 200, "ml", "Supermarché", "Épicerie"),
+        ("Curry en poudre", 1, "pot", "Supermarché", "Épicerie"),
+        ("Oignons", 2, "pièces", "Primeur / Frais", "Fruits & Légumes"),
     ],
     "bolognaise": [
-        ("Pâtes", 250, "g", "E.Leclerc Express", "Épicerie"),
-        ("Viande hachée", 300, "g", "Otera", "Boucherie/Frais"),
-        ("Sauce tomate", 1, "boîte", "E.Leclerc Express", "Épicerie"),
-        ("Emmental râpé", 100, "g", "E.Leclerc Express", "Crèmerie"),
+        ("Pâtes", 250, "g", "Supermarché", "Épicerie"),
+        ("Viande hachée", 300, "g", "Primeur / Frais", "Boucherie/Frais"),
+        ("Sauce tomate", 1, "boîte", "Supermarché", "Épicerie"),
+        ("Emmental râpé", 100, "g", "Supermarché", "Crèmerie"),
     ],
     "poelee": [
-        ("Poêlée de légumes surgelée", 500, "g", "Picard", "Surgelés"),
-        ("Steaks hachés surgelés", 2, "pièces", "Picard", "Surgelés"),
+        ("Poêlée de légumes surgelée", 500, "g", "Surgelés", "Surgelés"),
+        ("Steaks hachés surgelés", 2, "pièces", "Surgelés", "Surgelés"),
     ],
     "quiche": [
-        ("Pâte brisée", 1, "pièce", "E.Leclerc Express", "Crèmerie"),
-        ("Œufs", 3, "œufs", "Auchan", "Crèmerie"),
-        ("Lardons", 200, "g", "Otera", "Boucherie/Frais"),
-        ("Crème fraîche", 200, "ml", "E.Leclerc Express", "Crèmerie"),
-        ("Gruyère râpé", 100, "g", "E.Leclerc Express", "Crèmerie"),
+        ("Pâte brisée", 1, "pièce", "Supermarché", "Crèmerie"),
+        ("Œufs", 3, "œufs", "Supermarché", "Crèmerie"),
+        ("Lardons", 200, "g", "Primeur / Frais", "Boucherie/Frais"),
+        ("Crème fraîche", 200, "ml", "Supermarché", "Crèmerie"),
+        ("Gruyère râpé", 100, "g", "Supermarché", "Crèmerie"),
     ],
     "salade": [
-        ("Salade verte", 1, "pièce", "Otera", "Fruits & Légumes"),
-        ("Tomates cerises", 250, "g", "Otera", "Fruits & Légumes"),
-        ("Œufs", 4, "œufs", "Auchan", "Crèmerie"),
+        ("Salade verte", 1, "pièce", "Primeur / Frais", "Fruits & Légumes"),
+        ("Tomates cerises", 250, "g", "Primeur / Frais", "Fruits & Légumes"),
+        ("Œufs", 4, "œufs", "Supermarché", "Crèmerie"),
     ],
     "saumon": [
-        ("Pavés de saumon surgelés", 2, "pièces", "Picard", "Surgelés"),
-        ("Riz basmati", 200, "g", "E.Leclerc Express", "Épicerie"),
-        ("Citron", 1, "pièce", "Otera", "Fruits & Légumes"),
+        ("Pavés de saumon surgelés", 2, "pièces", "Surgelés", "Surgelés"),
+        ("Riz basmati", 200, "g", "Supermarché", "Épicerie"),
+        ("Citron", 1, "pièce", "Primeur / Frais", "Fruits & Légumes"),
     ],
 }
 
@@ -1256,7 +1251,7 @@ def _fallback_local_meals_to_groceries(
 ) -> MealsToGroceriesProposal:
     """Repli local déterministe convertissant un menu en ingrédients multi-magasins sans appel API."""
     store_map = {_norm_grocery_key(s.name): s.name for s in store_objs}
-    default_store = store_objs[0].name if store_objs else "Otera"
+    default_store = store_objs[0].name if store_objs else "Supermarché"
 
     def _resolve_store(preferred: str) -> str:
         k = _norm_grocery_key(preferred)
@@ -1278,17 +1273,17 @@ def _fallback_local_meals_to_groceries(
         if not matched_rows:
             # Extraction générique par mots-clés si le plat n'est pas dans les recettes prédéfinies
             if "poulet" in norm_dish:
-                matched_rows.append(("Blancs de poulet", 300, "g", "Otera", "Boucherie/Frais"))
+                matched_rows.append(("Blancs de poulet", 300, "g", "Primeur / Frais", "Boucherie/Frais"))
             if "steak" in norm_dish:
-                matched_rows.append(("Steaks hachés surgelés", 2, "pièces", "Picard", "Surgelés"))
+                matched_rows.append(("Steaks hachés surgelés", 2, "pièces", "Surgelés", "Surgelés"))
             if "pate" in norm_dish:
-                matched_rows.append(("Pâtes", 250, "g", "E.Leclerc Express", "Épicerie"))
+                matched_rows.append(("Pâtes", 250, "g", "Supermarché", "Épicerie"))
             if "riz" in norm_dish:
-                matched_rows.append(("Riz basmati", 200, "g", "E.Leclerc Express", "Épicerie"))
+                matched_rows.append(("Riz basmati", 200, "g", "Supermarché", "Épicerie"))
             if "legume" in norm_dish:
-                matched_rows.append(("Légumes frais de saison", 400, "g", "Otera", "Fruits & Légumes"))
+                matched_rows.append(("Légumes frais de saison", 400, "g", "Primeur / Frais", "Fruits & Légumes"))
             if not matched_rows:
-                matched_rows.append((f"Ingrédients pour {meal.dish_name}", 1, "lot", "E.Leclerc Express", "Épicerie"))
+                matched_rows.append((f"Ingrédients pour {meal.dish_name}", 1, "lot", "Supermarché", "Épicerie"))
 
         for ing_name, base_val, unit, pref_store, aisle in matched_rows:
             scaled = base_val * factor
@@ -1444,12 +1439,18 @@ def _haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
 def compute_optimal_store_loop(
     stores: Sequence[GroceryStore],
     *,
-    departure_coords: tuple[float, float] = (50.357, 3.516),
-    home_coords: tuple[float, float] = (50.357, 3.516),
+    departure_coords: tuple[float, float] | None = None,
+    home_coords: tuple[float, float] | None = None,
 ) -> tuple[list[GroceryStore], int, int]:
     """Calcule l'ordre de passage optimal en boucle `départ -> magasins -> domicile`."""
     if not stores:
         return [], 0, 0
+
+    if departure_coords is None or home_coords is None:
+        ordered = list(stores)
+        total_shop = sum(int(s.avg_shop_minutes or 15) for s in ordered)
+        est_travel = max(8, len(ordered) * 6)
+        return ordered, est_travel, total_shop
 
     def _coords(st: GroceryStore) -> tuple[float, float]:
         if st.lat is not None and st.lon is not None:
@@ -1599,13 +1600,14 @@ def _extract_duration_minutes(text: str, *, clock_time: str | None) -> int | Non
 
 def _clean_grocery_title(raw_text: str) -> tuple[str, str, str]:
     text = raw_text.strip()
-    store = "E.Leclerc Express"
+    store = "Supermarché"
     store_patterns = (
         (r"\b(?:chez\s+|au\s+|à\s+)?picard\b", "Picard"),
-        (r"\b(?:chez\s+|au\s+|à\s+)?otera\b", "Otera"),
         (r"\b(?:chez\s+|au\s+|à\s+)?auchan\b", "Auchan"),
         (r"\b(?:chez\s+|au\s+|à\s+)?lidl\b", "Lidl"),
-        (r"\b(?:chez\s+|au\s+|à\s+)?(?:e\.?\s*)?leclerc(?:\s+express)?\b", "E.Leclerc Express"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?carrefour(?:\s+(?:city|market|express))?\b", "Carrefour"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?(?:e\.?\s*)?leclerc(?:\s+express)?\b", "E.Leclerc"),
+        (r"\b(?:chez\s+|au\s+|à\s+)?intermarch[eé]\b", "Intermarché"),
     )
     for pat, canon in store_patterns:
         if re.search(pat, text, flags=re.IGNORECASE):

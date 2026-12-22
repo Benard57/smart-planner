@@ -53,14 +53,14 @@ VOICE_INBOX_CALENDAR_DESCRIPTION = (
     "Boîte de réception vocale Android pour SmartPlanner. "
     "Dictez vos tâches sur Android dans cet agenda : SmartPlanner les planifiera automatiquement."
 )
-ICS_SYNC_CALENDAR_NAME = "EDT INSA / UPHF (SmartPlanner)"
+ICS_SYNC_CALENDAR_NAME = "Emploi du temps (SmartPlanner)"
 ICS_SYNC_CALENDAR_DESCRIPTION = (
-    "Emploi du temps INSA / UPHF synchronisé automatiquement depuis SmartPlanner "
+    "Emploi du temps synchronisé automatiquement depuis SmartPlanner "
     "(compatible Google Calendar & Calendrier Apple)."
 )
 
 _TRAIN_EVENT_RE = re.compile(
-    r"\b(?:sncf|tgv|inoui|ouigo|ter|intercites|eurostar|thalys|train|lorraine\s+tgv|pont[\s\-]?a[\s\-]?mousson|maidieres|lille\s+europe|lille\s+flandres)\b",
+    r"\b(?:sncf|tgv|inoui|ouigo|ter|intercites|eurostar|thalys|train)\b",
     re.IGNORECASE,
 )
 
@@ -70,7 +70,7 @@ def detect_is_train_event(
     location: str | None = None,
     description: str | None = None,
 ) -> bool:
-    """Détecte un trajet de train (ex: billets SNCF Connect Lille Europe – Lorraine TGV)."""
+    """Détecte un trajet de train (billets SNCF, TGV, TER, Ouigo, etc.)."""
     raw = f"{title or ''} {location or ''} {description or ''}"
     norm = "".join(
         ch for ch in unicodedata.normalize("NFKD", raw) if not unicodedata.combining(ch)
@@ -354,21 +354,16 @@ class GoogleCalendarService:
                 effective_source = source
                 constraint_kind = None
                 sp_category = str(private_props.get("category", "")).strip().lower()
-                is_basic_fit_commute = (
-                    sp_kind == "basic_fit_commute"
-                    or (sp_category == "trajet" and "basic-fit" in raw_summary.lower())
-                    or (raw_summary.lower().startswith("trajet ") and "basic-fit" in raw_summary.lower())
-                )
-                is_basic_fit_any = bool(re.search(r"\bbasic[\s\-]?fit\b", raw_summary, re.IGNORECASE))
+                is_commute_event = sp_category == "trajet" or raw_summary.lower().startswith("trajet ")
                 is_train_raw = detect_is_train_event(raw_summary, raw_location, raw_description)
 
                 if sp_kind == "ics_course":
                     effective_source = EventSource.GOOGLE_TIMETABLE
-                elif is_basic_fit_commute:
+                elif is_commute_event:
                     effective_source = EventSource.CONSTRAINT
                     constraint_kind = ConstraintKind.COMMUTE
-                elif (is_sp_created and sp_kind != "ics_course") or is_basic_fit_any or is_train_raw:
-                    # Un événement poussé par SmartPlanner, une séance Basic-Fit ou un train n'est jamais un cours UPHF
+                elif (is_sp_created and sp_kind != "ics_course") or is_train_raw:
+                    # Un événement poussé par SmartPlanner ou un train n'est jamais un cours présentiel
                     effective_source = EventSource.GOOGLE_PERSONAL
 
                 title = raw_summary

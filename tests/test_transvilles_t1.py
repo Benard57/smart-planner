@@ -260,6 +260,8 @@ def test_scheduler_and_bridge_expose_exact_t1_trip_and_update_endpoint(
     cfg = AppConfig()
     cfg.transport.home_city = "Valenciennes"
     cfg.transport.nearest_tram_stop = "Nungesser"
+    cfg.transport.walk_to_tram_minutes = 9
+    cfg.transport.campus_walk_minutes = 4
     service = TransvillesT1Service(data_dir=tmp_path)
 
     # Cours à 10:15 -> 12:15 en semaine à Claudin Le Jeune 2 -> arrêt Moriamez Recherche (11 min de rame)
@@ -376,7 +378,7 @@ def test_campus_stop_mapping_and_9min_walk_migration(
     assert trip_carp.home_departure_dt == _dt(2026, 12, 4, 7, 40)
     assert trip_carp.tram_label == "Tram T2 (07:49 Nungesser → 07:58 Mont Houy)"
 
-    # Migration ConfigManager : ancienne valeur walk_to_tram_minutes=5 (Saint-Waast) -> 9 (Nungesser)
+    # Vérifie que ConfigManager ne modifie pas silencieusement un arrêt ou temps de marche configuré
     monkeypatch.delenv("DEFAULT_GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     import json
@@ -388,14 +390,14 @@ def test_campus_stop_mapping_and_9min_walk_migration(
             {
                 "transport": {
                     "enabled": True,
-                    "home_address": "10 Rue Exemple, Valenciennes",
-                    "nearest_tram_stop": "Saint-Waast / Pont Jacob (Ligne T1)",
-                    "walk_to_tram_minutes": 5,
+                    "home_address": "10 Rue Exemple, Lyon",
+                    "nearest_tram_stop": "Bellecour",
+                    "walk_to_tram_minutes": 6,
                 }
             }
         ),
         encoding="utf-8",
     )
-    migrated_cfg = ConfigManager(data_dir=legacy_dir, env_path=tmp_path / "missing.env").load()
-    assert migrated_cfg.transport.walk_to_tram_minutes == 9
-    assert migrated_cfg.transport.nearest_tram_stop == "Nungesser"
+    loaded_cfg = ConfigManager(data_dir=legacy_dir, env_path=tmp_path / "missing.env").load()
+    assert loaded_cfg.transport.walk_to_tram_minutes == 6
+    assert loaded_cfg.transport.nearest_tram_stop == "Bellecour"

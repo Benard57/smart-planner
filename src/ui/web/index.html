@@ -162,7 +162,7 @@
           </button>
           <button class="quick-menu-item" id="quick-menu-recurring-item" type="button" role="menuitem" data-quick-action="recurring">
             <span class="quick-menu-title">Récurrent</span>
-            <span class="quick-menu-sub" id="quick-menu-recurring-sub">Créneau permanent (ex. Louanne le lundi)</span>
+            <span class="quick-menu-sub" id="quick-menu-recurring-sub">Créneau permanent récurrent</span>
           </button>
         </div>
       </div>
@@ -240,7 +240,7 @@
                   type="text"
                   id="task-description-input"
                   class="input"
-                  placeholder="Description / Contraintes de placement (optionnel : ex. Doit être fait 2-3 jours après rasage, peut se découper en 2 sessions)"
+                  placeholder="Description / Contraintes de placement (optionnel : ex. À faire au calme, peut se découper en 2 sessions)"
                   autocomplete="off"
                 />
                 <select id="task-importance-select" class="input input-compact" title="Importance">
@@ -504,7 +504,7 @@
                 <span class="toggle-label">Afficher sommeil &amp; repas</span>
               </label>
               <div class="legend-bar drawer-legend">
-                <span class="pill pill-course">Cours UPHF</span>
+                <span class="pill pill-course">Cours</span>
                 <span class="pill pill-personal">Perso Google</span>
                 <span class="pill pill-commute">Trajets</span>
                 <span class="pill pill-dynamic">Récurrent dynamique</span>
@@ -519,9 +519,9 @@
                   class="btn btn-dynamic-soft btn-sm"
                   id="btn-planning-permanent-rules"
                   type="button"
-                  title="Configurer un cours ou une tâche permanente (ex. Cours Complétude avec Louanne chaque lundi après le dernier cours)"
+                  title="Configurer un créneau ou une tâche récurrente permanente"
                 >
-                  Cours &amp; Tâches permanents (ex. Louanne le lundi)
+                  Créneaux permanents
                 </button>
                 <button class="btn btn-dynamic-soft btn-sm hidden" id="btn-planning-sync-dynamic" type="button">
                   Synchroniser récurrents Google
@@ -806,7 +806,7 @@
           <div class="card settings-card drive-recurring-card" id="card-recurring-drive" style="margin-top: 0;">
             <div class="card-head-row">
               <div>
-                <h2>Panier récurrent &amp; Drive (Picnic / E.Leclerc Drive)</h2>
+                <h2>Panier récurrent &amp; Drive</h2>
                 <p class="card-desc">Gère tes articles habituels : les rappels avant envoi remontent automatiquement dans « À valider » sur Aujourd'hui.</p>
               </div>
               <div class="btn-group">
@@ -864,7 +864,6 @@
               <h2>Créneaux repérés pour tes rendez-vous</h2>
               <div class="btn-group">
                 <span class="header-meta-text" id="proactive-appts-badge">Aucune proposition</span>
-                <button class="btn btn-secondary btn-sm" id="btn-preset-estheticienne" type="button">+ Modèle esthéticienne</button>
               </div>
             </div>
             <div id="proactive-appointments-list"></div>
@@ -889,7 +888,7 @@
                 <div class="form-grid-2">
                   <div class="field">
                     <label for="appt-provider-input">Prestataire / Institut</label>
-                    <input type="text" id="appt-provider-input" class="input" placeholder="Ex : Institut Valenciennes" />
+                    <input type="text" id="appt-provider-input" class="input" placeholder="Ex : Cabinet ou prestataire" />
                   </div>
                   <div class="field">
                     <label for="appt-url-input">URL ou note de réservation</label>
@@ -990,7 +989,11 @@
                   <input type="text" id="input-id-lastname" class="input" placeholder="Nom (optionnel)" />
                 </div>
                 <div class="field">
-                  <label for="input-profile-school">Établissement (optionnel)</label>
+                  <label for="input-profile-city">Ville / Lieu principal (optionnel)</label>
+                  <input type="text" id="input-profile-city" class="input" placeholder="Ex : Lyon, Paris, Bordeaux…" />
+                </div>
+                <div class="field">
+                  <label for="input-profile-school">Établissement / Travail (optionnel)</label>
                   <input type="text" id="input-profile-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
                 </div>
                 <div class="field">
@@ -1002,6 +1005,17 @@
                   <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
                 </div>
               </div>
+            </div>
+
+            <div class="card settings-card" id="card-profiles-manager">
+              <div class="card-head-row">
+                <div>
+                  <h2>Profils locaux</h2>
+                  <p class="card-desc">Bascule entre plusieurs profils isolés sur cet ordinateur, crée un profil, renomme ou supprime un profil existant.</p>
+                </div>
+                <button class="btn btn-primary btn-sm" id="btn-settings-create-profile" type="button">+ Créer un profil</button>
+              </div>
+              <div class="profiles-manager-list" id="settings-profiles-list"></div>
             </div>
 
             <div class="card settings-card">
@@ -1113,9 +1127,6 @@
               <div class="recurring-subblock" id="settings-permanent-rules-block">
                 <div class="recurring-subblock-head">
                   <h3>Cours &amp; créneaux permanents</h3>
-                  <button class="btn btn-dynamic-soft btn-sm" id="btn-settings-quick-louanne" type="button">
-                    + Cours Complétude avec Louanne (Lun +30m)
-                  </button>
                 </div>
 
                 <div class="dynamic-rule-builder">
@@ -1295,12 +1306,12 @@
 
               <div class="form-grid-2 transport-parents-row">
                 <div class="field">
-                  <label for="input-parents-home-address">Domicile week-end / vacances (optionnel)</label>
-                  <input type="text" id="input-parents-home-address" class="input" placeholder="Ex : 5 Avenue Victor Hugo, 54000 Nancy" />
+                  <label for="input-parents-home-address">Adresse secondaire / week-end (optionnel)</label>
+                  <input type="text" id="input-parents-home-address" class="input" placeholder="Ex : Ville ou adresse secondaire" />
                 </div>
                 <div class="field">
                   <label for="input-main-train-route">Trajet train principal (optionnel)</label>
-                  <input type="text" id="input-main-train-route" class="input" placeholder="Ex : Lille Europe – Paris Nord" />
+                  <input type="text" id="input-main-train-route" class="input" placeholder="Ex : Gare de départ – Gare d'arrivée" />
                 </div>
                 <div class="field hidden" id="field-train-station-margin">
                   <label for="sel-train-station-margin">Marge d'arrivée en gare avant un train</label>
@@ -1313,14 +1324,16 @@
                 </div>
               </div>
 
-              <div class="btn-group">
-                <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
-                  <span class="btn-spinner hidden" id="transvilles-spinner"></span>
-                  <span id="transvilles-btn-label">Mettre à jour les horaires Transvilles T1 / T2</span>
-                </button>
-                <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
+              <div id="transvilles-pack-block" class="hidden">
+                <div class="btn-group">
+                  <button class="btn btn-secondary" id="btn-update-transvilles" type="button">
+                    <span class="btn-spinner hidden" id="transvilles-spinner"></span>
+                    <span id="transvilles-btn-label">Mettre à jour les horaires du pack campus</span>
+                  </button>
+                  <span class="pill pill-commute" id="settings-transvilles-badge">Grille officielle T1 / T2</span>
+                </div>
+                <p class="hint-text" id="settings-transvilles-status"></p>
               </div>
-              <p class="hint-text" id="settings-transvilles-status">Pack campus Valenciennes : Campus Mont Houy (activé automatiquement si la ville correspond).</p>
             </div>
 
             <div class="card settings-card">
@@ -1334,7 +1347,6 @@
 
               <div class="btn-group">
                 <button class="btn btn-secondary" id="btn-import-ics" type="button">Importer un fichier .ics local</button>
-                <button class="btn btn-course-soft" id="btn-open-uphf" type="button">Ouvrir mon EDT UPHF</button>
                 <button class="btn btn-secondary hidden" id="btn-restore-dismissed-ics" type="button" aria-expanded="false">
                   Cours annulés (0)
                 </button>
@@ -1736,45 +1748,75 @@
     <div class="free-slot-popover-list" id="free-slot-popover-list"></div>
   </div>
 
-  <!-- Modale d'onboarding universel au premier lancement (création de profil local) -->
+  <!-- Modale dynamique : sélection de profil existant ou création de profil neutre -->
   <div class="quick-modal-backdrop hidden" id="profile-launch-backdrop" role="dialog" aria-modal="true" aria-labelledby="profile-launch-title">
     <div class="card quick-modal profile-launch-modal" id="profile-launch-modal">
       <div class="quick-modal-header">
         <div>
           <h2 id="profile-launch-title">Bienvenue sur SmartPlanner</h2>
-          <p class="card-desc" style="margin: 4px 0 0;">Crée ton profil local (stocké uniquement sur cet ordinateur, jamais partagé).</p>
+          <p class="card-desc" id="profile-launch-subtitle" style="margin: 4px 0 0;">Crée ton profil local (stocké uniquement sur cet ordinateur, jamais partagé).</p>
         </div>
         <button class="icon-btn" id="btn-profile-modal-close" type="button" title="Fermer">✕</button>
       </div>
+
+      <!-- Mode 1 : Sélection parmi les profils existants -->
+      <div id="profile-picker-pane" class="hidden">
+        <div class="profile-picker-grid" id="profile-picker-grid"></div>
+        <div class="quick-modal-actions" style="margin-top: 14px;">
+          <button class="btn btn-primary btn-full" id="btn-picker-create-profile" type="button">+ Créer un profil</button>
+        </div>
+      </div>
+
+      <!-- Mode 2 : Création / édition de profil neutre -->
       <form id="onboarding-form" class="onboarding-form" autocomplete="off">
         <div class="field">
-          <label for="input-onboard-firstname">Prénom *</label>
-          <input type="text" id="input-onboard-firstname" class="input" placeholder="Ex : Camille" required />
+          <label for="input-onboard-firstname">Nom / Prénom *</label>
+          <input type="text" id="input-onboard-firstname" class="input" placeholder="Ex : Alex" required />
         </div>
         <div class="field ban-autocomplete-wrap">
-          <label for="input-onboard-address">Adresse du domicile (auto-complétion BAN, optionnel)</label>
-          <input type="text" id="input-onboard-address" class="input" placeholder="Ex : 10 Rue de la République, Lyon" autocomplete="off" />
+          <label for="input-onboard-address">Ville ou adresse principale (optionnel)</label>
+          <input type="text" id="input-onboard-address" class="input" placeholder="Ex : Lyon ou 10 Rue de la République, Lyon" autocomplete="off" />
           <div class="ban-suggestions hidden" id="onboard-address-suggestions" role="listbox"></div>
         </div>
         <div class="field">
-          <label for="input-onboard-school">Établissement / lieu d'étude ou travail (optionnel)</label>
+          <label for="input-onboard-school">Établissement / lieu de travail (optionnel)</label>
           <input type="text" id="input-onboard-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
         </div>
-        <div class="field">
-          <label for="sel-onboard-commute-mode">Mode de trajet principal</label>
-          <select id="sel-onboard-commute-mode" class="input">
-            <option value="transit">Transports en commun</option>
-            <option value="walk">À pied</option>
-            <option value="bike">À vélo</option>
-            <option value="car">En voiture</option>
-          </select>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="sel-onboard-commute-mode">Trajet principal</label>
+            <select id="sel-onboard-commute-mode" class="input">
+              <option value="transit">Transports</option>
+              <option value="walk">À pied</option>
+              <option value="bike">À vélo</option>
+              <option value="car">Voiture</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sel-onboard-sleep-start">Coucher</label>
+            <select id="sel-onboard-sleep-start" class="input">
+              <option value="22:00">22:00</option>
+              <option value="22:30">22:30</option>
+              <option value="23:00">23:00</option>
+              <option value="23:30" selected>23:30</option>
+              <option value="00:00">00:00</option>
+              <option value="00:30">00:30</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sel-onboard-sleep-end">Réveil</label>
+            <select id="sel-onboard-sleep-end" class="input">
+              <option value="06:30">06:30</option>
+              <option value="07:00">07:00</option>
+              <option value="07:30" selected>07:30</option>
+              <option value="08:00">08:00</option>
+              <option value="08:30">08:30</option>
+              <option value="09:00">09:00</option>
+            </select>
+          </div>
         </div>
-        <label class="toggle-control" style="margin-top: 4px;">
-          <input type="checkbox" id="chk-onboard-campus-pack" />
-          <span class="toggle-track"><span class="toggle-thumb"></span></span>
-          <span class="toggle-label">Activer le pack campus INSA HdF Valenciennes (auto si Valenciennes)</span>
-        </label>
         <div class="quick-modal-actions" style="margin-top: 14px;">
+          <button class="btn btn-ghost hidden" id="btn-onboard-back-picker" type="button">← Retour</button>
           <button class="btn btn-primary" id="btn-complete-onboarding" type="submit">
             <span class="btn-spinner hidden" id="onboarding-spinner"></span>
             <span id="onboarding-btn-label">Créer mon profil</span>

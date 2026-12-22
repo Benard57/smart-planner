@@ -215,8 +215,7 @@ def test_app_config_defaults_and_validations() -> None:
     assert cfg.constraints.party_buffer.end_window_end == "06:00"
     assert cfg.constraints.party_buffer.next_day_start_time == "11:00"
     assert "tonus" in cfg.constraints.party_buffer.keywords
-    assert "Mont Houy" in cfg.known_campuses
-    assert "Carpeaux" in cfg.known_campuses
+    assert cfg.known_campuses == []
 
     with pytest.raises(ValidationError):
         AppConfig(timezone="Mars/Olympus_Mons")
@@ -381,13 +380,13 @@ def test_app_config_grace_transport_and_dynamic_rules_persistence(
     cfg = AppConfig()
     assert cfg.course_start_grace_minutes == 5
     assert cfg.transport.home_address == ""
-    assert cfg.transport.tram_line == "T1"
+    assert cfg.transport.tram_line == ""
     assert cfg.transport.nearest_tram_stop == ""
     assert cfg.transport.campus_stop == ""
     assert cfg.transport.campus_pack == "auto"
-    assert cfg.transport.walk_to_tram_minutes == 9
-    assert cfg.transport.campus_walk_minutes == 4
-    assert cfg.transport.tram_ride_minutes == 9
+    assert cfg.transport.walk_to_tram_minutes == 5
+    assert cfg.transport.campus_walk_minutes == 5
+    assert cfg.transport.tram_ride_minutes == 10
     assert cfg.dynamic_rules == []
 
     with pytest.raises(ValidationError):
@@ -456,13 +455,8 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
     assert AppConfig(theme_preset="matcha_sage").ui_theme == "matcha-bone"
     assert AppConfig(theme_preset="sunset_coral").ui_theme == "jungle-brass"
     store_names = {s.name for s in cfg.favorite_stores}
-    assert {"Otera", "Picard", "E.Leclerc Express", "Auchan", "Carrefour City", "Lidl"}.issubset(store_names)
-
-    stores_by_name = {s.name: s for s in cfg.favorite_stores}
-    assert "Chemin Vert" in stores_by_name["Picard"].area
-    assert "Aulnoy-lez-Valenciennes" in stores_by_name["Picard"].area
-    assert "Zone Chemin Vert" in stores_by_name["E.Leclerc Express"].area
-    assert "Aulnoy-lez-Valenciennes" in stores_by_name["E.Leclerc Express"].area
+    assert {"Supermarché", "Primeur / Frais", "Surgelés", "Pharmacie / Hygiène"}.issubset(store_names)
+    assert all(s.area == "" and s.lat is None and s.lon is None for s in cfg.favorite_stores)
 
     with pytest.raises(ValidationError):
         AppConfig(category_colors={"cours": "not-a-hex"})
@@ -486,7 +480,7 @@ def test_app_config_theme_presets_category_colors_and_groceries_persistence(
     assert reloaded.grocery_items[0].store == "Otera"
 
 
-def test_config_manager_migrates_legacy_downtown_picard_and_adds_leclerc_express(
+def test_config_manager_preserves_existing_custom_stores_without_overwriting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DEFAULT_GEMINI_API_KEY", raising=False)
@@ -498,27 +492,8 @@ def test_config_manager_migrates_legacy_downtown_picard_and_adds_leclerc_express
         json.dumps(
             {
                 "favorite_stores": [
-                    {
-                        "name": "Otera",
-                        "area": "Aulnoy-lez-Valenciennes (Zone Mont Houy)",
-                        "lat": 50.324,
-                        "lon": 3.516,
-                        "avg_shop_minutes": 15,
-                    },
-                    {
-                        "name": "Picard",
-                        "area": "Valenciennes Centre (Av. Clemenceau)",
-                        "lat": 50.354,
-                        "lon": 3.524,
-                        "avg_shop_minutes": 10,
-                    },
-                    {
-                        "name": "Auchan",
-                        "area": "Petite-Forêt (C.C. Aushopping)",
-                        "lat": 50.371,
-                        "lon": 3.479,
-                        "avg_shop_minutes": 20,
-                    },
+                    {"name": "Mon Supermarché", "area": "Centre-ville", "avg_shop_minutes": 15},
+                    {"name": "Boulangerie", "area": "Quartier Nord", "avg_shop_minutes": 8},
                 ]
             }
         ),
@@ -526,9 +501,7 @@ def test_config_manager_migrates_legacy_downtown_picard_and_adds_leclerc_express
     )
 
     manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
-    migrated = manager.load()
-    by_name = {s.name: s for s in migrated.favorite_stores}
-    assert "Chemin Vert" in by_name["Picard"].area
-    assert by_name["Picard"].lat == pytest.approx(50.332)
-    assert "E.Leclerc Express" in by_name
-    assert "Zone Chemin Vert" in by_name["E.Leclerc Express"].area
+    loaded = manager.load()
+    by_name = {s.name: s for s in loaded.favorite_stores}
+    assert set(by_name.keys()) == {"Mon Supermarché", "Boulangerie"}
+    assert by_name["Mon Supermarché"].area == "Centre-ville"
