@@ -50,8 +50,6 @@ jobs:
 
       - name: Build SmartPlanner.exe (PyInstaller --onefile --windowed)
         shell: pwsh
-        env:
-          DEFAULT_GEMINI_API_KEY: ${{ secrets.DEFAULT_GEMINI_API_KEY }}
         run: python build.py
 
       - name: Package release asset & generate latest.json

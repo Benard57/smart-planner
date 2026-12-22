@@ -1181,20 +1181,6 @@
     }
   }
 
-  async function handleRestoreDefaultKey() {
-    try {
-      const data = await callApi("restore_default_gemini_key");
-      $("input-gemini-key").value = data.gemini_api_key || "";
-      if (data.gemini_api_key) {
-        await handleSaveSettings({ auto: true });
-      } else {
-        showToast("Aucune clé API par défaut embarquée dans cet environnement.", "warn");
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  }
-
   function _stopUpdatePolling() {
     if (state.updatePollTimer) {
       clearInterval(state.updatePollTimer);
@@ -1507,7 +1493,6 @@
     handleConnectGoogle,
     handleDisconnectGoogle,
     handleImportLocalIcs,
-    handleRestoreDefaultKey,
     renderOllamaStatus,
     handleTestOllama,
     renderTasksApiStatus,

@@ -174,7 +174,6 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "delete_profile",
         "switch_profile",
         "save_settings",
-        "restore_default_gemini_key",
         "update_transvilles_schedule",
         "sync_dynamic_rules",
         "optimize_groceries",
@@ -187,6 +186,10 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
         "confirm_and_book_appointment",
     ):
         assert method in js_text
+
+    # Build public universal : aucun bouton "Restaurer la clé par défaut" dans l'UI
+    assert "btn-restore-key" not in html_text
+    assert "Restaurer la clé par défaut" not in html_text
 
 
 def _build_test_bridge(

@@ -467,7 +467,11 @@ def load_bundled_env(env_path: Path | None = None) -> dict[str, str]:
 
 
 def _load_embedded_gemini_api_key() -> str:
-    """Lit la clé API Gemini injectée au build dans `src/_embedded_secrets.py` (si présent)."""
+    """Lit la clé API Gemini injectée au build dans `src/_embedded_secrets.py` (désactivé sur `universal`)."""
+    from src.version import APP_VERSION, is_universal_version
+
+    if is_universal_version(APP_VERSION):
+        return ""
     try:
         from src import _embedded_secrets  # type: ignore[import-not-found]
     except ImportError:

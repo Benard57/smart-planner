@@ -163,7 +163,6 @@
     handleConnectGoogle,
     handleDisconnectGoogle,
     handleImportLocalIcs,
-    handleRestoreDefaultKey,
     handleTestOllama,
     renderTasksApiStatus,
     handleTestTasksApi,
@@ -848,7 +847,6 @@
         handleRestoreSingleIcsCourse(btn.dataset.dismissKey, btn.dataset.title || "");
       });
     }
-    $("btn-restore-key").addEventListener("click", handleRestoreDefaultKey);
     if ($("btn-test-ollama")) {
       $("btn-test-ollama").addEventListener("click", handleTestOllama);
     }

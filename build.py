@@ -22,6 +22,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.paths import get_default_gemini_api_key, get_default_tasks_api_token  # noqa: E402
+from src.version import APP_VERSION, is_universal_version  # noqa: E402
 
 SPEC_FILE = ROOT_DIR / "SmartPlanner.spec"
 EMBEDDED_SECRETS_FILE = ROOT_DIR / "src" / "_embedded_secrets.py"
@@ -62,19 +63,21 @@ def build(*, strict: bool = False) -> Path:
     if not WEB_INDEX_FILE.is_file():
         raise FileNotFoundError(f"Interface web pywebview introuvable : {WEB_INDEX_FILE}")
 
-    api_key = get_default_gemini_api_key()
-    tasks_api_token = get_default_tasks_api_token()
+    is_public_universal = is_universal_version(APP_VERSION)
+    api_key = "" if is_public_universal else get_default_gemini_api_key()
+    tasks_api_token = "" if is_public_universal else get_default_tasks_api_token()
     has_creds = CREDENTIALS_FILE.is_file()
 
+    print(f"[build] Version                   : {APP_VERSION}")
     print(f"[build] Icône détectée            : {ICON_FILE.relative_to(ROOT_DIR)}")
     print(f"[build] Interface web détectée    : {WEB_INDEX_FILE.relative_to(ROOT_DIR)}")
     print(f"[build] credentials.json détecté  : {'oui' if has_creds else 'non'}")
-    print(f"[build] Clé Gemini par défaut     : {'oui' if api_key else 'non'}")
-    print(f"[build] Token API tâches          : {'oui' if tasks_api_token else 'non'}")
+    print(f"[build] Clé Gemini par défaut     : {'non (build public universal)' if is_public_universal else ('oui' if api_key else 'non')}")
+    print(f"[build] Token API tâches          : {'non (build public universal)' if is_public_universal else ('oui' if tasks_api_token else 'non')}")
 
     if strict and not has_creds:
         raise RuntimeError("Mode --strict : credentials.json requis à la racine du projet.")
-    if strict and not api_key:
+    if strict and not is_public_universal and not api_key:
         raise RuntimeError("Mode --strict : DEFAULT_GEMINI_API_KEY requise (env ou .env).")
 
     try:
