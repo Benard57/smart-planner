@@ -28,7 +28,14 @@ from src.updater import (
     prepare_windows_backup_and_script,
     validate_manifest,
 )
-from src.version import APP_VERSION, is_newer_version, normalize_version, parse_version
+from src.version import (
+    APP_VERSION,
+    DEFAULT_UPDATE_MANIFEST_URL,
+    is_newer_version,
+    is_universal_version,
+    normalize_version,
+    parse_version,
+)
 
 
 class _FakeHTTPResponse(io.BytesIO):
@@ -45,12 +52,23 @@ class _FakeHTTPResponse(io.BytesIO):
 
 def test_version_single_source_of_truth() -> None:
     assert __version__ == APP_VERSION
+    assert APP_VERSION == "0.4.1-universal"
+    assert DEFAULT_UPDATE_MANIFEST_URL == ""
+    assert is_universal_version(APP_VERSION) is True
+    assert is_universal_version("0.3.0") is False
     assert normalize_version("v1.2.3") == "1.2.3"
     assert parse_version("v0.2.5") == (0, 2, 5)
+    assert parse_version("0.4.1-universal") == (0, 4, 1)
     assert parse_version("1.4") == (1, 4, 0)
     assert is_newer_version("0.2.0", "0.1.0") is True
     assert is_newer_version("v0.1.0", "0.1.0") is False
     assert is_newer_version("0.0.9", "0.1.0") is False
+    # Isolation du canal universal : jamais proposer une release main (v0.3.0, v0.3.1 ou v0.5.0)
+    assert is_newer_version("0.3.0", "0.4.1-universal") is False
+    assert is_newer_version("0.3.1", "0.4.1-universal") is False
+    assert is_newer_version("0.5.0", "0.4.1-universal") is False
+    assert is_newer_version("0.4.1-universal", "0.4.1-universal") is False
+    assert is_newer_version("0.4.2-universal", "0.4.1-universal") is True
     with pytest.raises(ValueError):
         parse_version("invalid")
 
@@ -115,6 +133,26 @@ def test_check_for_update_states() -> None:
         res = check_for_update(current_version="0.1.0", manifest_url="https://example.com/latest.json")
     assert res["status"] == "error"
     assert "connexion" in res["error"].lower()
+
+    # 4. Sans URL configurée (défaut universal) : aucun appel à releases/latest, erreur explicite
+    res_unconfigured = check_for_update(current_version="0.4.1-universal", manifest_url="")
+    assert res_unconfigured["status"] == "error"
+    assert "universal" in res_unconfigured["error"].lower()
+
+    # 5. Canal universal recevant un manifeste main (ex. 0.5.0 sans -universal) : jamais update_available
+    payload_main = json.dumps(
+        {
+            "version": "0.5.0",
+            "url": "https://example.com/SmartPlanner.exe",
+            "sha256": sha,
+        }
+    ).encode("utf-8")
+    with patch("src.updater.urllib.request.urlopen", return_value=_FakeHTTPResponse(payload_main)):
+        res_iso = check_for_update(
+            current_version="0.4.1-universal",
+            manifest_url="https://example.com/latest.json",
+        )
+    assert res_iso["status"] == "up_to_date"
 
 
 def test_download_update_verifies_sha256_and_reports_progress(tmp_path: Path) -> None:
@@ -221,10 +259,11 @@ def test_bridge_update_endpoints_and_profile_isolation(tmp_path: Path) -> None:
     bridge_chloe = SmartPlannerBridge(data_dir=chloe_dir, profile="default")
     bridge_matteo = SmartPlannerBridge(data_dir=matteo_dir, profile="matteo")
 
+    bridge_chloe.save_settings({"update_manifest_url": "https://example.com/universal/latest.json"})
     sha = hashlib.sha256(b"payload").hexdigest()
     manifest_bytes = json.dumps(
         {
-            "version": "0.5.0",
+            "version": "0.5.0-universal",
             "url": "https://example.com/SmartPlanner.exe",
             "sha256": sha,
             "notes": "Test",
@@ -236,7 +275,7 @@ def test_bridge_update_endpoints_and_profile_isolation(tmp_path: Path) -> None:
 
     assert resp["ok"] is True
     assert resp["data"]["status"] == "update_available"
-    assert resp["data"]["latest_version"] == "0.5.0"
+    assert resp["data"]["latest_version"] == "0.5.0-universal"
 
     status_resp = bridge_chloe.get_update_status()
     assert status_resp["ok"] is True

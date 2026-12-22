@@ -36,7 +36,7 @@ from src.paths import get_cache_dir, get_edt_watch_dirs, get_ics_cache_path
 logger = logging.getLogger("smartplanner.ics")
 
 DEFAULT_HTTP_TIMEOUT_SECONDS = 15
-DEFAULT_USER_AGENT = "SmartPlanner/0.1 (+https://github.com/Benard57/smart-planner)"
+DEFAULT_USER_AGENT = "SmartPlanner/0.4"
 
 _RES_SUMMARY_RE = re.compile(r"^RES(?:\s*[:\-–—]\s*(.*))?$", re.IGNORECASE)
 _COURSE_PREFIX_RE = re.compile(

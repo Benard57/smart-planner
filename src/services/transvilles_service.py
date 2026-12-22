@@ -45,7 +45,7 @@ logger = logging.getLogger("smartplanner.transvilles")
 TRANSVILLES_GTFS_DISCOVERY_URL = "https://transport.data.gouv.fr/api/datasets?q=transvilles"
 TRANSVILLES_CACHE_FILENAME = "transvilles_t1_schedule.json"
 DEFAULT_HTTP_TIMEOUT_SECONDS = 20
-DEFAULT_USER_AGENT = "SmartPlanner/0.1 (+https://github.com/Benard57/smart-planner)"
+DEFAULT_USER_AGENT = "SmartPlanner/0.4"
 
 ORIGIN_STOP_NAME = "Nungesser"
 CHEMIN_VERT_STOP_NAME = "Chemin Vert"

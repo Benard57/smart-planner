@@ -43,7 +43,7 @@ NEARBY_STOPS_CACHE_FILENAME = "nearby_stops_cache.json"
 TRAVEL_CACHE_FILENAME = "travel_minutes_cache.json"
 TRAVEL_CACHE_TTL_SECONDS = 20 * 60  # 20 minutes par couple origine/destination + tranche horaire
 TRAVEL_TIME_BUCKET_MINUTES = 15
-DEFAULT_USER_AGENT = f"SmartPlanner/{APP_VERSION} (+https://github.com/Benard57/smart-planner)"
+DEFAULT_USER_AGENT = f"SmartPlanner/{APP_VERSION}"
 
 StopMode = Literal["tram", "metro", "rer", "train", "bus"]
 TravelMode = Literal["drive", "transit", "walk", "bike"]

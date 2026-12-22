@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 
-APP_VERSION = "0.3.0"
-DEFAULT_UPDATE_MANIFEST_URL = (
-    "https://github.com/Benard57/smart-planner/releases/latest/download/latest.json"
-)
+APP_VERSION = "0.4.1-universal"
+# Canal `universal` isolé de `releases/latest` (branche `main` / v0.3.x) :
+# aucune URL personnelle ni canal `main` par défaut.
+DEFAULT_UPDATE_MANIFEST_URL = ""
 UPDATE_MANIFEST_ENV_VAR = "SMARTPLANNER_UPDATE_MANIFEST_URL"
 
 _SEMVER_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+].*)?\s*$", re.IGNORECASE)
@@ -21,8 +21,13 @@ def normalize_version(raw: str | None) -> str:
     return cleaned
 
 
+def is_universal_version(raw: str | None) -> bool:
+    """Indique si la version appartient au canal `universal` (suffixe `-universal`)."""
+    return normalize_version(raw).lower().endswith("-universal")
+
+
 def parse_version(raw: str | None) -> tuple[int, int, int]:
-    """Convertit une version semver (`vX.Y.Z` ou `X.Y.Z`) en tuple `(major, minor, patch)`.
+    """Convertit une version semver (`vX.Y.Z` ou `X.Y.Z-universal`) en tuple `(major, minor, patch)`.
 
     Lève `ValueError` si la chaîne est vide ou invalide.
     """
@@ -37,6 +42,12 @@ def parse_version(raw: str | None) -> tuple[int, int, int]:
 
 
 def is_newer_version(candidate: str | None, current: str | None = None) -> bool:
-    """Indique si `candidate` est strictement plus récente que `current` (défaut : `APP_VERSION`)."""
+    """Indique si `candidate` est strictement plus récente que `current` (défaut : `APP_VERSION`).
+
+    Isolation de canal : un build `-universal` n'accepte jamais une release d'un autre canal
+    (ex. `v0.3.0` / `v0.3.1` de `main`).
+    """
     ref = APP_VERSION if current is None else current
+    if is_universal_version(ref) and not is_universal_version(candidate):
+        return False
     return parse_version(candidate) > parse_version(ref)

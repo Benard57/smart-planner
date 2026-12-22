@@ -170,6 +170,20 @@ def check_for_update(
     """Vérifie si une version plus récente est disponible via le manifeste JSON distant."""
     current = normalize_version(current_version or APP_VERSION)
     url = resolve_manifest_url(manifest_url)
+    if not url:
+        return {
+            "status": "error",
+            "current_version": current,
+            "latest_version": "",
+            "manifest_url": "",
+            "notes": "",
+            "url": "",
+            "sha256": "",
+            "error": (
+                "Aucune source OTA configurée pour ce build universal. "
+                "Renseigne une URL de manifeste latest.json (canal universal) dans Réglages → Avancé → Mises à jour."
+            ),
+        }
 
     try:
         validated_url = _validate_http_url(url)
