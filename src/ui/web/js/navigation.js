@@ -33,6 +33,9 @@
     const aliases = {
       profile: "profile",
       daily: "profile",
+      recurring: "recurring",
+      routines: "recurring",
+      rules: "recurring",
       transport: "transport",
       agenda: "transport",
       appearance: "appearance",
@@ -95,6 +98,7 @@
     }
     const panes = {
       profile: $("settings-pane-profile"),
+      recurring: $("settings-pane-recurring"),
       transport: $("settings-pane-transport"),
       appearance: $("settings-pane-appearance"),
     };

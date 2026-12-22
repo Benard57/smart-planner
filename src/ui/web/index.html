@@ -974,6 +974,9 @@
           <button class="subtab-btn active" type="button" role="tab" aria-selected="true" data-settings-subtab="profile">
             Profil
           </button>
+          <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="recurring">
+            Récurrents
+          </button>
           <button class="subtab-btn" type="button" role="tab" aria-selected="false" data-settings-subtab="transport">
             Transports &amp; Calendrier
           </button>
@@ -1135,8 +1138,10 @@
                 </div>
               </div>
             </div>
+          </div>
 
-            <!-- Section unique fusionnée : Récurrents (Cours permanents + Habitudes récurrentes) -->
+          <!-- Sous-onglet 2 : Récurrents (Cours permanents + Habitudes récurrentes) -->
+          <div class="subtab-pane settings-subtab-pane" id="settings-pane-recurring" role="tabpanel" hidden>
             <div class="card settings-card" id="card-dynamic-rules">
               <div class="card-head-row">
                 <div>
@@ -1624,118 +1629,124 @@
             <details class="card settings-card advanced-accordion" id="settings-advanced-accordion">
               <summary class="advanced-accordion-summary">
                 <span>Avancé (optionnel)</span>
-                <span class="hint-text" style="margin: 0;">IA (Gemini / proxy / Ollama), serveur tâches &amp; URL OTA</span>
+                <span class="hint-text" style="margin: 0;">IA (Gemini / proxy), Ollama, webhook tâches &amp; OTA</span>
               </summary>
 
               <div class="advanced-accordion-body">
-                <div class="advanced-section">
-                  <div class="card-head-row">
-                    <div>
-                      <h3>IA Gemini &amp; Proxy serveur</h3>
-                      <p class="card-desc">Gemini est le moteur IA par défaut. Utilise un proxy serveur ou une clé API personnelle si besoin.</p>
-                    </div>
+                <details class="advanced-sub-accordion" id="advanced-accordion-ai">
+                  <summary class="advanced-sub-summary">
+                    <span>IA Gemini &amp; Proxy serveur</span>
                     <span class="header-meta-text" id="settings-model-badge">gemini-3.5-flash-lite</span>
-                  </div>
+                  </summary>
+                  <div class="advanced-sub-body">
+                    <p class="card-desc">Gemini est le moteur IA par défaut. Utilise un proxy serveur ou une clé API personnelle si besoin.</p>
 
-                  <div class="field-block">
-                    <label class="field-label" for="input-ai-proxy-url">URL Proxy IA (optionnel)</label>
-                    <input type="url" id="input-ai-proxy-url" class="input" placeholder="https://proxy-ia.exemple.fr" value="" autocomplete="off" />
-                  </div>
+                    <div class="field-block">
+                      <label class="field-label" for="input-ai-proxy-url">URL Proxy IA (optionnel)</label>
+                      <input type="url" id="input-ai-proxy-url" class="input" placeholder="https://proxy-ia.exemple.fr" value="" autocomplete="off" />
+                    </div>
 
-                  <div class="field-block">
-                    <label class="field-label" for="input-gemini-key">Clé API Gemini personnelle</label>
-                    <div class="api-key-row">
-                      <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
-                      <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
+                    <div class="field-block">
+                      <label class="field-label" for="input-gemini-key">Clé API Gemini personnelle</label>
+                      <div class="api-key-row">
+                        <input type="password" id="input-gemini-key" class="input" placeholder="Clé API Google Gemini (AIza...)" autocomplete="off" />
+                        <button class="btn btn-secondary" id="btn-toggle-key" type="button">Afficher</button>
+                      </div>
                     </div>
                   </div>
-                </div>
+                </details>
 
-                <div class="advanced-section" id="card-ai-provider">
-                  <div class="card-head-row">
-                    <div>
-                      <h3>Moteur IA &amp; Ollama local</h3>
-                      <p class="card-desc">Par défaut sur Gemini. Tu peux aussi activer un modèle local Ollama (7B–14B) ou une cascade avec repli automatique.</p>
-                    </div>
+                <details class="advanced-sub-accordion" id="card-ai-provider">
+                  <summary class="advanced-sub-summary">
+                    <span>Moteur IA &amp; Ollama local</span>
                     <span class="pill pill-commute" id="settings-ollama-badge">Non testé</span>
-                  </div>
+                  </summary>
+                  <div class="advanced-sub-body">
+                    <p class="card-desc">Par défaut sur Gemini. Tu peux aussi activer un modèle local Ollama (7B–14B) ou une cascade avec repli automatique.</p>
 
-                  <div class="form-grid-4">
-                    <div class="field">
-                      <label for="sel-ai-provider">Mode IA</label>
-                      <select id="sel-ai-provider" class="input">
-                        <option value="gemini" selected>Gemini (par défaut)</option>
-                        <option value="gemini_then_ollama">Gemini → repli Ollama local</option>
-                        <option value="ollama_then_gemini">Ollama local → repli Gemini</option>
-                        <option value="ollama">Ollama local uniquement</option>
-                      </select>
+                    <div class="form-grid-4">
+                      <div class="field">
+                        <label for="sel-ai-provider">Mode IA</label>
+                        <select id="sel-ai-provider" class="input">
+                          <option value="gemini" selected>Gemini (par défaut)</option>
+                          <option value="gemini_then_ollama">Gemini → repli Ollama local</option>
+                          <option value="ollama_then_gemini">Ollama local → repli Gemini</option>
+                          <option value="ollama">Ollama local uniquement</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="input-ollama-url">URL Ollama locale</label>
+                        <input type="url" id="input-ollama-url" class="input" placeholder="http://127.0.0.1:11434" value="http://127.0.0.1:11434" autocomplete="off" />
+                      </div>
+                      <div class="field">
+                        <label for="input-ollama-model">Modèle local (7B–14B)</label>
+                        <input type="text" id="input-ollama-model" class="input" list="ollama-model-suggestions" placeholder="qwen2.5:7b" value="qwen2.5:7b" autocomplete="off" />
+                        <datalist id="ollama-model-suggestions">
+                          <option value="qwen2.5:7b"></option>
+                          <option value="qwen2.5:14b"></option>
+                          <option value="llama3.1:8b"></option>
+                          <option value="mistral-nemo:12b"></option>
+                          <option value="gemma2:9b"></option>
+                        </datalist>
+                      </div>
+                      <div class="field">
+                        <label for="input-ollama-timeout">Timeout local (sec)</label>
+                        <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" />
+                      </div>
                     </div>
-                    <div class="field">
-                      <label for="input-ollama-url">URL Ollama locale</label>
-                      <input type="url" id="input-ollama-url" class="input" placeholder="http://127.0.0.1:11434" value="http://127.0.0.1:11434" autocomplete="off" />
-                    </div>
-                    <div class="field">
-                      <label for="input-ollama-model">Modèle local (7B–14B)</label>
-                      <input type="text" id="input-ollama-model" class="input" list="ollama-model-suggestions" placeholder="qwen2.5:7b" value="qwen2.5:7b" autocomplete="off" />
-                      <datalist id="ollama-model-suggestions">
-                        <option value="qwen2.5:7b"></option>
-                        <option value="qwen2.5:14b"></option>
-                        <option value="llama3.1:8b"></option>
-                        <option value="mistral-nemo:12b"></option>
-                        <option value="gemma2:9b"></option>
-                      </datalist>
-                    </div>
-                    <div class="field">
-                      <label for="input-ollama-timeout">Timeout local (sec)</label>
-                      <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" />
-                    </div>
-                  </div>
 
-                  <div class="btn-group" style="margin-top: 12px;">
-                    <button class="btn btn-secondary btn-sm" id="btn-test-ollama" type="button">
-                      <span class="btn-spinner hidden" id="ollama-test-spinner"></span>
-                      <span>Tester la connexion Ollama</span>
-                    </button>
-                  </div>
-                  <p class="hint-text" id="settings-ollama-status">Si Ollama est arrêté ou dépasse le timeout, SmartPlanner bascule automatiquement sur le placement local déterministe.</p>
-                </div>
-
-                <div class="advanced-section" id="card-tasks-api">
-                  <div class="card-head-row">
-                    <div>
-                      <h3>Synchronisation des tâches (API serveur / webhook)</h3>
-                      <p class="card-desc">Synchronise tes tâches avec un serveur personnel avec repli silencieux sur le cache local si hors ligne.</p>
+                    <div class="btn-group" style="margin-top: 12px;">
+                      <button class="btn btn-secondary btn-sm" id="btn-test-ollama" type="button">
+                        <span class="btn-spinner hidden" id="ollama-test-spinner"></span>
+                        <span>Tester la connexion Ollama</span>
+                      </button>
                     </div>
+                    <p class="hint-text" id="settings-ollama-status">Si Ollama est arrêté ou dépasse le timeout, SmartPlanner bascule automatiquement sur le placement local déterministe.</p>
+                  </div>
+                </details>
+
+                <details class="advanced-sub-accordion" id="card-tasks-api">
+                  <summary class="advanced-sub-summary">
+                    <span>Synchronisation des tâches (API serveur / webhook)</span>
                     <span class="pill pill-commute" id="settings-tasks-api-badge">Non testé</span>
-                  </div>
+                  </summary>
+                  <div class="advanced-sub-body">
+                    <p class="card-desc">Synchronise tes tâches avec un serveur personnel avec repli silencieux sur le cache local si hors ligne.</p>
 
-                  <div class="form-grid-2">
-                    <div class="field">
-                      <label for="input-tasks-api-url">URL API tâches</label>
-                      <input type="text" inputmode="url" id="input-tasks-api-url" class="input" placeholder="http://127.0.0.1:8090" value="" autocomplete="off" />
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="input-tasks-api-url">URL API tâches</label>
+                        <input type="text" inputmode="url" id="input-tasks-api-url" class="input" placeholder="http://127.0.0.1:8090" value="" autocomplete="off" />
+                      </div>
+                      <div class="field">
+                        <label for="input-tasks-api-token">Token Bearer (API_TOKEN)</label>
+                        <input type="password" id="input-tasks-api-token" class="input" placeholder="Colle le token du serveur…" autocomplete="off" />
+                      </div>
                     </div>
-                    <div class="field">
-                      <label for="input-tasks-api-token">Token Bearer (API_TOKEN)</label>
-                      <input type="password" id="input-tasks-api-token" class="input" placeholder="Colle le token du serveur…" autocomplete="off" />
+
+                    <div class="btn-group" style="margin-top: 12px;">
+                      <button class="btn btn-secondary btn-sm" id="btn-test-tasks-api" type="button">
+                        <span class="btn-spinner hidden" id="tasks-api-test-spinner"></span>
+                        <span>Tester &amp; synchroniser</span>
+                      </button>
+                    </div>
+                    <p class="hint-text" id="settings-tasks-api-status">En cas d'indisponibilité réseau, les tâches restent enregistrées localement dans config.json.</p>
+                  </div>
+                </details>
+
+                <details class="advanced-sub-accordion" id="card-ota-manifest-url">
+                  <summary class="advanced-sub-summary">
+                    <span>Mises à jour OTA (URL manifeste personnalisé)</span>
+                    <span class="hint-text" style="margin: 0;">Canal universal</span>
+                  </summary>
+                  <div class="advanced-sub-body">
+                    <div class="field-block" style="margin-bottom: 0;">
+                      <label class="field-label" for="input-update-manifest-url">URL du manifeste OTA (latest.json personnalisé)</label>
+                      <input type="url" id="input-update-manifest-url" class="input" placeholder="https://exemple.fr/smartplanner/universal/latest.json" value="" autocomplete="off" />
+                      <p class="hint-text">Canal universal isolé : renseigne l'URL d'un manifeste latest.json dédié aux builds universal (laisse vide pour ne pas vérifier automatiquement).</p>
                     </div>
                   </div>
-
-                  <div class="btn-group" style="margin-top: 12px;">
-                    <button class="btn btn-secondary btn-sm" id="btn-test-tasks-api" type="button">
-                      <span class="btn-spinner hidden" id="tasks-api-test-spinner"></span>
-                      <span>Tester &amp; synchroniser</span>
-                    </button>
-                  </div>
-                  <p class="hint-text" id="settings-tasks-api-status">En cas d'indisponibilité réseau, les tâches restent enregistrées localement dans config.json.</p>
-                </div>
-
-                <div class="advanced-section" id="card-ota-manifest-url">
-                  <div class="field-block">
-                    <label class="field-label" for="input-update-manifest-url">URL du manifeste OTA (latest.json personnalisé)</label>
-                    <input type="url" id="input-update-manifest-url" class="input" placeholder="https://exemple.fr/smartplanner/universal/latest.json" value="" autocomplete="off" />
-                    <p class="hint-text">Canal universal isolé : renseigne l'URL d'un manifeste latest.json dédié aux builds universal (laisse vide pour ne pas vérifier automatiquement).</p>
-                  </div>
-                </div>
+                </details>
               </div>
             </details>
           </div>

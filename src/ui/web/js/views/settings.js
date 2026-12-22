@@ -731,7 +731,7 @@
   }
 
   function openPermanentRulesSettings() {
-    navigate("settings", "daily");
+    navigate("settings", "recurring");
     const card = $("card-dynamic-rules");
     if (card && typeof card.scrollIntoView === "function") {
       card.scrollIntoView({ behavior: "smooth", block: "start" });

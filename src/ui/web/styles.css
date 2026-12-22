@@ -5358,10 +5358,44 @@ select.input {
   content: "▾";
 }
 .advanced-accordion-body {
-  padding: 0 20px 20px;
+  padding: 14px 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+}
+.advanced-sub-accordion {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface-2);
+  overflow: hidden;
+}
+.advanced-sub-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.94rem;
+  list-style: none;
+  user-select: none;
+}
+.advanced-sub-summary::-webkit-details-marker {
+  display: none;
+}
+.advanced-sub-summary::before {
+  content: "▸";
+  font-size: 0.85rem;
+  opacity: 0.75;
+  margin-right: 6px;
+}
+.advanced-sub-accordion[open] > .advanced-sub-summary::before {
+  content: "▾";
+}
+.advanced-sub-body {
+  padding: 12px 16px 16px;
   border-top: 1px solid var(--border);
 }
 .advanced-section {
