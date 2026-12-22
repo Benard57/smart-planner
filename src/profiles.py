@@ -17,6 +17,8 @@ from src.models import (
     AppConfig,
     ConstraintsConfig,
     DEFAULT_UI_THEME,
+    PlaceLocation,
+    ProfilePlaces,
     TransportConfig,
     UserIdentity,
     default_generic_stores,
@@ -74,6 +76,7 @@ def build_profile_config(
     return AppConfig(
         profile_id=norm,
         profile_label=clean_label,
+        places=ProfilePlaces(),
         ui_theme=DEFAULT_UI_THEME,
         theme_preset=DEFAULT_UI_THEME,
         user_identity=UserIdentity(first_name=clean_label),
@@ -91,9 +94,13 @@ def create_profile_on_disk(
     address: str = "",
     postcode: str = "",
     school_or_workplace: str = "",
+    gym_address: str = "",
     commute_mode: str = "transit",
     sleep_start: str = "23:30",
     sleep_end: str = "07:30",
+    bedtime_target: str | None = None,
+    wake_target: str | None = None,
+    morning_prep_minutes: int = 30,
     home_lat: float | None = None,
     home_lon: float | None = None,
     nearby_stops: list[dict[str, Any]] | None = None,
@@ -119,12 +126,22 @@ def create_profile_on_disk(
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     valid_mode = str(commute_mode or "transit").strip().lower()
+    if valid_mode == "drive":
+        valid_mode = "car"
     if valid_mode not in ("transit", "walk", "bike", "car", "tram", "auto"):
         valid_mode = "transit"
 
+    resolved_bedtime = (bedtime_target or sleep_start or "23:30").strip()
+    resolved_wake = (wake_target or sleep_end or "07:30").strip()
+    resolved_prep = max(0, min(180, int(morning_prep_minutes)))
+    clean_addr = str(address or "").strip()
+    clean_city = str(city or "").strip()
+    clean_school = str(school_or_workplace or "").strip()
+    clean_gym = str(gym_address or "").strip()
+
     transport_kwargs: dict[str, Any] = {
-        "home_address": str(address or "").strip(),
-        "home_city": str(city or "").strip(),
+        "home_address": clean_addr,
+        "home_city": clean_city,
         "home_postcode": str(postcode or "").strip(),
         "commute_mode": valid_mode,
         "campus_pack": campus_pack if campus_pack in ("auto", "insa_hdf_valenciennes", "none") else "auto",
@@ -140,14 +157,22 @@ def create_profile_on_disk(
     cfg = AppConfig(
         profile_id=slug,
         profile_label=clean_name,
-        school_or_workplace=str(school_or_workplace or "").strip(),
+        school_or_workplace=clean_school,
+        places=ProfilePlaces(
+            home=PlaceLocation(address=clean_addr, city=clean_city, lat=home_lat, lon=home_lon),
+            work_or_school=PlaceLocation(address=clean_school),
+            gym=PlaceLocation(address=clean_gym),
+        ),
         onboarding_completed=True,
         ui_theme=DEFAULT_UI_THEME,
         theme_preset=DEFAULT_UI_THEME,
         user_identity=UserIdentity(first_name=clean_name),
         constraints=ConstraintsConfig(
-            sleep_start=sleep_start or "23:30",
-            sleep_end=sleep_end or "07:30",
+            bedtime_target=resolved_bedtime,
+            wake_target=resolved_wake,
+            morning_prep_minutes=resolved_prep,
+            sleep_start=resolved_bedtime,
+            sleep_end=resolved_wake,
         ),
         transport=TransportConfig(**transport_kwargs),
         favorite_stores=default_generic_stores(),

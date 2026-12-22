@@ -989,20 +989,28 @@
                   <input type="text" id="input-id-lastname" class="input" placeholder="Nom (optionnel)" />
                 </div>
                 <div class="field">
-                  <label for="input-profile-city">Ville / Lieu principal (optionnel)</label>
-                  <input type="text" id="input-profile-city" class="input" placeholder="Ex : Lyon, Paris, Bordeaux…" />
-                </div>
-                <div class="field">
-                  <label for="input-profile-school">Établissement / Travail (optionnel)</label>
-                  <input type="text" id="input-profile-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
-                </div>
-                <div class="field">
                   <label for="input-id-phone">Téléphone</label>
                   <input type="tel" id="input-id-phone" class="input" placeholder="06 12 34 56 78" />
                 </div>
                 <div class="field">
                   <label for="input-id-email">Email</label>
                   <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
+                </div>
+                <div class="field">
+                  <label for="input-place-home">Domicile (adresse / ville, optionnel)</label>
+                  <input type="text" id="input-place-home" class="input" placeholder="Ex : 10 Rue de la République, Lyon" />
+                </div>
+                <div class="field">
+                  <label for="input-profile-city">Ville principale (optionnel)</label>
+                  <input type="text" id="input-profile-city" class="input" placeholder="Ex : Lyon, Paris, Bordeaux…" />
+                </div>
+                <div class="field">
+                  <label for="input-profile-school">École / Travail (adresse / ville, optionnel)</label>
+                  <input type="text" id="input-profile-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
+                </div>
+                <div class="field">
+                  <label for="input-place-gym">Salle de sport (adresse / ville, facultatif)</label>
+                  <input type="text" id="input-place-gym" class="input" placeholder="Ex : Salle de sport, piscine…" />
                 </div>
               </div>
             </div>
@@ -1024,12 +1032,16 @@
 
               <div class="form-grid-4">
                 <div class="field">
-                  <label for="sel-sleep-start">Coucher</label>
+                  <label for="sel-sleep-start">Objectif de coucher</label>
                   <select id="sel-sleep-start" class="input"></select>
                 </div>
                 <div class="field">
-                  <label for="sel-sleep-end">Réveil</label>
+                  <label for="sel-sleep-end">Objectif de réveil</label>
                   <select id="sel-sleep-end" class="input"></select>
+                </div>
+                <div class="field">
+                  <label for="input-morning-prep">Temps de préparation le matin (min)</label>
+                  <input type="number" id="input-morning-prep" class="input" min="0" max="180" step="5" value="30" />
                 </div>
                 <div class="field">
                   <label for="sel-lunch-start">Déjeuner (début)</label>
@@ -1774,15 +1786,19 @@
           <input type="text" id="input-onboard-firstname" class="input" placeholder="Ex : Alex" required />
         </div>
         <div class="field ban-autocomplete-wrap">
-          <label for="input-onboard-address">Ville ou adresse principale (optionnel)</label>
+          <label for="input-onboard-address">Domicile (adresse / ville, optionnel)</label>
           <input type="text" id="input-onboard-address" class="input" placeholder="Ex : Lyon ou 10 Rue de la République, Lyon" autocomplete="off" />
           <div class="ban-suggestions hidden" id="onboard-address-suggestions" role="listbox"></div>
         </div>
         <div class="field">
-          <label for="input-onboard-school">Établissement / lieu de travail (optionnel)</label>
+          <label for="input-onboard-school">École / Travail (adresse / ville, optionnel)</label>
           <input type="text" id="input-onboard-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
         </div>
-        <div class="form-grid-3">
+        <div class="field">
+          <label for="input-onboard-gym">Salle de sport (adresse / ville, facultatif)</label>
+          <input type="text" id="input-onboard-gym" class="input" placeholder="Ex : Salle de sport, piscine…" />
+        </div>
+        <div class="form-grid-4">
           <div class="field">
             <label for="sel-onboard-commute-mode">Trajet principal</label>
             <select id="sel-onboard-commute-mode" class="input">
@@ -1793,7 +1809,7 @@
             </select>
           </div>
           <div class="field">
-            <label for="sel-onboard-sleep-start">Coucher</label>
+            <label for="sel-onboard-sleep-start">Objectif de coucher</label>
             <select id="sel-onboard-sleep-start" class="input">
               <option value="22:00">22:00</option>
               <option value="22:30">22:30</option>
@@ -1804,15 +1820,19 @@
             </select>
           </div>
           <div class="field">
-            <label for="sel-onboard-sleep-end">Réveil</label>
+            <label for="sel-onboard-sleep-end">Objectif de réveil</label>
             <select id="sel-onboard-sleep-end" class="input">
               <option value="06:30">06:30</option>
               <option value="07:00">07:00</option>
-              <option value="07:30" selected>07:30</option>
+              <option value="07:30">07:30</option>
               <option value="08:00">08:00</option>
-              <option value="08:30">08:30</option>
+              <option value="08:30" selected>08:30</option>
               <option value="09:00">09:00</option>
             </select>
+          </div>
+          <div class="field">
+            <label for="input-onboard-morning-prep">Préparation matin (min)</label>
+            <input type="number" id="input-onboard-morning-prep" class="input" min="0" max="180" step="5" value="30" />
           </div>
         </div>
         <div class="quick-modal-actions" style="margin-top: 14px;">

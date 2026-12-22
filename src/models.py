@@ -844,6 +844,9 @@ class PartyBufferConfig(BaseModel):
 class ConstraintsConfig(BaseModel):
     """Contraintes quotidiennes fixes bloquées avant le placement des tâches."""
 
+    bedtime_target: str = "23:30"
+    wake_target: str = "07:30"
+    morning_prep_minutes: Annotated[int, Field(ge=0, le=180)] = 30
     sleep_start: str = "23:30"
     sleep_end: str = "07:30"
     lunch_enabled: bool = True
@@ -858,7 +861,31 @@ class ConstraintsConfig(BaseModel):
     noisy_task_end: str = "20:00"
     party_buffer: PartyBufferConfig = Field(default_factory=PartyBufferConfig)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_sleep_target_aliases(cls, data: object) -> object:
+        """Assure la rétrocompatibilité entre `sleep_start`/`sleep_end` et `bedtime_target`/`wake_target`."""
+        if not isinstance(data, dict):
+            return data
+        copied = dict(data)
+        has_bed = bool(copied.get("bedtime_target"))
+        has_sleep_s = bool(copied.get("sleep_start"))
+        if has_bed and not has_sleep_s:
+            copied["sleep_start"] = copied["bedtime_target"]
+        elif has_sleep_s and not has_bed:
+            copied["bedtime_target"] = copied["sleep_start"]
+
+        has_wake = bool(copied.get("wake_target"))
+        has_sleep_e = bool(copied.get("sleep_end"))
+        if has_wake and not has_sleep_e:
+            copied["sleep_end"] = copied["wake_target"]
+        elif has_sleep_e and not has_wake:
+            copied["wake_target"] = copied["sleep_end"]
+        return copied
+
     @field_validator(
+        "bedtime_target",
+        "wake_target",
         "sleep_start",
         "sleep_end",
         "lunch_start",
@@ -889,6 +916,50 @@ class SchedulingConfig(BaseModel):
     horizon_days: Annotated[int, Field(ge=1, le=28)] = 14
     min_free_slot_minutes: Annotated[int, Field(ge=15, le=180)] = 15
     default_break_between_tasks_minutes: Annotated[int, Field(ge=0, le=60)] = 15
+
+
+class PlaceLocation(BaseModel):
+    """Lieu nommé du profil utilisateur (domicile, école/travail, salle de sport)."""
+
+    label: str = ""
+    address: str = ""
+    city: str = ""
+    lat: float | None = None
+    lon: float | None = None
+
+    @field_validator("label", "address", "city", mode="before")
+    @classmethod
+    def _strip_place_text(cls, value: object) -> str:
+        return str(value or "").strip()
+
+    @property
+    def display(self) -> str:
+        """Retourne un libellé lisible pour l'UI et le calcul de trajet."""
+        if self.address and self.city and self.city.lower() not in self.address.lower():
+            return f"{self.address}, {self.city}"
+        return self.address or self.city or self.label
+
+
+class ProfilePlaces(BaseModel):
+    """Lieux nommés du profil : `home`, `work_or_school`, `gym` (aucune valeur perso en dur)."""
+
+    home: PlaceLocation = Field(default_factory=PlaceLocation)
+    work_or_school: PlaceLocation = Field(default_factory=PlaceLocation)
+    gym: PlaceLocation = Field(default_factory=PlaceLocation)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_string_shorthands(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        copied = dict(data)
+        for key in ("home", "work_or_school", "gym"):
+            val = copied.get(key)
+            if isinstance(val, str):
+                copied[key] = {"address": val.strip()}
+            elif val is None and key in copied:
+                copied[key] = {}
+        return copied
 
 
 class TransportConfig(BaseModel):
@@ -948,6 +1019,8 @@ class TransportConfig(BaseModel):
     @classmethod
     def _normalize_commute_mode(cls, value: object) -> str:
         raw = str(value or "").strip().lower()
+        if raw == "drive":
+            return "car"
         return raw if raw in ("transit", "walk", "bike", "car", "tram", "auto") else "transit"
 
     @field_validator("destination_modes", mode="before")
@@ -1546,6 +1619,7 @@ class AppConfig(BaseModel):
     profile_id: str = "default"
     profile_label: str = ""
     school_or_workplace: str = ""
+    places: ProfilePlaces = Field(default_factory=ProfilePlaces)
     onboarding_completed: bool = False
     timezone: str = "Europe/Paris"
     timetable_mode: TimetableMode = TimetableMode.AUTO
@@ -1712,6 +1786,38 @@ class AppConfig(BaseModel):
                 seen.add(val)
                 cleaned.append(val)
         return cleaned
+
+    @model_validator(mode="after")
+    def _sync_profile_places(self) -> AppConfig:
+        """Synchronise `places` (`home`, `work_or_school`, `gym`) avec les champs legacy."""
+        # Home <-> transport.home_*
+        if not self.places.home.address and self.transport.home_address:
+            self.places.home.address = self.transport.home_address
+        elif self.places.home.address and not self.transport.home_address:
+            self.transport.home_address = self.places.home.address
+
+        if not self.places.home.city and self.transport.home_city:
+            self.places.home.city = self.transport.home_city
+        elif self.places.home.city and not self.transport.home_city:
+            self.transport.home_city = self.places.home.city
+
+        if self.places.home.lat is None and self.transport.home_lat is not None:
+            self.places.home.lat = self.transport.home_lat
+        elif self.places.home.lat is not None and self.transport.home_lat is None:
+            self.transport.home_lat = self.places.home.lat
+
+        if self.places.home.lon is None and self.transport.home_lon is not None:
+            self.places.home.lon = self.transport.home_lon
+        elif self.places.home.lon is not None and self.transport.home_lon is None:
+            self.transport.home_lon = self.places.home.lon
+
+        # work_or_school <-> school_or_workplace
+        if not self.places.work_or_school.address and not self.places.work_or_school.label and self.school_or_workplace:
+            self.places.work_or_school.address = self.school_or_workplace
+        elif self.places.work_or_school.display and not self.school_or_workplace:
+            self.school_or_workplace = self.places.work_or_school.display
+
+        return self
 
     def get_zoneinfo(self) -> ZoneInfo:
         """Retourne l'objet `ZoneInfo` correspondant au fuseau configuré."""

@@ -1388,9 +1388,29 @@ class SmartPlannerBridge:
                 city = str(payload.get("city") or "").strip()
                 postcode = str(payload.get("postcode") or "").strip()
                 school = str(payload.get("school_or_workplace") or "").strip()
+                raw_places = payload.get("places") if isinstance(payload.get("places"), dict) else {}
+                gym_raw = payload.get("gym_address")
+                if gym_raw is None and isinstance(raw_places.get("gym"), dict):
+                    gym_raw = raw_places["gym"].get("address") or raw_places["gym"].get("label")
+                elif gym_raw is None and isinstance(raw_places.get("gym"), str):
+                    gym_raw = raw_places["gym"]
+                gym_address = str(gym_raw or "").strip()
+                if not address and isinstance(raw_places.get("home"), dict):
+                    address = str(raw_places["home"].get("address") or "").strip()
+                elif not address and isinstance(raw_places.get("home"), str):
+                    address = raw_places["home"].strip()
+                if not school and isinstance(raw_places.get("work_or_school"), dict):
+                    school = str(raw_places["work_or_school"].get("address") or raw_places["work_or_school"].get("label") or "").strip()
+                elif not school and isinstance(raw_places.get("work_or_school"), str):
+                    school = raw_places["work_or_school"].strip()
+
                 commute_mode = str(payload.get("commute_mode") or "transit").strip().lower()
-                sleep_start = str(payload.get("sleep_start") or "23:30").strip()
-                sleep_end = str(payload.get("sleep_end") or "07:30").strip()
+                bedtime_target = str(payload.get("bedtime_target") or payload.get("sleep_start") or "23:30").strip()
+                wake_target = str(payload.get("wake_target") or payload.get("sleep_end") or "07:30").strip()
+                try:
+                    morning_prep_minutes = max(0, min(180, int(payload.get("morning_prep_minutes", 30))))
+                except (TypeError, ValueError):
+                    morning_prep_minutes = 30
                 campus_pack = str(payload.get("campus_pack") or "auto").strip().lower()
                 if payload.get("enable_campus_pack") is True:
                     campus_pack = "insa_hdf_valenciennes"
@@ -1443,9 +1463,13 @@ class SmartPlannerBridge:
                     address=address,
                     postcode=postcode,
                     school_or_workplace=school,
+                    gym_address=gym_address,
                     commute_mode=commute_mode,
-                    sleep_start=sleep_start,
-                    sleep_end=sleep_end,
+                    sleep_start=bedtime_target,
+                    sleep_end=wake_target,
+                    bedtime_target=bedtime_target,
+                    wake_target=wake_target,
+                    morning_prep_minutes=morning_prep_minutes,
                     home_lat=home_lat,
                     home_lon=home_lon,
                     nearby_stops=nearby_stops,
@@ -3834,12 +3858,23 @@ class SmartPlannerBridge:
 
                 address = str(payload.get("address") or "").strip()
                 school = str(payload.get("school_or_workplace") or "").strip()
+                raw_places = payload.get("places") if isinstance(payload.get("places"), dict) else {}
+                gym_provided = "gym_address" in payload or "gym" in raw_places
+                gym_raw = payload.get("gym_address")
+                if gym_raw is None and isinstance(raw_places.get("gym"), dict):
+                    gym_raw = raw_places["gym"].get("address") or raw_places["gym"].get("label")
+                elif gym_raw is None and isinstance(raw_places.get("gym"), str):
+                    gym_raw = raw_places["gym"]
+                gym_address = str(gym_raw or "").strip()
                 commute_mode = str(payload.get("commute_mode") or "transit").strip().lower()
+                if commute_mode == "drive":
+                    commute_mode = "car"
                 if commute_mode not in ("transit", "walk", "bike", "car", "tram", "auto"):
                     commute_mode = "transit"
                 enable_campus_pack = bool(payload.get("enable_campus_pack", False))
-                sleep_start = str(payload.get("sleep_start") or "").strip()
-                sleep_end = str(payload.get("sleep_end") or "").strip()
+                bedtime_target = str(payload.get("bedtime_target") or payload.get("sleep_start") or "").strip()
+                wake_target = str(payload.get("wake_target") or payload.get("sleep_end") or "").strip()
+                raw_prep = payload.get("morning_prep_minutes")
 
                 lat = payload.get("lat")
                 lon = payload.get("lon")
@@ -3895,18 +3930,50 @@ class SmartPlannerBridge:
                 new_transport = self._config.transport.model_copy(update=t_updates)
                 new_constraints = self._config.constraints
                 c_updates: dict[str, Any] = {}
-                if sleep_start:
-                    c_updates["sleep_start"] = sleep_start
-                if sleep_end:
-                    c_updates["sleep_end"] = sleep_end
+                if bedtime_target:
+                    c_updates["bedtime_target"] = bedtime_target
+                    c_updates["sleep_start"] = bedtime_target
+                if wake_target:
+                    c_updates["wake_target"] = wake_target
+                    c_updates["sleep_end"] = wake_target
+                if raw_prep is not None and str(raw_prep).strip() != "":
+                    try:
+                        c_updates["morning_prep_minutes"] = max(0, min(180, int(raw_prep)))
+                    except (TypeError, ValueError):
+                        pass
                 if c_updates:
                     new_constraints = new_constraints.model_copy(update=c_updates)
+
+                new_home_place = self._config.places.home.model_copy(
+                    update={
+                        "address": new_transport.home_address,
+                        "city": new_transport.home_city,
+                        "lat": new_transport.home_lat,
+                        "lon": new_transport.home_lon,
+                    }
+                )
+                new_work_place = self._config.places.work_or_school.model_copy(
+                    update={"address": school}
+                )
+                new_gym_place = (
+                    self._config.places.gym.model_copy(update={"address": gym_address})
+                    if gym_provided
+                    else self._config.places.gym
+                )
+                new_places = self._config.places.model_copy(
+                    update={
+                        "home": new_home_place,
+                        "work_or_school": new_work_place,
+                        "gym": new_gym_place,
+                    }
+                )
 
                 self._config = self._config_manager.save(
                     self._config.model_copy(
                         update={
                             "profile_label": first_name,
                             "school_or_workplace": school,
+                            "places": new_places,
                             "onboarding_completed": True,
                             "user_identity": new_identity,
                             "transport": new_transport,
@@ -4540,7 +4607,7 @@ class SmartPlannerBridge:
                 previous_key = self._config.gemini_api_key
                 merged_data = self._config.model_dump(mode="python")
 
-                # Fusion récursive propre des sous-objets constraints / party_buffer / scheduling
+                # Fusion récursive propre des sous-objets constraints / party_buffer / scheduling / places
                 for key, val in config_dict.items():
                     if key == "constraints" and isinstance(val, dict):
                         c_data = dict(merged_data.get("constraints", {}))
@@ -4551,7 +4618,40 @@ class SmartPlannerBridge:
                                 c_data["party_buffer"] = pb_data
                             else:
                                 c_data[ck] = cv
+                        # Synchronisation bidirectionnelle bedtime_target <-> sleep_start et wake_target <-> sleep_end
+                        if "bedtime_target" in val and "sleep_start" not in val:
+                            c_data["sleep_start"] = val["bedtime_target"]
+                        elif "sleep_start" in val and "bedtime_target" not in val:
+                            c_data["bedtime_target"] = val["sleep_start"]
+                        if "wake_target" in val and "sleep_end" not in val:
+                            c_data["sleep_end"] = val["wake_target"]
+                        elif "sleep_end" in val and "wake_target" not in val:
+                            c_data["wake_target"] = val["sleep_end"]
                         merged_data["constraints"] = c_data
+                    elif key == "places" and isinstance(val, dict):
+                        p_data = dict(merged_data.get("places", {}))
+                        for pk in ("home", "work_or_school", "gym"):
+                            if pk in val:
+                                pv = val[pk]
+                                sub = dict(p_data.get(pk, {}) or {})
+                                if isinstance(pv, str):
+                                    sub["address"] = pv.strip()
+                                elif isinstance(pv, dict):
+                                    sub.update(pv)
+                                p_data[pk] = sub
+                        merged_data["places"] = p_data
+                        # Synchronise vers transport / school_or_workplace si non explicitement fournis à côté
+                        t_in = config_dict.get("transport") if isinstance(config_dict.get("transport"), dict) else {}
+                        if "home" in val:
+                            t_data = dict(merged_data.get("transport", {}))
+                            if "home_address" not in t_in and "address" in p_data.get("home", {}):
+                                t_data["home_address"] = p_data["home"]["address"]
+                            if "home_city" not in t_in and "city" in p_data.get("home", {}):
+                                t_data["home_city"] = p_data["home"]["city"]
+                            merged_data["transport"] = t_data
+                        if "work_or_school" in val and "school_or_workplace" not in config_dict:
+                            ws = p_data.get("work_or_school", {})
+                            merged_data["school_or_workplace"] = ws.get("address") or ws.get("city") or ws.get("label") or ""
                     elif key == "transport" and isinstance(val, dict):
                         t_data = dict(merged_data.get("transport", {}))
                         for tk, tv in val.items():
@@ -4562,6 +4662,26 @@ class SmartPlannerBridge:
                             else:
                                 t_data[tk] = tv
                         merged_data["transport"] = t_data
+                        # Synchronise vers places.home si places.home n'est pas fourni
+                        p_in = config_dict.get("places") if isinstance(config_dict.get("places"), dict) else {}
+                        if "home" not in p_in and ("home_address" in val or "home_city" in val):
+                            p_data = dict(merged_data.get("places", {}))
+                            home_sub = dict(p_data.get("home", {}) or {})
+                            if "home_address" in val:
+                                home_sub["address"] = val["home_address"]
+                            if "home_city" in val:
+                                home_sub["city"] = val["home_city"]
+                            p_data["home"] = home_sub
+                            merged_data["places"] = p_data
+                    elif key == "school_or_workplace":
+                        merged_data["school_or_workplace"] = val
+                        p_in = config_dict.get("places") if isinstance(config_dict.get("places"), dict) else {}
+                        if "work_or_school" not in p_in:
+                            p_data = dict(merged_data.get("places", {}))
+                            ws_sub = dict(p_data.get("work_or_school", {}) or {})
+                            ws_sub["address"] = str(val or "").strip()
+                            p_data["work_or_school"] = ws_sub
+                            merged_data["places"] = p_data
                     elif key == "scheduling" and isinstance(val, dict):
                         s_data = dict(merged_data.get("scheduling", {}))
                         s_data.update(val)

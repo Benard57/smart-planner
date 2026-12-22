@@ -22,7 +22,8 @@ import threading
 import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
 from difflib import SequenceMatcher
-from typing import Sequence
+from pathlib import Path
+from typing import Callable, Literal, Sequence
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -56,7 +57,12 @@ from src.services.gemini_service import (
 )
 from src.services.google_calendar import GoogleCalendarService, detect_is_train_event
 from src.services.ics_service import ICSService
-from src.services.location_transport_service import is_campus_pack_active, resolve_campus_building
+from src.services.location_transport_service import (
+    TravelMode,
+    is_campus_pack_active,
+    resolve_campus_building,
+    travel_minutes,
+)
 from src.services.transvilles_service import TransvillesT1Service
 
 logger = logging.getLogger("smartplanner.scheduler")
@@ -494,14 +500,204 @@ def _detect_party_recoveries(
     return recoveries
 
 
+_SPORT_KEYWORDS = (
+    "sport",
+    "salle",
+    "gym",
+    "muscu",
+    "musculation",
+    "fitness",
+    "crossfit",
+    "natation",
+    "piscine",
+    "escalade",
+    "running",
+    "course a pied",
+    "foot",
+    "basket",
+    "tennis",
+    "yoga",
+    "pilates",
+    "boxe",
+    "entrainement",
+)
+
+
+def is_sport_event(event: CalendarEvent, config: AppConfig | None = None) -> bool:
+    """Indique si un événement correspond à une séance de sport."""
+    if event.is_holiday or event.is_all_day or event.source == EventSource.CONSTRAINT:
+        return False
+    haystack = _normalize_text(f"{event.title} {event.location or ''} {event.description or ''}")
+    if any(kw in haystack for kw in _SPORT_KEYWORDS):
+        return True
+    if config is not None:
+        gym_text = _normalize_text(config.places.gym.display)
+        if gym_text and len(gym_text) >= 3 and gym_text in haystack:
+            return True
+    return False
+
+
+def _is_event_at_work_or_school(event: CalendarEvent, config: AppConfig) -> bool:
+    """Indique si un événement se déroule à l'école / au travail (ou lieu compatible)."""
+    if event.is_course or bool(event.campus):
+        return True
+    work_candidates = [
+        config.places.work_or_school.display,
+        config.places.work_or_school.address,
+        config.places.work_or_school.label,
+        config.school_or_workplace,
+    ]
+    haystack = _normalize_text(f"{event.location or ''} {event.campus or ''} {event.title}")
+    if not haystack:
+        return False
+    for raw in work_candidates:
+        norm = _normalize_text(raw)
+        if norm and len(norm) >= 3 and norm in haystack:
+            return True
+    return False
+
+
+def resolve_sport_origin(
+    sport_start: datetime,
+    events: Sequence[CalendarEvent],
+    config: AppConfig,
+    *,
+    tz: ZoneInfo | None = None,
+    max_chain_gap_minutes: int = 90,
+) -> Literal["work_or_school", "home"]:
+    """Détermine l'origine intelligente d'un trajet vers le sport (`work_or_school` ou `home`).
+
+    - Si un événement précédent du même jour se termine à l'école/au travail (ou lieu compatible)
+      dans les `max_chain_gap_minutes` précédant le créneau sport -> `work_or_school` (enchaînement direct).
+    - Sinon -> `home`.
+    """
+    target_tz = tz or config.get_zoneinfo()
+    s_start = sport_start.astimezone(target_tz) if sport_start.tzinfo else sport_start.replace(tzinfo=target_tz)
+    sport_day = s_start.date()
+
+    preceding: list[CalendarEvent] = []
+    for ev in events:
+        if ev.is_holiday or ev.is_all_day or ev.source == EventSource.CONSTRAINT:
+            continue
+        ev_end = ev.end.astimezone(target_tz)
+        if ev_end.date() != sport_day:
+            continue
+        if ev_end <= s_start:
+            preceding.append(ev)
+
+    if not preceding:
+        return "home"
+
+    latest_prev = max(preceding, key=lambda e: (e.end, e.start))
+    gap_minutes = (s_start - latest_prev.end.astimezone(target_tz)).total_seconds() / 60.0
+    if gap_minutes <= max(0, int(max_chain_gap_minutes)) and _is_event_at_work_or_school(latest_prev, config):
+        return "work_or_school"
+    return "home"
+
+
+def estimate_sport_travel_minutes(
+    sport_start: datetime,
+    events: Sequence[CalendarEvent],
+    config: AppConfig,
+    *,
+    tz: ZoneInfo | None = None,
+    max_chain_gap_minutes: int = 90,
+    data_dir: Path | None = None,
+    provider_fn: Callable[[str, str, datetime | None, TravelMode], int | None] | None = None,
+) -> tuple[Literal["work_or_school", "home"], int]:
+    """Résout `(origin_key, minutes)` pour un créneau sport en utilisant `travel_minutes`."""
+    origin_key = resolve_sport_origin(
+        sport_start,
+        events,
+        config,
+        tz=tz,
+        max_chain_gap_minutes=max_chain_gap_minutes,
+    )
+    origin_place = config.places.work_or_school if origin_key == "work_or_school" else config.places.home
+    dest_place = config.places.gym
+    mins = travel_minutes(
+        origin_place,
+        dest_place,
+        departure_time=sport_start,
+        mode=config.transport.commute_mode,
+        fallback_minutes=config.constraints.commute_minutes,
+        data_dir=data_dir,
+        provider_fn=provider_fn,
+    )
+    return origin_key, mins
+
+
+def compute_effective_wake_time(
+    day: date,
+    events: Sequence[CalendarEvent],
+    commute_blocks: Sequence[CalendarEvent],
+    constraints: ConstraintsConfig,
+    tz: ZoneInfo,
+    *,
+    fallback_travel_minutes: int | None = None,
+) -> datetime:
+    """Calcule le réveil effectif d'une journée selon la règle adaptative :
+
+    - `earliest_wake = premiere_activite_du_jour - temps_trajet - temps_preparation`
+    - `effective_wake_time = min(wake_target, earliest_wake)`
+    - Si aucune activité matinale ne l'impose (ou journée libre), reste égal à `wake_target`.
+    """
+    wake_target_dt = datetime.combine(day, parse_hhmm(constraints.wake_target), tzinfo=tz)
+    prep_delta = timedelta(minutes=max(0, int(constraints.morning_prep_minutes)))
+    morning_floor = datetime.combine(day, time(4, 0), tzinfo=tz)
+
+    # Cherche le trajet aller généré pour cette journée (s'il existe)
+    aller_id = f"constraint-commute-aller-{day.isoformat()}"
+    day_aller: CalendarEvent | None = None
+    for block in commute_blocks:
+        if block.id == aller_id:
+            day_aller = block
+            break
+
+    # Première activité chronométrée du matin (hors vacances, journées entières, contraintes)
+    day_activities: list[CalendarEvent] = []
+    for ev in events:
+        if ev.is_holiday or ev.is_all_day or ev.source == EventSource.CONSTRAINT:
+            continue
+        ev_start = ev.start.astimezone(tz)
+        if ev_start.date() == day and ev_start >= morning_floor:
+            day_activities.append(ev)
+
+    if not day_activities:
+        return wake_target_dt
+
+    first_activity = min(day_activities, key=lambda e: (e.start, e.end))
+    first_start = first_activity.start.astimezone(tz)
+
+    if day_aller is not None:
+        travel_min = day_aller.duration_minutes
+        # Prend le plus contraignant entre (1er cours - trajet - prépa) et (début trajet - prépa)
+        earliest_from_activity = first_start - timedelta(minutes=travel_min) - prep_delta
+        earliest_from_commute = day_aller.start.astimezone(tz) - prep_delta
+        earliest_wake = min(earliest_from_activity, earliest_from_commute)
+    else:
+        if fallback_travel_minutes is not None:
+            travel_min = max(0, int(fallback_travel_minutes))
+        elif first_activity.is_course:
+            travel_min = max(0, int(constraints.commute_minutes))
+        else:
+            travel_min = 0
+        earliest_wake = first_start - timedelta(minutes=travel_min) - prep_delta
+
+    return min(wake_target_dt, earliest_wake)
+
+
 def _build_sleep_blocks(
     window_start: datetime,
     window_end: datetime,
     constraints: ConstraintsConfig,
     tz: ZoneInfo,
+    *,
+    events: Sequence[CalendarEvent] = (),
+    commute_blocks: Sequence[CalendarEvent] = (),
 ) -> list[CalendarEvent]:
-    sleep_start_t = parse_hhmm(constraints.sleep_start)
-    sleep_end_t = parse_hhmm(constraints.sleep_end)
+    sleep_start_t = parse_hhmm(constraints.bedtime_target)
+    wake_target_t = parse_hhmm(constraints.wake_target)
     blocks: list[CalendarEvent] = []
 
     current_day = window_start.date() - timedelta(days=1)
@@ -509,14 +705,28 @@ def _build_sleep_blocks(
 
     while current_day <= last_day:
         s_dt = datetime.combine(current_day, sleep_start_t, tzinfo=tz)
-        if sleep_end_t <= sleep_start_t:
-            e_dt = datetime.combine(current_day + timedelta(days=1), sleep_end_t, tzinfo=tz)
-        else:
-            e_dt = datetime.combine(current_day, sleep_end_t, tzinfo=tz)
+        wake_day = current_day + timedelta(days=1) if wake_target_t <= sleep_start_t else current_day
+        nominal_e_dt = datetime.combine(wake_day, wake_target_t, tzinfo=tz)
+        effective_e_dt = compute_effective_wake_time(
+            wake_day,
+            events,
+            commute_blocks,
+            constraints,
+            tz,
+        )
+        # Sécurité : le réveil ne peut pas être antérieur au coucher
+        e_dt = max(s_dt + timedelta(minutes=30), effective_e_dt)
 
         clipped = _clip_interval(s_dt, e_dt, window_start, window_end)
         if clipped is not None:
             c_start, c_end = clipped
+            if e_dt < nominal_e_dt:
+                desc = (
+                    f"Repos nocturne ({constraints.bedtime_target} – {e_dt.strftime('%H:%M')}, "
+                    f"réveil adapté · objectif {constraints.wake_target})"
+                )
+            else:
+                desc = f"Repos nocturne ({constraints.bedtime_target} – {constraints.wake_target})"
             blocks.append(
                 CalendarEvent(
                     id=f"constraint-sleep-{current_day.isoformat()}",
@@ -525,7 +735,7 @@ def _build_sleep_blocks(
                     end=c_end,
                     source=EventSource.CONSTRAINT,
                     constraint_kind=ConstraintKind.SLEEP,
-                    description=f"Repos nocturne ({constraints.sleep_start} – {constraints.sleep_end})",
+                    description=desc,
                 )
             )
         current_day += timedelta(days=1)
@@ -1167,7 +1377,6 @@ def build_constraint_blocks(
 
     constraints = config.constraints
 
-    sleep_blocks = _build_sleep_blocks(w_start, w_end, constraints, tz)
     commute_blocks = _build_commute_blocks(
         events,
         w_start,
@@ -1178,6 +1387,14 @@ def build_constraint_blocks(
         transport=config.transport,
         transvilles_service=transvilles_service,
         profile_id=getattr(config, "profile_id", "default"),
+    )
+    sleep_blocks = _build_sleep_blocks(
+        w_start,
+        w_end,
+        constraints,
+        tz,
+        events=events,
+        commute_blocks=commute_blocks,
     )
     party_blocks, _ = _build_party_blocks_and_notes(events, w_start, w_end, constraints, tz)
 

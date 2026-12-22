@@ -188,8 +188,11 @@
     const c = cfg.constraints;
 
     $("input-ics-url").value = cfg.ics_url || "";
-    fillSelect($("sel-sleep-start"), TIME_OPTIONS.sleepStart, c.sleep_start);
-    fillSelect($("sel-sleep-end"), TIME_OPTIONS.sleepEnd, c.sleep_end);
+    fillSelect($("sel-sleep-start"), TIME_OPTIONS.sleepStart, c.bedtime_target || c.sleep_start);
+    fillSelect($("sel-sleep-end"), TIME_OPTIONS.sleepEnd, c.wake_target || c.sleep_end);
+    if ($("input-morning-prep")) {
+      $("input-morning-prep").value = String(c.morning_prep_minutes ?? 30);
+    }
     fillSelect($("sel-lunch-start"), TIME_OPTIONS.lunchStart, c.lunch_start);
     fillSelect($("sel-lunch-end"), TIME_OPTIONS.lunchEnd, c.lunch_end);
     fillSelect($("sel-dinner-start"), TIME_OPTIONS.dinnerStart, c.dinner_start);
@@ -280,9 +283,15 @@
       : [];
 
     const ident = cfg.user_identity || {};
+    const places = cfg.places || {};
+    const homePlace = places.home || {};
+    const workPlace = places.work_or_school || {};
+    const gymPlace = places.gym || {};
     if ($("input-id-firstname")) $("input-id-firstname").value = ident.first_name || cfg.profile_label || "";
     if ($("input-id-lastname")) $("input-id-lastname").value = ident.last_name || "";
-    if ($("input-profile-school")) $("input-profile-school").value = cfg.school_or_workplace || "";
+    if ($("input-place-home")) $("input-place-home").value = homePlace.address || t.home_address || "";
+    if ($("input-profile-school")) $("input-profile-school").value = workPlace.address || cfg.school_or_workplace || "";
+    if ($("input-place-gym")) $("input-place-gym").value = gymPlace.address || gymPlace.city || gymPlace.label || "";
     if ($("input-id-phone")) $("input-id-phone").value = ident.phone || "";
     if ($("input-id-email")) $("input-id-email").value = ident.email || "";
 
@@ -796,6 +805,17 @@
         transportPayload.train_station_margin_minutes = parseInt($("sel-train-station-margin").value, 10) || 10;
       }
 
+      const homeAddressVal = $("input-place-home")
+        ? $("input-place-home").value.trim()
+        : ($("input-transport-home-address") ? $("input-transport-home-address").value.trim() : "");
+      const homeCityVal = $("input-profile-city") ? $("input-profile-city").value.trim() : "";
+      const workOrSchoolVal = $("input-profile-school") ? $("input-profile-school").value.trim() : "";
+      const gymVal = $("input-place-gym") ? $("input-place-gym").value.trim() : "";
+      const bedtimeTargetVal = $("sel-sleep-start").value;
+      const wakeTargetVal = $("sel-sleep-end").value;
+      const rawMorningPrep = $("input-morning-prep") ? parseInt($("input-morning-prep").value, 10) : 30;
+      const morningPrepVal = Number.isNaN(rawMorningPrep) ? 30 : Math.max(0, Math.min(180, rawMorningPrep));
+
       const payload = {
         ics_url: $("input-ics-url").value.trim(),
         google_personal_calendar_ids: personalIds.length > 0 ? personalIds : ["primary"],
@@ -805,7 +825,12 @@
         gemini_api_key: $("input-gemini-key").value.trim(),
         ai_proxy_url: ($("input-ai-proxy-url") ? $("input-ai-proxy-url").value.trim() : ""),
         update_manifest_url: ($("input-update-manifest-url") ? $("input-update-manifest-url").value.trim() : ""),
-        school_or_workplace: ($("input-profile-school") ? $("input-profile-school").value.trim() : ""),
+        school_or_workplace: workOrSchoolVal,
+        places: {
+          home: { address: homeAddressVal, city: homeCityVal },
+          work_or_school: { address: workOrSchoolVal },
+          gym: { address: gymVal },
+        },
         profile_label: ($("input-id-firstname") ? $("input-id-firstname").value.trim() : ""),
         ai_provider: ($("sel-ai-provider") ? $("sel-ai-provider").value : "gemini") || "gemini",
         ollama: {
@@ -817,8 +842,11 @@
         tasks_api_token: ($("input-tasks-api-token") ? $("input-tasks-api-token").value.trim() : ""),
         course_start_grace_minutes: parseInt($("input-course-grace").value || "5", 10),
         constraints: {
-          sleep_start: $("sel-sleep-start").value,
-          sleep_end: $("sel-sleep-end").value,
+          bedtime_target: bedtimeTargetVal,
+          wake_target: wakeTargetVal,
+          morning_prep_minutes: morningPrepVal,
+          sleep_start: bedtimeTargetVal,
+          sleep_end: wakeTargetVal,
           lunch_start: $("sel-lunch-start").value,
           lunch_end: $("sel-lunch-end").value,
           dinner_start: $("sel-dinner-start").value,

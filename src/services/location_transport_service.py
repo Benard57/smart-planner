@@ -16,11 +16,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
+import time as _time
 import unicodedata
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import requests
 from pydantic import BaseModel, Field
@@ -37,9 +40,22 @@ DEFAULT_CAMPUS_PACK_ID = "insa_hdf_valenciennes"
 DEFAULT_HTTP_TIMEOUT = 8.0
 DEFAULT_OVERPASS_TIMEOUT = 8.0
 NEARBY_STOPS_CACHE_FILENAME = "nearby_stops_cache.json"
+TRAVEL_CACHE_FILENAME = "travel_minutes_cache.json"
+TRAVEL_CACHE_TTL_SECONDS = 20 * 60  # 20 minutes par couple origine/destination + tranche horaire
+TRAVEL_TIME_BUCKET_MINUTES = 15
 DEFAULT_USER_AGENT = f"SmartPlanner/{APP_VERSION} (+https://github.com/Benard57/smart-planner)"
 
 StopMode = Literal["tram", "metro", "rer", "train", "bus"]
+TravelMode = Literal["drive", "transit", "walk", "bike"]
+
+DEFAULT_TRAVEL_FALLBACK_MINUTES: dict[str, int] = {
+    "drive": 15,
+    "transit": 25,
+    "walk": 20,
+    "bike": 12,
+}
+
+_TRAVEL_MEMORY_CACHE: dict[str, tuple[float, int]] = {}
 
 
 class LocationTransportError(RuntimeError):
@@ -625,3 +641,244 @@ def resolve_local_transport(
         "active_campus_pack": active_pack or "",
         "campus_pack_active": bool(active_pack),
     }
+
+
+# ---------------------------------------------------------------------------
+# Interface générique de calcul des temps de trajet (cache local + fallback)
+# ---------------------------------------------------------------------------
+
+
+def normalize_travel_mode(mode: str | None) -> TravelMode:
+    """Normalise un mode de trajet vers `drive`, `transit`, `walk` ou `bike`."""
+    raw = str(mode or "transit").strip().lower()
+    if raw in ("drive", "car", "voiture", "driving"):
+        return "drive"
+    if raw in ("walk", "walking", "pied", "a_pied"):
+        return "walk"
+    if raw in ("bike", "bicycle", "bicycling", "velo", "vélo"):
+        return "bike"
+    return "transit"
+
+
+def _extract_place_descriptor(place: Any) -> tuple[str, tuple[float, float] | None]:
+    """Extrait `(texte_normalisé, (lat, lon) | None)` depuis une chaîne, un dict ou un `PlaceLocation`."""
+    if place is None:
+        return "", None
+    if isinstance(place, str):
+        return place.strip(), None
+    if isinstance(place, dict):
+        addr = str(place.get("address") or "").strip()
+        city = str(place.get("city") or "").strip()
+        label = str(place.get("label") or "").strip()
+        text = addr or city or label
+        if addr and city and city.lower() not in addr.lower():
+            text = f"{addr}, {city}"
+        lat = place.get("lat")
+        lon = place.get("lon")
+        coords = (float(lat), float(lon)) if (lat is not None and lon is not None) else None
+        return text, coords
+    # Objet Pydantic (`PlaceLocation` ou compatible)
+    addr = str(getattr(place, "address", "") or "").strip()
+    city = str(getattr(place, "city", "") or "").strip()
+    label = str(getattr(place, "label", "") or "").strip()
+    text = addr or city or label
+    if addr and city and city.lower() not in addr.lower():
+        text = f"{addr}, {city}"
+    lat = getattr(place, "lat", None)
+    lon = getattr(place, "lon", None)
+    coords = (float(lat), float(lon)) if (lat is not None and lon is not None) else None
+    return text, coords
+
+
+def _travel_time_bucket(departure_time: datetime | None) -> str:
+    if departure_time is None:
+        return "any"
+    bucket_min = (departure_time.minute // TRAVEL_TIME_BUCKET_MINUTES) * TRAVEL_TIME_BUCKET_MINUTES
+    return f"d{departure_time.weekday()}-{departure_time.hour:02d}:{bucket_min:02d}"
+
+
+def _travel_cache_key(
+    origin_text: str,
+    origin_coords: tuple[float, float] | None,
+    dest_text: str,
+    dest_coords: tuple[float, float] | None,
+    mode: TravelMode,
+    departure_time: datetime | None,
+) -> str:
+    o_key = (
+        f"{origin_coords[0]:.4f},{origin_coords[1]:.4f}"
+        if origin_coords is not None
+        else normalize_place_text(origin_text) or "origin"
+    )
+    d_key = (
+        f"{dest_coords[0]:.4f},{dest_coords[1]:.4f}"
+        if dest_coords is not None
+        else normalize_place_text(dest_text) or "dest"
+    )
+    return f"{o_key}|{d_key}|{mode}|{_travel_time_bucket(departure_time)}"
+
+
+def clear_travel_minutes_cache(*, data_dir: Path | None = None) -> None:
+    """Vide le cache mémoire (et le fichier cache disque si présent) de `travel_minutes`."""
+    _TRAVEL_MEMORY_CACHE.clear()
+    if data_dir is not None:
+        cache_path = get_cache_dir(data_dir) / TRAVEL_CACHE_FILENAME
+        if cache_path.is_file():
+            try:
+                cache_path.unlink()
+            except OSError:
+                pass
+
+
+def _read_disk_travel_cache(cache_key: str, *, ttl_seconds: int, data_dir: Path | None) -> int | None:
+    if data_dir is None:
+        return None
+    path = get_cache_dir(data_dir) / TRAVEL_CACHE_FILENAME
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        entry = raw.get(cache_key)
+        if not isinstance(entry, dict):
+            return None
+        ts = float(entry.get("ts") or 0.0)
+        if (_time.time() - ts) > ttl_seconds:
+            return None
+        return int(entry["minutes"])
+    except Exception:
+        return None
+
+
+def _write_disk_travel_cache(cache_key: str, minutes: int, *, data_dir: Path | None) -> None:
+    if data_dir is None:
+        return
+    path = get_cache_dir(data_dir) / TRAVEL_CACHE_FILENAME
+    try:
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        existing[cache_key] = {"ts": _time.time(), "minutes": int(minutes)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception as exc:
+        logger.debug("Impossible d'écrire le cache travel_minutes : %s", exc)
+
+
+def _estimate_travel_from_coords(
+    origin_coords: tuple[float, float],
+    dest_coords: tuple[float, float],
+    mode: TravelMode,
+) -> int:
+    dist_m = haversine_meters(origin_coords[0], origin_coords[1], dest_coords[0], dest_coords[1])
+    if dist_m < 50.0:
+        return 0
+    # Facteur de détour urbain moyen ~1.25
+    road_km = (dist_m * 1.25) / 1000.0
+    if mode == "walk":
+        mins = (road_km / 4.5) * 60.0
+    elif mode == "bike":
+        mins = (road_km / 15.0) * 60.0
+    elif mode == "drive":
+        mins = (road_km / 35.0) * 60.0 + 3.0
+    else:  # transit
+        mins = (road_km / 20.0) * 60.0 + 5.0
+    return max(1, min(180, int(round(mins))))
+
+
+def travel_minutes(
+    origin: Any,
+    destination: Any,
+    departure_time: datetime | None = None,
+    mode: str = "transit",
+    *,
+    fallback_minutes: int | None = None,
+    proxy_url: str = "",
+    cache_ttl_seconds: int = TRAVEL_CACHE_TTL_SECONDS,
+    data_dir: Path | None = None,
+    use_cache: bool = True,
+    provider_fn: Callable[[str, str, datetime | None, TravelMode], int | None] | None = None,
+) -> int:
+    """Calcule le temps de trajet estimé en minutes entre `origin` et `destination`.
+
+    - Modes supportés : `drive`, `transit`, `walk`, `bike` (alias `car`/`tram`/`auto` acceptés).
+    - Utilise un cache local (par couple origine/destination + mode + tranche horaire de 15 min,
+      TTL par défaut 20 min) pour éviter les appels répétés.
+    - Peut interroger un proxy backend (sans jamais stocker de clé Google Maps côté client)
+      via `proxy_url` ou `SMARTPLANNER_MAPS_PROXY_URL`, ou un `provider_fn` injecté.
+    - Retombe proprement sur une estimation par coordonnées GPS (si disponibles) ou sur
+      `fallback_minutes` / valeur par défaut configurable par mode.
+    """
+    norm_mode = normalize_travel_mode(mode)
+    origin_text, origin_coords = _extract_place_descriptor(origin)
+    dest_text, dest_coords = _extract_place_descriptor(destination)
+
+    norm_o = normalize_place_text(origin_text)
+    norm_d = normalize_place_text(dest_text)
+    if norm_o and norm_d and norm_o == norm_d:
+        return 0
+    if origin_coords is not None and dest_coords is not None:
+        if haversine_meters(origin_coords[0], origin_coords[1], dest_coords[0], dest_coords[1]) < 50.0:
+            return 0
+
+    ttl = max(60, int(cache_ttl_seconds))
+    cache_key = _travel_cache_key(origin_text, origin_coords, dest_text, dest_coords, norm_mode, departure_time)
+
+    if use_cache:
+        mem_entry = _TRAVEL_MEMORY_CACHE.get(cache_key)
+        if mem_entry is not None:
+            ts, cached_val = mem_entry
+            if (_time.time() - ts) <= ttl:
+                return cached_val
+        disk_val = _read_disk_travel_cache(cache_key, ttl_seconds=ttl, data_dir=data_dir)
+        if disk_val is not None:
+            _TRAVEL_MEMORY_CACHE[cache_key] = (_time.time(), disk_val)
+            return disk_val
+
+    computed: int | None = None
+
+    if provider_fn is not None:
+        try:
+            raw_val = provider_fn(origin_text, dest_text, departure_time, norm_mode)
+            if raw_val is not None:
+                computed = max(0, min(360, int(raw_val)))
+        except Exception as exc:
+            logger.debug("provider_fn travel_minutes a échoué (fallback utilisé) : %s", exc)
+    else:
+        effective_proxy = (proxy_url or os.environ.get("SMARTPLANNER_MAPS_PROXY_URL") or "").strip().rstrip("/")
+        if effective_proxy and origin_text and dest_text:
+            try:
+                resp = requests.post(
+                    f"{effective_proxy}/routes/travel-minutes",
+                    json={
+                        "origin": origin_text,
+                        "destination": dest_text,
+                        "departure_time_iso": departure_time.isoformat() if departure_time is not None else None,
+                        "mode": norm_mode,
+                    },
+                    headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+                    timeout=5.0,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                if isinstance(body, dict) and body.get("duration_minutes") is not None:
+                    computed = max(0, min(360, int(round(float(body["duration_minutes"])))))
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                logger.debug("Proxy trajets indisponible (fallback utilisé) : %s", exc)
+
+    if computed is None:
+        if origin_coords is not None and dest_coords is not None:
+            computed = _estimate_travel_from_coords(origin_coords, dest_coords, norm_mode)
+        elif fallback_minutes is not None:
+            computed = max(0, min(360, int(fallback_minutes)))
+        else:
+            computed = DEFAULT_TRAVEL_FALLBACK_MINUTES.get(norm_mode, 20)
+
+    if use_cache:
+        _TRAVEL_MEMORY_CACHE[cache_key] = (_time.time(), computed)
+        _write_disk_travel_cache(cache_key, computed, data_dir=data_dir)
+
+    return computed

@@ -260,21 +260,29 @@
       const ident = cfg.user_identity || {};
       const t = cfg.transport || {};
       const c = cfg.constraints || {};
+      const places = cfg.places || {};
+      const homePlace = places.home || {};
+      const workPlace = places.work_or_school || {};
+      const gymPlace = places.gym || {};
       if ($("input-onboard-firstname")) {
         $("input-onboard-firstname").value = cfg.profile_label || ident.first_name || "";
       }
       if ($("input-onboard-address")) {
-        $("input-onboard-address").value = t.home_address || t.home_city || "";
+        $("input-onboard-address").value = homePlace.address || t.home_address || homePlace.city || t.home_city || "";
       }
       if ($("input-onboard-school")) {
-        $("input-onboard-school").value = cfg.school_or_workplace || "";
+        $("input-onboard-school").value = workPlace.address || cfg.school_or_workplace || "";
+      }
+      if ($("input-onboard-gym")) {
+        $("input-onboard-gym").value = gymPlace.address || gymPlace.city || gymPlace.label || "";
       }
       if ($("sel-onboard-commute-mode")) {
         const m = t.commute_mode === "tram" || t.commute_mode === "auto" ? "transit" : (t.commute_mode || "transit");
         $("sel-onboard-commute-mode").value = m;
       }
-      if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = c.sleep_start || "23:30";
-      if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = c.sleep_end || "07:30";
+      if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = c.bedtime_target || c.sleep_start || "23:30";
+      if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = c.wake_target || c.sleep_end || "08:30";
+      if ($("input-onboard-morning-prep")) $("input-onboard-morning-prep").value = String(c.morning_prep_minutes ?? 30);
       _selectedOnboardGeo = t.home_lat != null && t.home_lon != null
         ? { label: t.home_address || "", lat: t.home_lat, lon: t.home_lon, city: t.home_city || "", postcode: t.home_postcode || "" }
         : null;
@@ -282,9 +290,11 @@
       if ($("input-onboard-firstname")) $("input-onboard-firstname").value = "";
       if ($("input-onboard-address")) $("input-onboard-address").value = "";
       if ($("input-onboard-school")) $("input-onboard-school").value = "";
+      if ($("input-onboard-gym")) $("input-onboard-gym").value = "";
       if ($("sel-onboard-commute-mode")) $("sel-onboard-commute-mode").value = "transit";
       if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = "23:30";
-      if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = "07:30";
+      if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = "08:30";
+      if ($("input-onboard-morning-prep")) $("input-onboard-morning-prep").value = "30";
       _selectedOnboardGeo = null;
     }
 
@@ -310,9 +320,12 @@
     }
     const address = ($("input-onboard-address") && $("input-onboard-address").value.trim()) || "";
     const school = ($("input-onboard-school") && $("input-onboard-school").value.trim()) || "";
+    const gym = ($("input-onboard-gym") && $("input-onboard-gym").value.trim()) || "";
     const commuteMode = ($("sel-onboard-commute-mode") && $("sel-onboard-commute-mode").value) || "transit";
-    const sleepStart = ($("sel-onboard-sleep-start") && $("sel-onboard-sleep-start").value) || "23:30";
-    const sleepEnd = ($("sel-onboard-sleep-end") && $("sel-onboard-sleep-end").value) || "07:30";
+    const bedtimeTarget = ($("sel-onboard-sleep-start") && $("sel-onboard-sleep-start").value) || "23:30";
+    const wakeTarget = ($("sel-onboard-sleep-end") && $("sel-onboard-sleep-end").value) || "08:30";
+    const rawPrep = $("input-onboard-morning-prep") ? parseInt($("input-onboard-morning-prep").value, 10) : 30;
+    const morningPrepMinutes = Number.isNaN(rawPrep) ? 30 : Math.max(0, Math.min(180, rawPrep));
 
     const btn = $("btn-complete-onboarding");
     const spinner = $("onboarding-spinner");
@@ -325,9 +338,13 @@
         first_name: firstName,
         address,
         school_or_workplace: school,
+        gym_address: gym,
         commute_mode: commuteMode,
-        sleep_start: sleepStart,
-        sleep_end: sleepEnd,
+        bedtime_target: bedtimeTarget,
+        wake_target: wakeTarget,
+        morning_prep_minutes: morningPrepMinutes,
+        sleep_start: bedtimeTarget,
+        sleep_end: wakeTarget,
       };
       if (_selectedOnboardGeo && _selectedOnboardGeo.label === address) {
         payload.lat = _selectedOnboardGeo.lat;

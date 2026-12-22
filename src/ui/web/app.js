@@ -872,6 +872,7 @@
       "input-ollama-timeout",
       "sel-sleep-start",
       "sel-sleep-end",
+      "input-morning-prep",
       "sel-lunch-start",
       "sel-lunch-end",
       "sel-dinner-start",
@@ -920,8 +921,10 @@
       "input-ollama-model",
       "input-party-keywords",
       "input-transport-home-address",
+      "input-place-home",
       "input-profile-city",
       "input-profile-school",
+      "input-place-gym",
       "input-transport-tram-stop",
       "input-parents-home-address",
       "input-main-train-route",
@@ -937,6 +940,11 @@
       const el = $(id);
       if (!el) return;
       el.addEventListener("input", () => {
+        if (id === "input-place-home" && $("input-transport-home-address")) {
+          $("input-transport-home-address").value = el.value;
+        } else if (id === "input-transport-home-address" && $("input-place-home")) {
+          $("input-place-home").value = el.value;
+        }
         if (!state.isPopulatingSettings) setSettingsDirty(true);
       });
       el.addEventListener("change", () => {

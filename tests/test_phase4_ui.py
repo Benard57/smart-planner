@@ -122,12 +122,25 @@ def test_web_assets_and_icon_exist_and_are_valid() -> None:
     assert "campus-commutes-grid" not in html_text
     assert "tram-campus-grid" not in html_text
 
-    # Vérifier les 3 exemples neutres demandés et l'absence de chimie/sport
+    # Vérifier les 3 exemples neutres demandés et l'absence de chimie/sport dans la barre d'exemples
     assert "Finir le compte-rendu de TP 1h30 avant jeudi" in html_text
     assert "Faire les courses 1h demain en fin d'aprèm" in html_text
     assert "Préparer ma présentation 2h avant vendredi" in html_text
     assert "chimie" not in html_text.lower()
-    assert re.search(r"\bsport\b", html_text, re.IGNORECASE) is None
+    examples_match = re.search(r'id="task-examples-bar".*?</div>', html_text, re.DOTALL)
+    assert examples_match is not None
+    assert re.search(r"\bsport\b", examples_match.group(0), re.IGNORECASE) is None
+
+    # Vérifier les 3 lieux nommés et les objectifs de sommeil + préparation matin
+    assert "input-place-home" in parser.ids
+    assert "input-profile-school" in parser.ids
+    assert "input-place-gym" in parser.ids
+    assert "input-morning-prep" in parser.ids
+    assert "input-onboard-gym" in parser.ids
+    assert "input-onboard-morning-prep" in parser.ids
+    assert "Objectif de coucher" in html_text
+    assert "Objectif de réveil" in html_text
+    assert "Temps de préparation le matin (min)" in html_text
 
     # Vérifier la nouvelle typographie éditoriale et les 4 thèmes [data-theme="..."]
     assert "Playfair+Display" in html_text
