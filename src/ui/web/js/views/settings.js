@@ -873,6 +873,10 @@
 
       const data = await callApi("save_settings", payload);
       state.config = data.config;
+      if ("estimated_drive_minutes" in data) {
+        state.estimatedDriveMinutes =
+          typeof data.estimated_drive_minutes === "number" ? data.estimated_drive_minutes : null;
+      }
       if (data.profile_ui) state.profileUi = data.profile_ui;
       if (Array.isArray(data.available_profiles)) state.availableProfiles = data.available_profiles;
       if (typeof data.campus_pack_active === "boolean") state.campusPackActive = data.campus_pack_active;
@@ -882,6 +886,7 @@
       if (data.agenda) applyAgendaPayload(data.agenda);
       renderTransportSummary();
       renderTransvillesStatus();
+      renderNearbyStops(data.config && data.config.transport);
       if (sp.profile && sp.profile.applyProfileUi) sp.profile.applyProfileUi();
       setSettingsDirty(false);
       showToast("Enregistré", "success", 1800);
@@ -1354,16 +1359,27 @@
     const statusEl = $("settings-geocode-status");
     const listEl = $("settings-nearby-stops");
     const t = transport || (state.config && state.config.transport) || {};
+    const isCar = t.commute_mode === "car" || t.commute_mode === "drive";
     if (statusEl) {
       if (t.home_lat != null && t.home_lon != null) {
         const cityPart = [t.home_postcode, t.home_city].filter(Boolean).join(" ");
-        const providerPart = t.transport_provider ? ` · Réseau : ${t.transport_provider}` : "";
-        statusEl.textContent = `Localisé : ${cityPart || t.home_address || "Domicile"} (${Number(t.home_lat).toFixed(4)}, ${Number(t.home_lon).toFixed(4)})${providerPart}`;
+        const providerPart = !isCar && t.transport_provider ? ` · Réseau : ${t.transport_provider}` : "";
+        const drivePart =
+          isCar && typeof state.estimatedDriveMinutes === "number"
+            ? ` · Trajet estimé : ${state.estimatedDriveMinutes} min en voiture`
+            : "";
+        statusEl.textContent = `Localisé : ${cityPart || t.home_address || "Domicile"} (${Number(t.home_lat).toFixed(4)}, ${Number(t.home_lon).toFixed(4)})${providerPart}${drivePart}`;
       } else {
-        statusEl.textContent = "Saisis ton adresse puis clique sur « Localiser & détecter les transports » (API BAN + OpenStreetMap).";
+        statusEl.textContent = isCar
+          ? "Saisis ton adresse puis clique sur « Localiser & estimer le trajet » (API BAN)."
+          : "Saisis ton adresse puis clique sur « Localiser & détecter les transports » (API BAN + OpenStreetMap).";
       }
     }
     if (listEl) {
+      if (isCar) {
+        listEl.innerHTML = "";
+        return;
+      }
       const stops = Array.isArray(t.nearby_stops) ? t.nearby_stops : [];
       if (stops.length === 0) {
         listEl.innerHTML = "";
@@ -1384,6 +1400,13 @@
       showToast("Saisis d'abord une adresse dans le champ Domicile.", "warn");
       return;
     }
+    const modeSelect = $("sel-transport-commute-mode");
+    const commuteMode =
+      (modeSelect && modeSelect.value) ||
+      (state.config && state.config.transport && state.config.transport.commute_mode) ||
+      "transit";
+    const isCar = commuteMode === "car" || commuteMode === "drive";
+
     const btn = $("btn-geocode-address");
     const spinner = $("geocode-spinner");
     const label = $("geocode-btn-label");
@@ -1392,33 +1415,50 @@
     if (label) label.textContent = "Localisation en cours…";
 
     try {
-      const data = await callApi("geocode_and_discover_transport", address);
+      const data = await callApi("geocode_and_discover_transport", address, commuteMode);
+      if ("estimated_drive_minutes" in data) {
+        state.estimatedDriveMinutes =
+          typeof data.estimated_drive_minutes === "number" ? data.estimated_drive_minutes : null;
+      }
       if (data.config) {
         state.config = data.config;
         populateSettingsForm(state.config);
       }
       if (data.agenda) applyAgendaPayload(data.agenda);
-      const count = Array.isArray(data.nearby_stops) ? data.nearby_stops.length : 0;
-      const packMsg = data.campus_pack_active ? " · Pack campus activé" : "";
-      if (data.overpass_error) {
-        if ($("settings-nearby-stops")) {
-          $("settings-nearby-stops").textContent = data.overpass_error;
-        }
-        showToast(data.overpass_error, "warn", 5500);
+      const cityLabel = data.geocoded && data.geocoded.city ? data.geocoded.city : "OK";
+      if (isCar) {
+        const driveTxt =
+          typeof data.estimated_drive_minutes === "number"
+            ? ` · Trajet estimé : ${data.estimated_drive_minutes} min en voiture`
+            : "";
+        showToast(`Adresse géocodée (${cityLabel})${driveTxt}.`, "success", 4200);
       } else {
-        const cacheHint = data.stops_from_cache ? " (cache local)" : "";
-        showToast(
-          `Adresse géocodée (${data.geocoded && data.geocoded.city ? data.geocoded.city : "OK"}) · ${count} arrêt(s) détecté(s)${cacheHint}${packMsg}.`,
-          "success",
-          4200
-        );
+        const count = Array.isArray(data.nearby_stops) ? data.nearby_stops.length : 0;
+        const packMsg = data.campus_pack_active ? " · Pack campus activé" : "";
+        if (data.overpass_error) {
+          if ($("settings-nearby-stops")) {
+            $("settings-nearby-stops").textContent = data.overpass_error;
+          }
+          showToast(data.overpass_error, "warn", 5500);
+        } else {
+          const cacheHint = data.stops_from_cache ? " (cache local)" : "";
+          showToast(
+            `Adresse géocodée (${cityLabel}) · ${count} arrêt(s) détecté(s)${cacheHint}${packMsg}.`,
+            "success",
+            4200
+          );
+        }
       }
     } catch (err) {
       showToast(err.message, "error", 6000);
     } finally {
       if (btn) btn.disabled = false;
       if (spinner) spinner.classList.add("hidden");
-      if (label) label.textContent = "Localiser & détecter les transports";
+      if (label) {
+        label.textContent = isCar
+          ? "Localiser & estimer le trajet"
+          : "Localiser & détecter les transports";
+      }
     }
   }
 

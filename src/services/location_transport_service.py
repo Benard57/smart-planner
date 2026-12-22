@@ -57,6 +57,23 @@ DEFAULT_TRAVEL_FALLBACK_MINUTES: dict[str, int] = {
 
 _TRAVEL_MEMORY_CACHE: dict[str, tuple[float, int]] = {}
 
+_EXCLUDED_TRANSIT_OPERATOR_RE = re.compile(
+    r"\b("
+    r"air\s+france|klm|airlines?|aviation|easyjet|ryanair|lufthansa|"
+    r"transavia|vueling|volotea|british\s+airways|delta\s+air|united\s+air|"
+    r"american\s+airlines|swiss\s+international|iberia|emirates|qatar\s+airways"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_excluded_transit_operator(label: str | None) -> bool:
+    """Retourne True si l'opérateur/réseau est aérien ou hors-sujet pour le transit local."""
+    cleaned = normalize_place_text(str(label or ""))
+    if not cleaned:
+        return False
+    return bool(_EXCLUDED_TRANSIT_OPERATOR_RE.search(cleaned))
+
 
 class LocationTransportError(RuntimeError):
     """Erreur réseau ou métier lors du géocodage ou de la recherche de transports."""
@@ -368,6 +385,8 @@ def fetch_nearby_stops_overpass_with_status(
         tags = el.get("tags") or {}
         if not isinstance(tags, dict):
             continue
+        if tags.get("aeroway"):
+            continue
         name = str(tags.get("name") or "").strip()
         if not name:
             continue
@@ -386,7 +405,8 @@ def fetch_nearby_stops_overpass_with_status(
         walk_min = max(1, int(round(dist / 75.0)))  # ~4.5 km/h
         mode = _classify_overpass_mode(tags)
         lines = _extract_stop_lines(tags)
-        operator = str(tags.get("network") or tags.get("operator") or "").strip()
+        raw_operator = str(tags.get("network") or tags.get("operator") or "").strip()
+        operator = "" if is_excluded_transit_operator(raw_operator) else raw_operator
 
         stop = NearbyStop(
             name=name,
@@ -448,7 +468,7 @@ def discover_transport_providers(
         if ds_type and ds_type != "public-transit":
             continue
         title = str(ds.get("title") or "").strip()
-        if not title or title.lower() in seen_titles:
+        if not title or title.lower() in seen_titles or is_excluded_transit_operator(title):
             continue
 
         gtfs_url = ""
@@ -602,16 +622,25 @@ def resolve_local_transport(
     campus_pack_pref: str = "auto",
     radius_m: int = 800,
     data_dir: Path | None = None,
+    commute_mode: str = "transit",
 ) -> dict[str, Any]:
-    """Pipeline complet : géocodage BAN -> arrêts Overpass (avec cache local) -> réseaux transport.data.gouv.fr -> pack campus."""
+    """Pipeline complet : géocodage BAN -> arrêts Overpass (hors mode voiture) -> réseaux transport.data.gouv.fr -> pack campus."""
     geocoded = geocode_address_ban(address)
-    stops, stops_from_cache, overpass_error = fetch_nearby_stops_overpass_with_status(
-        geocoded.lat,
-        geocoded.lon,
-        radius_m=radius_m,
-        data_dir=data_dir,
-    )
-    providers = discover_transport_providers(geocoded.city)
+    is_car_mode = normalize_travel_mode(commute_mode) == "drive"
+
+    if is_car_mode:
+        stops: list[NearbyStop] = []
+        stops_from_cache = False
+        overpass_error = ""
+        providers: list[TransitProvider] = []
+    else:
+        stops, stops_from_cache, overpass_error = fetch_nearby_stops_overpass_with_status(
+            geocoded.lat,
+            geocoded.lon,
+            radius_m=radius_m,
+            data_dir=data_dir,
+        )
+        providers = discover_transport_providers(geocoded.city)
 
     detected_pack = detect_campus_pack_for_location(
         city=geocoded.city,
@@ -627,7 +656,10 @@ def resolve_local_transport(
         active_pack = detected_pack
 
     nearest = stops[0] if stops else None
-    provider_label = providers[0].title if providers else (nearest.operator if nearest else "")
+    fallback_operator = ""
+    if nearest and nearest.operator and not is_excluded_transit_operator(nearest.operator):
+        fallback_operator = nearest.operator
+    provider_label = providers[0].title if providers else fallback_operator
 
     return {
         "geocoded": geocoded.model_dump(mode="json"),

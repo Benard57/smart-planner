@@ -86,8 +86,10 @@ from src.services.location_transport_service import (
     fetch_nearby_stops_overpass,
     is_campus_pack_active,
     list_available_campus_packs,
+    normalize_travel_mode,
     resolve_local_transport,
     search_addresses_ban,
+    travel_minutes,
 )
 from src.services.gemini_service import (
     GeminiSchedulerService,
@@ -1272,6 +1274,7 @@ class SmartPlannerBridge:
                         "prompt_profile_on_launch": bool(self._prompt_profile_on_launch and has_profiles),
                         "needs_onboarding": needs_onboarding,
                         "config": self._config.model_dump(mode="json"),
+                        "estimated_drive_minutes": self._estimate_drive_preview_minutes(self._config),
                         "theme_presets": THEME_PRESETS,
                         "store_presets": [s.model_dump(mode="json") for s in STORE_PRESETS],
                         "has_embedded_api_key": self._config_manager.has_embedded_default_api_key(),
@@ -1427,21 +1430,26 @@ class SmartPlannerBridge:
                 if lat is not None and lon is not None:
                     try:
                         home_lat, home_lon = float(lat), float(lon)
-                        stops = fetch_nearby_stops_overpass(home_lat, home_lon, radius_m=800)
-                        if stops:
-                            nearby_stops = [s.model_dump(mode="json") for s in stops]
-                            nearest_stop = stops[0].name
-                            walk_to_stop = max(1, min(60, stops[0].walk_minutes))
-                        if city:
-                            providers = discover_transport_providers(city)
-                            if providers:
-                                provider_label = providers[0].title
+                        if normalize_travel_mode(commute_mode) != "drive":
+                            stops = fetch_nearby_stops_overpass(home_lat, home_lon, radius_m=800)
+                            if stops:
+                                nearby_stops = [s.model_dump(mode="json") for s in stops]
+                                nearest_stop = stops[0].name
+                                walk_to_stop = max(1, min(60, stops[0].walk_minutes))
+                            if city:
+                                providers = discover_transport_providers(city)
+                                if providers:
+                                    provider_label = providers[0].title
                     except Exception:
                         pass
                 elif address or city:
                     query = address or city
                     try:
-                        res = resolve_local_transport(query, campus_pack_pref=campus_pack)
+                        res = resolve_local_transport(
+                            query,
+                            campus_pack_pref=campus_pack,
+                            commute_mode=commute_mode,
+                        )
                         geo = res["geocoded"]
                         address = address or geo["label"]
                         city = city or geo["city"]
@@ -3780,18 +3788,62 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de update_transvilles_schedule")
             return _err(f"Impossible de mettre à jour les horaires Transvilles T1 / T2 : {exc}")
 
-    def geocode_and_discover_transport(self, address: str) -> dict[str, Any]:
-        """Géocode l'adresse locale (API BAN) et détecte les arrêts / réseaux de transport autour."""
+    def _estimate_drive_preview_minutes(self, config: AppConfig) -> int | None:
+        """Estime le temps de trajet voiture domicile -> école/travail (proxy Maps + cache 20 min)."""
+        if normalize_travel_mode(config.transport.commute_mode) != "drive":
+            return None
+        origin: Any = config.places.home
+        if not origin.display and origin.lat is None:
+            home_addr = str(config.transport.home_address or config.transport.home_city or "").strip()
+            if home_addr or (config.transport.home_lat is not None and config.transport.home_lon is not None):
+                origin = {
+                    "address": home_addr,
+                    "lat": config.transport.home_lat,
+                    "lon": config.transport.home_lon,
+                }
+            else:
+                return None
+
+        dest: Any = config.places.work_or_school
+        if not dest.display and dest.lat is None:
+            dest_text = str(config.school_or_workplace or "").strip()
+            if not dest_text:
+                return None
+            dest = dest_text
+
+        try:
+            return travel_minutes(
+                origin,
+                dest,
+                mode="drive",
+                fallback_minutes=config.constraints.commute_minutes,
+                config=config,
+                data_dir=self._data_dir,
+            )
+        except Exception as exc:
+            logger.debug("Estimation aperçu voiture ignorée : %s", exc)
+            return None
+
+    def geocode_and_discover_transport(
+        self,
+        address: str,
+        commute_mode: str | None = None,
+    ) -> dict[str, Any]:
+        """Géocode l'adresse locale (API BAN) et détecte les arrêts/réseaux (ou estime le trajet voiture)."""
         try:
             with self._lock:
                 cleaned = str(address or "").strip()
                 if not cleaned:
                     return _err("Saisis une adresse avant de lancer la localisation.")
 
+                effective_mode = str(commute_mode or self._config.transport.commute_mode or "transit").strip().lower()
+                is_car_mode = normalize_travel_mode(effective_mode) == "drive"
+
                 result = resolve_local_transport(
                     cleaned,
                     campus_pack_pref=self._config.transport.campus_pack,
                     data_dir=self._data_dir,
+                    commute_mode=effective_mode,
                 )
                 geo = result["geocoded"]
                 nearest = result.get("nearest_stop")
@@ -3802,17 +3854,32 @@ class SmartPlannerBridge:
                     "home_postcode": geo["postcode"],
                     "home_lat": geo["lat"],
                     "home_lon": geo["lon"],
-                    "nearby_stops": result["nearby_stops"],
-                    "transport_provider": result["provider_label"],
                 }
-                if nearest and nearest.get("name"):
-                    t_updates["nearest_tram_stop"] = str(nearest["name"])
-                    t_updates["walk_to_tram_minutes"] = max(1, min(60, int(nearest.get("walk_minutes") or 5)))
+                if is_car_mode:
+                    t_updates["commute_mode"] = "car"
+                    t_updates["nearby_stops"] = []
+                    t_updates["transport_provider"] = ""
+                else:
+                    t_updates["nearby_stops"] = result["nearby_stops"]
+                    t_updates["transport_provider"] = result["provider_label"]
+                    if nearest and nearest.get("name"):
+                        t_updates["nearest_tram_stop"] = str(nearest["name"])
+                        t_updates["walk_to_tram_minutes"] = max(1, min(60, int(nearest.get("walk_minutes") or 5)))
 
                 new_transport = self._config.transport.model_copy(update=t_updates)
-                self._config = self._config_manager.save(
-                    self._config.model_copy(update={"transport": new_transport})
+                new_home_place = self._config.places.home.model_copy(
+                    update={
+                        "address": geo["label"],
+                        "city": geo["city"],
+                        "lat": geo["lat"],
+                        "lon": geo["lon"],
+                    }
                 )
+                new_places = self._config.places.model_copy(update={"home": new_home_place})
+                self._config = self._config_manager.save(
+                    self._config.model_copy(update={"transport": new_transport, "places": new_places})
+                )
+                estimated_drive_min = self._estimate_drive_preview_minutes(self._config)
                 agenda = self._sync_events_internal()
                 return _ok(
                     {
@@ -3825,6 +3892,7 @@ class SmartPlannerBridge:
                         "provider_label": result["provider_label"],
                         "active_campus_pack": result["active_campus_pack"],
                         "campus_pack_active": result["campus_pack_active"],
+                        "estimated_drive_minutes": estimated_drive_min,
                         "agenda": agenda,
                     }
                 )
@@ -3896,20 +3964,25 @@ class SmartPlannerBridge:
                         f_lat, f_lon = float(lat), float(lon)
                         t_updates["home_lat"] = f_lat
                         t_updates["home_lon"] = f_lon
-                        stops = fetch_nearby_stops_overpass(f_lat, f_lon, radius_m=800)
-                        if stops:
-                            t_updates["nearby_stops"] = [s.model_dump(mode="json") for s in stops]
-                            t_updates["nearest_tram_stop"] = stops[0].name
-                            t_updates["walk_to_tram_minutes"] = max(1, min(60, stops[0].walk_minutes))
-                        if city:
-                            providers = discover_transport_providers(city)
-                            if providers:
-                                t_updates["transport_provider"] = providers[0].title
+                        if normalize_travel_mode(commute_mode) != "drive":
+                            stops = fetch_nearby_stops_overpass(f_lat, f_lon, radius_m=800)
+                            if stops:
+                                t_updates["nearby_stops"] = [s.model_dump(mode="json") for s in stops]
+                                t_updates["nearest_tram_stop"] = stops[0].name
+                                t_updates["walk_to_tram_minutes"] = max(1, min(60, stops[0].walk_minutes))
+                            if city:
+                                providers = discover_transport_providers(city)
+                                if providers:
+                                    t_updates["transport_provider"] = providers[0].title
                     except (TypeError, ValueError):
                         pass
                 elif address or city:
                     try:
-                        res = resolve_local_transport(address or city, campus_pack_pref=self._config.transport.campus_pack)
+                        res = resolve_local_transport(
+                            address or city,
+                            campus_pack_pref=self._config.transport.campus_pack,
+                            commute_mode=commute_mode,
+                        )
                         geo = res["geocoded"]
                         t_updates["home_address"] = address or geo["label"]
                         t_updates["home_city"] = city or geo["city"]
@@ -4722,6 +4795,7 @@ class SmartPlannerBridge:
                 return _ok(
                     {
                         "config": saved.model_dump(mode="json"),
+                        "estimated_drive_minutes": self._estimate_drive_preview_minutes(saved),
                         "profile_ui": get_profile_ui_metadata(saved.profile_id, config=saved),
                         "available_profiles": get_available_profiles(root_dir=self._root_data_dir),
                         "campus_pack_active": is_campus_pack_active(saved.transport),

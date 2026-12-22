@@ -49,8 +49,13 @@
     const rideMin = t.tram_ride_minutes ?? 10;
     const campusWalk = t.campus_walk_minutes ?? 5;
     const commuteMode = t.commute_mode || "transit";
+    const isCar = commuteMode === "car" || commuteMode === "drive";
     const walkByDest = t.walk_minutes_by_destination || {};
     const defaultWalkMin = walkByDest.default ?? c.commute_minutes ?? 15;
+    const driveMin =
+      typeof state.estimatedDriveMinutes === "number" && state.estimatedDriveMinutes > 0
+        ? state.estimatedDriveMinutes
+        : (c.commute_minutes || 15);
     const totalDoor = walkToStop + rideMin + campusWalk;
     const shortHome = homeAddr.split(",")[0].trim() || homeAddr;
 
@@ -59,8 +64,8 @@
       commutePillText = `À pied (${defaultWalkMin} min estimé)`;
     } else if (commuteMode === "bike") {
       commutePillText = `À vélo (${c.commute_minutes || 12} min estimé)`;
-    } else if (commuteMode === "car") {
-      commutePillText = `En voiture (${c.commute_minutes || 15} min estimé)`;
+    } else if (isCar) {
+      commutePillText = `En voiture (${driveMin} min estimé)`;
     } else {
       commutePillText = `${totalDoor} min porte-à-porte (${walkToStop}m + ${rideMin}m + ${campusWalk}m)`;
     }
@@ -74,6 +79,8 @@
       rideMin,
       campusWalk,
       commuteMode,
+      isCar,
+      driveMin,
       defaultWalkMin,
       totalDoor,
       commutePillText,
@@ -102,7 +109,11 @@
 
   function renderTransportSummary() {
     const vm = computeTransportSummaryViewModel(state.config, state.profileUi);
-    const destLabel = (state.config && state.config.school_or_workplace) || "Destination";
+    const workPlace = state.config && state.config.places && state.config.places.work_or_school;
+    const destLabel =
+      (workPlace && (workPlace.label || workPlace.address || workPlace.city)) ||
+      (state.config && state.config.school_or_workplace) ||
+      "École/Travail";
 
     if ($("home-address-pill")) $("home-address-pill").textContent = vm.homeAddr;
     if ($("home-commute-pill")) $("home-commute-pill").textContent = vm.commutePillText;
@@ -114,16 +125,41 @@
       $("opt-grocery-departure-home").textContent = `Départ : ${vm.shortHome}`;
     }
     if ($("transit-step-home")) $("transit-step-home").textContent = vm.shortHome;
+
     if ($("transit-step-stop")) {
+      $("transit-step-stop").classList.toggle("hidden", vm.isCar);
       $("transit-step-stop").innerHTML = `Arrêt ${escapeHtml(vm.stopName)} <strong>(${escapeHtml(vm.walkToStop)} min à pied)</strong>`;
     }
+    if ($("transit-arrow-stop")) $("transit-arrow-stop").classList.toggle("hidden", vm.isCar);
     if ($("transit-step-ride")) {
+      $("transit-step-ride").classList.toggle("hidden", vm.isCar);
       $("transit-step-ride").innerHTML = vm.commuteMode === "walk"
         ? `À pied <strong>(${escapeHtml(vm.defaultWalkMin)} min)</strong>`
         : `Transport <strong>(${escapeHtml(vm.rideMin)} min)</strong>`;
     }
+    if ($("transit-arrow-ride")) $("transit-arrow-ride").classList.toggle("hidden", vm.isCar);
+
     if ($("transit-step-campus")) {
-      $("transit-step-campus").innerHTML = `${escapeHtml(destLabel)} <strong>(${escapeHtml(vm.campusWalk)} min)</strong>`;
+      $("transit-step-campus").innerHTML = vm.isCar
+        ? `${escapeHtml(destLabel)} <strong>(${escapeHtml(vm.driveMin)} min en voiture)</strong>`
+        : `${escapeHtml(destLabel)} <strong>(${escapeHtml(vm.campusWalk)} min)</strong>`;
+    }
+
+    if ($("field-transport-tram-stop")) {
+      $("field-transport-tram-stop").classList.toggle("hidden", vm.isCar);
+    }
+    if ($("input-transport-tram-stop")) {
+      $("input-transport-tram-stop").disabled = vm.isCar;
+    }
+    if ($("geocode-btn-label") && !($("btn-geocode-address") && $("btn-geocode-address").disabled)) {
+      $("geocode-btn-label").textContent = vm.isCar
+        ? "Localiser & estimer le trajet"
+        : "Localiser & détecter les transports";
+    }
+    if ($("transit-section-desc")) {
+      $("transit-section-desc").textContent = vm.isCar
+        ? "Mode voiture actif : estime directement ton trajet domicile → école/travail sans détection d'arrêts de transport en commun."
+        : "Choisis ton mode de trajet (marche, vélo, voiture ou transports en commun) et détecte les arrêts autour de ton adresse via BAN + OpenStreetMap.";
     }
 
     if ($("transport-dest-modes-row")) {
@@ -136,6 +172,8 @@
 
   function _applyInitPayloadToState(initData) {
     state.config = initData.config;
+    state.estimatedDriveMinutes =
+      typeof initData.estimated_drive_minutes === "number" ? initData.estimated_drive_minutes : null;
     state.profileUi = initData.profile_ui || null;
     state.availableProfiles = Array.isArray(initData.available_profiles)
       ? initData.available_profiles

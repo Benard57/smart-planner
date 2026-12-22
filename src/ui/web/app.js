@@ -895,6 +895,13 @@
           if (id === "sel-transport-commute-mode") {
             const destRow = $("transport-dest-modes-row");
             if (destRow) destRow.classList.toggle("hidden", el.value !== "auto");
+            if (state.config && state.config.transport) {
+              state.config.transport.commute_mode = el.value || "transit";
+            }
+            renderTransportSummary();
+            if (sp.views && sp.views.settings && sp.views.settings.renderNearbyStops) {
+              sp.views.settings.renderNearbyStops(state.config && state.config.transport);
+            }
           }
           handleSaveSettings({ auto: true });
         });

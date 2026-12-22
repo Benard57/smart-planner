@@ -379,3 +379,130 @@ def test_v030_overpass_local_cache_and_offline_error_and_ai_fallback(
     svc_no_key = GeminiSchedulerService(api_key="", ai_proxy_url="")
     with pytest.raises(MissingApiKeyError, match="Réglages → Avancé"):
         svc_no_key._get_client()
+
+
+def test_car_mode_skips_overpass_and_returns_drive_estimate(tmp_path: Path) -> None:
+    """En mode voiture (`car`/`drive`), Overpass n'est jamais appelé et le trajet voiture est estimé."""
+    from src.services.location_transport_service import GeocodedAddress, resolve_local_transport
+    from src.ui.bridge import SmartPlannerBridge
+
+    fake_geo = GeocodedAddress(
+        label="10 Rue de la Gare, Angers",
+        lat=47.4646,
+        lon=-0.5569,
+        city="Angers",
+        postcode="49000",
+        score=0.95,
+    )
+
+    with (
+        patch("src.services.location_transport_service.geocode_address_ban", return_value=fake_geo),
+        patch(
+            "src.services.location_transport_service.fetch_nearby_stops_overpass_with_status",
+            side_effect=AssertionError("Overpass ne doit pas être appelé en mode voiture"),
+        ),
+        patch(
+            "src.services.location_transport_service.discover_transport_providers",
+            side_effect=AssertionError("discover_transport_providers ne doit pas être appelé en mode voiture"),
+        ),
+    ):
+        res = resolve_local_transport(
+            "10 Rue de la Gare, Angers",
+            commute_mode="car",
+            data_dir=tmp_path,
+        )
+        assert res["nearby_stops"] == []
+        assert res["overpass_error"] == ""
+        assert res["provider_label"] == ""
+        assert res["geocoded"]["city"] == "Angers"
+
+    # Vérification côté bridge : geocode_and_discover_transport en mode voiture retourne estimated_drive_minutes
+    bridge = SmartPlannerBridge(data_dir=tmp_path)
+    bridge.save_settings(
+        {
+            "school_or_workplace": "Campus Belle-Beille, Angers",
+            "transport": {"commute_mode": "car"},
+        }
+    )
+    with (
+        patch("src.services.location_transport_service.geocode_address_ban", return_value=fake_geo),
+        patch(
+            "src.services.location_transport_service.fetch_nearby_stops_overpass_with_status",
+            side_effect=AssertionError("Overpass interdit en mode voiture"),
+        ),
+        patch("src.ui.bridge.travel_minutes", return_value=14) as mock_tm,
+    ):
+        out = bridge.geocode_and_discover_transport("10 Rue de la Gare, Angers", "car")
+        assert out["ok"] is True
+        assert out["data"]["overpass_error"] == ""
+        assert out["data"]["nearby_stops"] == []
+        assert out["data"]["estimated_drive_minutes"] == 14
+        assert mock_tm.called
+
+
+def test_overpass_and_providers_filter_airline_operators(tmp_path: Path) -> None:
+    """Les opérateurs aériens (Air France, KLM, airline, aeroway) sont filtrés en mode transit."""
+    from src.services.location_transport_service import (
+        discover_transport_providers,
+        fetch_nearby_stops_overpass_with_status,
+        is_excluded_transit_operator,
+    )
+
+    assert is_excluded_transit_operator("Air France") is True
+    assert is_excluded_transit_operator("KLM Royal Dutch Airlines") is True
+    assert is_excluded_transit_operator("Regional Airline Express") is True
+    assert is_excluded_transit_operator("Transvilles") is False
+    assert is_excluded_transit_operator("Irigo") is False
+
+    # 1. Overpass : ignore aeroway et nettoie operator Air France / KLM
+    fake_overpass = {
+        "elements": [
+            {
+                "type": "node",
+                "lat": 48.8567,
+                "lon": 2.3523,
+                "tags": {"name": "Terminal Air France", "aeroway": "terminal", "operator": "Air France"},
+            },
+            {
+                "type": "node",
+                "lat": 48.8568,
+                "lon": 2.3524,
+                "tags": {"name": "Navette Centre", "highway": "bus_stop", "operator": "Air France / KLM"},
+            },
+            {
+                "type": "node",
+                "lat": 48.8570,
+                "lon": 2.3526,
+                "tags": {"name": "Châtelet", "railway": "tram_stop", "network": "RATP"},
+            },
+        ]
+    }
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = fake_overpass
+
+    with patch("src.services.location_transport_service.requests.post", return_value=mock_resp):
+        stops, _cached, err = fetch_nearby_stops_overpass_with_status(
+            48.8566, 2.3522, radius_m=500, data_dir=tmp_path, use_cache=False
+        )
+    assert err == ""
+    names = [s.name for s in stops]
+    assert "Terminal Air France" not in names
+    assert "Navette Centre" in names
+    navette = next(s for s in stops if s.name == "Navette Centre")
+    assert navette.operator == ""
+    chatelet = next(s for s in stops if s.name == "Châtelet")
+    assert chatelet.operator == "RATP"
+
+    # 2. transport.data.gouv.fr : ignore les jeux de données aériens
+    fake_datasets = [
+        {"title": "Air France - KLM Navettes", "type": "public-transit", "resources": []},
+        {"title": "Some Airline Bus", "type": "public-transit", "resources": []},
+        {"title": "Réseau Irigo Angers", "type": "public-transit", "resources": []},
+    ]
+    mock_get = MagicMock()
+    mock_get.raise_for_status.return_value = None
+    mock_get.json.return_value = fake_datasets
+    with patch("src.services.location_transport_service.requests.get", return_value=mock_get):
+        providers = discover_transport_providers("Angers")
+    assert [p.title for p in providers] == ["Réseau Irigo Angers"]
