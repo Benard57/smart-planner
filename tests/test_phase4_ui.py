@@ -866,3 +866,31 @@ def test_official_smartplanner_ico_theme_anti_flash_and_fast_boot_cache(tmp_path
     assert fast_resp["data"]["google_connected"] is True
     fake_google.list_calendars.assert_not_called()
     fake_google.fetch_events.assert_not_called()
+
+
+def test_optimize_groceries_local_fallback_without_address_or_ai(tmp_path: Path) -> None:
+    """T27 : Organiser ma tournée sans clé IA ni adresse/magasin géolocalisé retourne un plan guidé sans erreur brute."""
+    data_dir = tmp_path / "appdata"
+    cfg_manager = ConfigManager(data_dir=data_dir, env_path=tmp_path / "missing.env")
+    fake_google = MagicMock(spec=GoogleCalendarService)
+    fake_google.is_authenticated.return_value = False
+    fake_google.list_calendars.return_value = []
+    fake_google.fetch_events.return_value = []
+
+    bridge = SmartPlannerBridge(
+        config_manager=cfg_manager,
+        ics_service=ICSService(data_dir=data_dir),
+        google_service=fake_google,
+        gemini_service=GeminiSchedulerService(api_key="", ai_proxy_url=""),
+    )
+
+    resp = bridge.optimize_groceries(
+        [{"id": "g-1", "name": "Lait demi-écrémé", "store": "Supermarché", "quantity": "2 L"}],
+        departure_mode="home",
+    )
+    assert resp["ok"] is True
+    data = resp["data"]
+    assert len(data["stops"]) == 1
+    assert data["stops"][0]["store"] == "Supermarché"
+    assert data["stops"][0]["aisles"][0]["aisle"] == "Frais"
+    assert "Réglages → Transports" in data["assistant_summary"]

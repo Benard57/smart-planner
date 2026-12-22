@@ -26,9 +26,12 @@ from src.models import (
     CalendarEvent,
     EventSource,
     FreeSlot,
+    GroceryAisleGroup,
     GroceryItemInput,
     GroceryOptimizationProposal,
+    GrocerySlotRecommendation,
     GroceryStore,
+    GroceryStoreStop,
     MealGroceryIngredient,
     MealPlanEntry,
     MealsToGroceriesProposal,
@@ -37,6 +40,7 @@ from src.models import (
     ScheduleProposal,
     TaskInput,
     WeeklyMealPlanProposal,
+    classify_grocery_aisle,
     default_generic_stores,
 )
 
@@ -944,22 +948,111 @@ class GeminiSchedulerService:
             ]
         )
 
-        cleaned_json = self._call_gemini_json(
-            system_instruction=(
-                "Tu es SmartPlanner, assistant d'organisation des courses. "
-                "Réponds en français clair et chaleureux, strictement au format JSON demandé."
-            ),
-            prompt="\n".join(lines),
-            schema_cls=GroceryOptimizationProposal,
-            temperature=temperature,
-        )
         try:
+            cleaned_json = self._call_gemini_json(
+                system_instruction=(
+                    "Tu es SmartPlanner, assistant d'organisation des courses. "
+                    "Réponds en français clair et chaleureux, strictement au format JSON demandé."
+                ),
+                prompt="\n".join(lines),
+                schema_cls=GroceryOptimizationProposal,
+                temperature=temperature,
+            )
             return GroceryOptimizationProposal.model_validate_json(cleaned_json)
-        except ValidationError as exc:
-            logger.error("Réponse JSON courses Gemini invalide : %s", cleaned_json)
-            raise GeminiResponseError(
-                f"La réponse d'optimisation des courses n'a pas pu être interprétée : {exc}"
-            ) from exc
+        except (GeminiServiceError, ValidationError) as exc:
+            logger.info("Repli local déterministe pour optimize_groceries (%s).", exc)
+            return self._build_local_grocery_proposal(
+                ordered_route=ordered_route,
+                grouped=grouped,
+                candidate_slots=candidate_slots,
+                departure_label=departure_label,
+                home_address=home_address,
+                home_coords=home_coords,
+                est_travel_min=est_travel_min,
+                est_shop_min=est_shop_min,
+                est_total_min=est_total_min,
+            )
+
+    @staticmethod
+    def _build_local_grocery_proposal(
+        *,
+        ordered_route: Sequence[GroceryStore],
+        grouped: dict[str, list[GroceryItemInput]],
+        candidate_slots: Sequence[FreeSlot],
+        departure_label: str,
+        home_address: str,
+        home_coords: tuple[float, float] | None,
+        est_travel_min: int,
+        est_shop_min: int,
+        est_total_min: int,
+    ) -> GroceryOptimizationProposal:
+        """Construit un plan de courses trié par rayon sans appel IA ni géolocalisation requise."""
+        stops: list[GroceryStoreStop] = []
+        per_stop_travel = max(0, est_travel_min // max(1, len(ordered_route)))
+        per_stop_shop = max(5, est_shop_min // max(1, len(ordered_route)))
+        has_any_store_coords = False
+
+        for idx, store_obj in enumerate(ordered_route, start=1):
+            if store_obj.lat is not None and store_obj.lon is not None:
+                has_any_store_coords = True
+            store_items = grouped.get(store_obj.name) or next(
+                (v for k, v in grouped.items() if k.lower() == store_obj.name.lower()),
+                [],
+            )
+            by_aisle: dict[str, list[str]] = {}
+            for it in store_items:
+                aisle = classify_grocery_aisle(it.name, store_obj.name)
+                label = f"{it.name} ({it.quantity})" if it.quantity else it.name
+                by_aisle.setdefault(aisle, []).append(label)
+
+            stops.append(
+                GroceryStoreStop(
+                    store=store_obj.name,
+                    order_index=idx,
+                    address_hint=store_obj.area or "",
+                    estimated_travel_minutes=per_stop_travel,
+                    estimated_shop_minutes=per_stop_shop,
+                    aisles=[
+                        GroceryAisleGroup(aisle=aisle_name, items=aisle_items)
+                        for aisle_name, aisle_items in by_aisle.items()
+                    ],
+                )
+            )
+
+        recommended: list[GrocerySlotRecommendation] = []
+        slot_dur = max(30, est_total_min)
+        for slot in candidate_slots[:3]:
+            end_dt = min(slot.end, slot.start + timedelta(minutes=slot_dur))
+            recommended.append(
+                GrocerySlotRecommendation(
+                    slot_id=slot.slot_id,
+                    day_label=slot.day_label or _format_french_day(slot.start),
+                    start_iso=slot.start.isoformat(),
+                    end_iso=end_dt.isoformat(),
+                    rationale="Créneau libre compatible identifié localement.",
+                )
+            )
+
+        route_names = " → ".join(s.name for s in ordered_route)
+        route_summary = f"{departure_label} → {route_names} → {home_address}" if route_names else departure_label
+
+        guidance_parts: list[str] = ["Tournée organisée localement par rayon."]
+        if home_coords is None or not has_any_store_coords:
+            guidance_parts.append(
+                "Renseigne ton domicile dans Réglages → Transports (et l'adresse de tes magasins) pour affiner l'itinéraire et les temps de trajet."
+            )
+
+        return GroceryOptimizationProposal(
+            departure_label=departure_label,
+            return_label=home_address,
+            route_summary=route_summary,
+            total_travel_minutes=est_travel_min,
+            total_shop_minutes=est_shop_min,
+            total_duration_minutes=est_total_min,
+            stops=stops,
+            recommended_slots=recommended,
+            assistant_summary=" ".join(guidance_parts),
+        )
 
     def meals_to_groceries(
         self,
