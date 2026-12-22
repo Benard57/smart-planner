@@ -213,6 +213,29 @@ const transitVm = profMod.computeTransportSummaryViewModel(
   { profile_id: "camille" }
 );
 
+const emptyTransitVm = profMod.computeTransportSummaryViewModel(
+  {
+    transport: {
+      home_address: "5 Rue des Lilas, Metz",
+      nearest_tram_stop: "",
+      commute_mode: "transit",
+    },
+    constraints: {},
+  },
+  { profile_id: "test" }
+);
+
+const carVm = profMod.computeTransportSummaryViewModel(
+  {
+    transport: {
+      home_address: "5 Rue des Lilas, Metz",
+      commute_mode: "drive",
+    },
+    constraints: { commute_minutes: 18 },
+  },
+  { profile_id: "test" }
+);
+
 // 3. Activité souple avec trajets aller/retour
 const flexSlot = profMod.selectIdealFlexibleSlot(
   { id: "sport", title: "Sport", duration_minutes: 70, commute_minutes: 27 },
@@ -228,6 +251,8 @@ console.log(JSON.stringify({
   apptTarget,
   walkVm,
   transitVm,
+  emptyTransitVm,
+  carVm,
   flexSlotStart: flexSlot ? flexSlot.start_iso : null,
 }));
 """
@@ -245,13 +270,26 @@ console.log(JSON.stringify({
 
     w = out["walkVm"]
     assert "À pied (12 min estimé)" in w["commutePillText"]
+    assert w["isDirectMode"] is True
     assert w["noisyStart"] == "09:00" and w["noisyEnd"] == "22:00"
     assert w["showTrainStationMargin"] is True
 
     t = out["transitVm"]
     assert "20 min porte-à-porte" in t["commutePillText"]
+    assert t["hasDetectedStop"] is True
     assert t["noisyStart"] == "09:00" and t["noisyEnd"] == "20:00"
     assert t["showTrainStationMargin"] is False
+
+    et = out["emptyTransitVm"]
+    assert et["hasDetectedStop"] is False
+    assert et["stopName"] == ""
+    assert "non détecté" in et["commutePillText"].lower()
+    assert "Arrêt proche" not in et["commutePillText"]
+
+    cv = out["carVm"]
+    assert cv["isCar"] is True
+    assert cv["isDirectMode"] is True
+    assert "En voiture (18 min estimé)" in cv["commutePillText"]
 
     assert out["flexSlotStart"] == "2026-12-09T14:00:00+01:00"
 

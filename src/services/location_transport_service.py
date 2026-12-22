@@ -59,9 +59,12 @@ _TRAVEL_MEMORY_CACHE: dict[str, tuple[float, int]] = {}
 
 _EXCLUDED_TRANSIT_OPERATOR_RE = re.compile(
     r"\b("
-    r"air\s+france|klm|airlines?|aviation|easyjet|ryanair|lufthansa|"
-    r"transavia|vueling|volotea|british\s+airways|delta\s+air|united\s+air|"
-    r"american\s+airlines|swiss\s+international|iberia|emirates|qatar\s+airways"
+    r"air\s+france|klm|airlines?|airways?|aviation|aerien(?:ne|s)?|aeroport|airport|"
+    r"programme\s+des\s+vols|flight(?:s|\s+schedule)?|"
+    r"vols?\s+(?:air|commerciaux|internationaux|nationaux|charter|aeriens?)|"
+    r"easyjet|ryanair|lufthansa|transavia|vueling|volotea|british\s+airways|"
+    r"delta\s+air|united\s+air|american\s+airlines|swiss\s+international|"
+    r"iberia|emirates|qatar\s+airways|corsair|french\s+bee"
     r")\b",
     re.IGNORECASE,
 )
@@ -278,7 +281,11 @@ def _load_cached_stops(lat: float, lon: float, radius_m: int, *, data_dir: Path 
         entry = raw.get(_stops_cache_key(lat, lon, radius_m))
         if not isinstance(entry, list):
             return None
-        return [NearbyStop.model_validate(item) for item in entry]
+        stops = [NearbyStop.model_validate(item) for item in entry]
+        return [
+            s.model_copy(update={"operator": ""}) if is_excluded_transit_operator(s.operator) else s
+            for s in stops
+        ]
     except Exception:
         return None
 
@@ -467,8 +474,19 @@ def discover_transport_providers(
         ds_type = str(ds.get("type") or "").strip().lower()
         if ds_type and ds_type != "public-transit":
             continue
+        ds_modes = ds.get("modes")
+        if isinstance(ds_modes, list) and ds_modes:
+            norm_modes = {str(m or "").strip().lower() for m in ds_modes if str(m or "").strip()}
+            if norm_modes and norm_modes <= {"air", "plane", "flight", "aviation"}:
+                continue
         title = str(ds.get("title") or "").strip()
-        if not title or title.lower() in seen_titles or is_excluded_transit_operator(title):
+        publisher = str(ds.get("publisher") or "").strip()
+        if (
+            not title
+            or title.lower() in seen_titles
+            or is_excluded_transit_operator(title)
+            or is_excluded_transit_operator(publisher)
+        ):
             continue
 
         gtfs_url = ""

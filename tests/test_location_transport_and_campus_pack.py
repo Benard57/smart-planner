@@ -494,10 +494,13 @@ def test_overpass_and_providers_filter_airline_operators(tmp_path: Path) -> None
     chatelet = next(s for s in stops if s.name == "Châtelet")
     assert chatelet.operator == "RATP"
 
-    # 2. transport.data.gouv.fr : ignore les jeux de données aériens
+    # 2. transport.data.gouv.fr : ignore les jeux de données aériens (vols Air France KLM, modes=["air"], aéroport)
     fake_datasets = [
+        {"title": "Programme des vols Air France KLM", "type": "public-transit", "resources": []},
         {"title": "Air France - KLM Navettes", "type": "public-transit", "resources": []},
         {"title": "Some Airline Bus", "type": "public-transit", "resources": []},
+        {"title": "Liaison régionale", "type": "public-transit", "modes": ["air"], "resources": []},
+        {"title": "Navette Aéroport Paris", "type": "public-transit", "resources": []},
         {"title": "Réseau Irigo Angers", "type": "public-transit", "resources": []},
     ]
     mock_get = MagicMock()
@@ -506,3 +509,11 @@ def test_overpass_and_providers_filter_airline_operators(tmp_path: Path) -> None
     with patch("src.services.location_transport_service.requests.get", return_value=mock_get):
         providers = discover_transport_providers("Angers")
     assert [p.title for p in providers] == ["Réseau Irigo Angers"]
+
+    # Si seuls des jeux aériens existent -> liste vide (fallback UI "non détecté")
+    mock_get.json.return_value = [
+        {"title": "Programme des vols Air France KLM", "type": "public-transit", "resources": []},
+    ]
+    with patch("src.services.location_transport_service.requests.get", return_value=mock_get):
+        providers_empty = discover_transport_providers("CommuneRurale")
+    assert providers_empty == []

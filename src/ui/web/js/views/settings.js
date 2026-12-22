@@ -71,7 +71,7 @@
     }
 
     const t = (state.config && state.config.transport) || {};
-    const stopLabel = t.nearest_tram_stop || info.origin_stop || "Arrêt proche";
+    const stopLabel = t.nearest_tram_stop || info.origin_stop || "ton arrêt";
     const rideLabel = t.tram_ride_minutes ?? info.ride_minutes ?? 9;
     const updatedPart = info.updated_at ? ` · Mis à jour : ${info.updated_at.replace("T", " ")}` : "";
     statusEl.textContent =
@@ -1359,30 +1359,38 @@
     const statusEl = $("settings-geocode-status");
     const listEl = $("settings-nearby-stops");
     const t = transport || (state.config && state.config.transport) || {};
-    const isCar = t.commute_mode === "car" || t.commute_mode === "drive";
+    const mode = t.commute_mode || "transit";
+    const isCar = mode === "car" || mode === "drive";
+    const isDirect = isCar || mode === "walk" || mode === "bike";
     if (statusEl) {
       if (t.home_lat != null && t.home_lon != null) {
         const cityPart = [t.home_postcode, t.home_city].filter(Boolean).join(" ");
-        const providerPart = !isCar && t.transport_provider ? ` · Réseau : ${t.transport_provider}` : "";
+        const providerPart = !isDirect
+          ? (t.transport_provider
+            ? ` · Réseau : ${t.transport_provider}`
+            : " · Réseau : non détecté (renseigne ton arrêt)")
+          : "";
         const drivePart =
           isCar && typeof state.estimatedDriveMinutes === "number"
             ? ` · Trajet estimé : ${state.estimatedDriveMinutes} min en voiture`
             : "";
         statusEl.textContent = `Localisé : ${cityPart || t.home_address || "Domicile"} (${Number(t.home_lat).toFixed(4)}, ${Number(t.home_lon).toFixed(4)})${providerPart}${drivePart}`;
       } else {
-        statusEl.textContent = isCar
+        statusEl.textContent = isDirect
           ? "Saisis ton adresse puis clique sur « Localiser & estimer le trajet » (API BAN)."
           : "Saisis ton adresse puis clique sur « Localiser & détecter les transports » (API BAN + OpenStreetMap).";
       }
     }
     if (listEl) {
-      if (isCar) {
+      if (isDirect) {
         listEl.innerHTML = "";
         return;
       }
       const stops = Array.isArray(t.nearby_stops) ? t.nearby_stops : [];
       if (stops.length === 0) {
-        listEl.innerHTML = "";
+        listEl.textContent = (t.home_lat != null && t.home_lon != null)
+          ? "Aucun réseau ou arrêt pertinent détecté — renseigne ton arrêt manuellement."
+          : "";
       } else {
         const summary = stops
           .slice(0, 6)
@@ -1442,9 +1450,12 @@
           showToast(data.overpass_error, "warn", 5500);
         } else {
           const cacheHint = data.stops_from_cache ? " (cache local)" : "";
+          const stopsTxt = count > 0
+            ? `${count} arrêt(s) détecté(s)${cacheHint}`
+            : "aucun arrêt détecté (renseigne ton arrêt)";
           showToast(
-            `Adresse géocodée (${cityLabel}) · ${count} arrêt(s) détecté(s)${cacheHint}${packMsg}.`,
-            "success",
+            `Adresse géocodée (${cityLabel}) · ${stopsTxt}${packMsg}.`,
+            count > 0 ? "success" : "info",
             4200
           );
         }
@@ -1455,7 +1466,8 @@
       if (btn) btn.disabled = false;
       if (spinner) spinner.classList.add("hidden");
       if (label) {
-        label.textContent = isCar
+        const isDirect = isCar || commuteMode === "walk" || commuteMode === "bike";
+        label.textContent = isDirect
           ? "Localiser & estimer le trajet"
           : "Localiser & détecter les transports";
       }
