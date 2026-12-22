@@ -86,10 +86,11 @@ smart-planner/
 .\.venv\Scripts\python.exe build.py
 
 # 2. Générer l'archive OTA (dist\SmartPlanner-win64.zip) et dist\latest.json (SHA-256)
-.\scripts\make_release.ps1 -Notes "Notes de version"
+Compress-Archive -Path "dist\SmartPlanner" -DestinationPath "dist\SmartPlanner-win64.zip" -Force
+.\venv\Scripts\python.exe scripts\generate_update_manifest.py dist\SmartPlanner-win64.zip --version 0.4.0-universal --url "https://github.com/Benard57/smart-planner/releases/download/v0.4.0-universal/SmartPlanner-win64.zip" --notes "Notes de version" --output dist\latest.json
 
 # 3. Compiler l'installeur Windows (Inno Setup 6)
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.2.0 installer.iss
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.4.0-universal installer.iss
 ```
 
-La publication d'un tag `v*` (ex. `v0.2.0`) déclenche également le workflow GitHub Actions `.github/workflows/build-exe.yml` qui exécute la suite `pytest`, compile l'application et publie automatiquement l'archive OTA et `latest.json` sur GitHub Releases.
+La publication d'un tag `v*-universal` (ex. `v0.4.0-universal`) déclenche le workflow GitHub Actions `.github/workflows/build-exe.yml` qui exécute `pytest`, compile l'application et publie une **pre-release** sans modifier `releases/latest` (`v0.3.0`).
