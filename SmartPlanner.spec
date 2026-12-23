@@ -1,12 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
+binaries = []
+datas = [
+    ('src/ui/web', 'src/ui/web'),
+    ('data', 'data'),
+    ('assets/icon.ico', 'assets'),
+]
+hiddenimports = [
+    'webview.platforms.edgechromium',
+    'webview.platforms.winforms',
+]
+
+for _pkg in ('pythonnet', 'clr_loader', 'webview'):
+    binaries += collect_dynamic_libs(_pkg)
+    datas += collect_data_files(_pkg)
 
 a = Analysis(
     ['src/main.py'],
     pathex=[],
-    binaries=[],
-    datas=[('src/ui/web', 'src/ui/web'), ('data', 'data')],
-    hiddenimports=[],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -25,7 +40,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -39,7 +54,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name='SmartPlanner',
 )

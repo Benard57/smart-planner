@@ -32,6 +32,40 @@ WEB_INDEX_FILE = ROOT_DIR / "src" / "ui" / "web" / "index.html"
 DIST_EXE = ROOT_DIR / "dist" / "SmartPlanner.exe"
 DIST_ONEDIR_EXE = ROOT_DIR / "dist" / "SmartPlanner" / "SmartPlanner.exe"
 
+NETFX_EXE_CONFIG_XML = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    "<configuration>\n"
+    "  <runtime>\n"
+    '    <loadFromRemoteSources enabled="true" />\n'
+    "  </runtime>\n"
+    "</configuration>\n"
+)
+
+
+def _write_netfx_exe_config(exe_path: Path) -> Path:
+    """Écrit `<exe>.config` avec `loadFromRemoteSources=true` pour éviter le blocage MOTW .NET."""
+    config_path = exe_path.with_name(f"{exe_path.name}.config")
+    config_path.write_text(NETFX_EXE_CONFIG_XML, encoding="utf-8", newline="\n")
+    return config_path
+
+
+def _verify_onedir_runtime_assets(exe_path: Path) -> None:
+    """Vérifie la présence des DLLs critiques pythonnet/clr_loader/webview dans le bundle onedir."""
+    internal_dir = exe_path.parent / "_internal"
+    if not internal_dir.is_dir():
+        return
+    required = [
+        exe_path.with_name(f"{exe_path.name}.config"),
+        internal_dir / "pythonnet" / "runtime" / "Python.Runtime.dll",
+        internal_dir / "clr_loader" / "ffi" / "dlls" / "amd64" / "ClrLoader.dll",
+        internal_dir / "webview" / "lib" / "Microsoft.Web.WebView2.Core.dll",
+    ]
+    missing = [str(p.relative_to(exe_path.parent)) for p in required if not p.is_file()]
+    if missing:
+        raise RuntimeError(
+            "Bundle PyInstaller incomplet — fichiers critiques manquants : " + ", ".join(missing)
+        )
+
 
 def _write_embedded_secrets(api_key: str, tasks_api_token: str = "") -> None:
     content = (
@@ -103,7 +137,11 @@ def build(*, strict: bool = False) -> Path:
     if built_exe is None:
         raise RuntimeError(f"Compilation terminée mais ni {DIST_EXE} ni {DIST_ONEDIR_EXE} n'a été trouvé.")
 
+    config_path = _write_netfx_exe_config(built_exe)
+    _verify_onedir_runtime_assets(built_exe)
+
     size_mb = built_exe.stat().st_size / (1024 * 1024)
+    print(f"[build] Config .NET générée       : {config_path.relative_to(ROOT_DIR)}")
     print(f"[build] Succès ! Exécutable prêt : {built_exe} ({size_mb:.1f} Mo)")
     return built_exe
 
