@@ -75,7 +75,28 @@ jobs:
           }
           $url = "https://github.com/${{ github.repository }}/releases/download/$tag/$assetName"
           python scripts/generate_update_manifest.py $asset --version $ver --url $url --notes "Release $tag" --output "dist/latest.json"
-          Write-Host "RELEASE_ASSET=$asset" >> $env:GITHUB_ENV
+          $sha256 = (Get-FileHash -Path $asset -Algorithm SHA256).Hash.ToLower()
+          $shaFile = "$asset.sha256"
+          Set-Content -Path $shaFile -Value "$sha256  $assetName" -Encoding ascii
+          if (-not (Test-Path $asset)) { throw "Asset introuvable après packaging : $asset" }
+          "RELEASE_ASSET=$asset" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_ASSET_SHA256=$shaFile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Packaged release asset: $asset ($((Get-Item $asset).Length) bytes)"
+          Write-Host "SHA256 file: $shaFile ($sha256)"
+
+      - name: Verify packaged release assets
+        shell: pwsh
+        run: |
+          if (-not $env:RELEASE_ASSET -or -not (Test-Path $env:RELEASE_ASSET)) {
+            throw "RELEASE_ASSET manquant ou introuvable : '$env:RELEASE_ASSET'"
+          }
+          if (-not $env:RELEASE_ASSET_SHA256 -or -not (Test-Path $env:RELEASE_ASSET_SHA256)) {
+            throw "RELEASE_ASSET_SHA256 manquant ou introuvable : '$env:RELEASE_ASSET_SHA256'"
+          }
+          if (-not (Test-Path "dist/latest.json")) {
+            throw "dist/latest.json introuvable"
+          }
+          Write-Host "Assets prêts : $env:RELEASE_ASSET, $env:RELEASE_ASSET_SHA256, dist/latest.json"
 
       - name: Upload SmartPlanner release artifact
         uses: actions/upload-artifact@v4
@@ -83,6 +104,7 @@ jobs:
           name: SmartPlanner-Windows-release
           path: |
             ${{ env.RELEASE_ASSET }}
+            ${{ env.RELEASE_ASSET_SHA256 }}
             dist/latest.json
           if-no-files-found: error
 
@@ -92,7 +114,9 @@ jobs:
         with:
           prerelease: true
           make_latest: "false"
+          fail_on_unmatched_files: true
           files: |
             ${{ env.RELEASE_ASSET }}
+            ${{ env.RELEASE_ASSET_SHA256 }}
             dist/latest.json
           generate_release_notes: true
