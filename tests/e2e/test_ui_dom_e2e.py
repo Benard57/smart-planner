@@ -240,10 +240,22 @@ def test_e2e_ui_places_picker_and_minimap_home_barycenter_and_offline_fallback(
 
         # Mini-carte en mode barycentre : 2 pins, 1 segment + distance, boutons Domicile & Tout voir
         map_host.locator(".places-map-pin.is-work").wait_for(state="visible", timeout=5000)
+        map_host.locator(".places-map-tile.is-loaded").first.wait_for(state="attached", timeout=5000)
         assert map_host.locator(".places-map-pin").count() == 2
         assert map_host.locator(".places-map-route-line").count() >= 1
         assert map_host.locator('[data-map-action="center-home"]').is_visible()
         assert map_host.locator('[data-map-action="fit-all"]').is_visible()
+        assert map_host.locator(".places-map-status-chip").text_content() == "Vue d'ensemble (2 lieux)"
+
+        # Clic sur École · Travail -> le chip de focus doit afficher "Centré sur École / Travail" (pas Domicile)
+        map_host.locator('.places-map-legend-chip[data-map-focus="work_or_school"]').click()
+        assert map_host.locator(".places-map-status-chip").text_content() == "Centré sur École / Travail"
+
+        # Retour Domicile puis Tout voir
+        map_host.locator('[data-map-action="center-home"]').click()
+        assert map_host.locator(".places-map-status-chip").text_content() == "Centré sur le domicile"
+        map_host.locator('[data-map-action="fit-all"]').click()
+        assert map_host.locator(".places-map-status-chip").text_content() == "Vue d'ensemble (2 lieux)"
 
     # 3. Recherche hors ligne dans le champ salle de sport -> saisie manuelle explicite
     with patch(
@@ -297,3 +309,52 @@ def test_e2e_ui_places_picker_and_minimap_home_barycenter_and_offline_fallback(
     assert off_map.locator(".places-map-attrib").count() == 0
     assert off_map.locator(".places-map-pin").count() == 2
     assert offline_sess["page_errors"] == []
+
+
+def test_e2e_ui_minimap_tile_http_403_png_triggers_clean_offline_fallback(
+    make_ui_session: Callable[..., dict[str, Any]],
+) -> None:
+    """Si le serveur de tuiles répond HTTP 403 avec un PNG d'erreur, aucun PNG 403 n'est affiché et le repli hors ligne s'active."""
+    sess = make_ui_session(
+        precreate_profile={
+            "name": "Tile403",
+            "places": {
+                "home": {
+                    "address": "10 Rue Victor Hugo, 54700 Pont-à-Mousson",
+                    "city": "Pont-à-Mousson",
+                    "postcode": "54700",
+                    "lat": 48.9041,
+                    "lon": 6.0539,
+                    "status": "verified",
+                    "source": "ban",
+                },
+                "work_or_school": {
+                    "label": "Université de Lorraine",
+                    "address": "Boulevard des Aiguillettes, 54500 Vandœuvre-lès-Nancy",
+                    "city": "Vandœuvre-lès-Nancy",
+                    "postcode": "54500",
+                    "lat": 48.6652,
+                    "lon": 6.1597,
+                    "status": "verified",
+                    "source": "photon",
+                },
+            },
+        },
+        block_osm_tiles=False,
+        tile_status=403,
+    )
+    page = sess["page"]
+    page.click("#nav-settings")
+    page.click('#settings-subtabs [data-settings-subtab="profile"]')
+
+    map_host = page.locator("#settings-places-map")
+    map_host.locator(".places-map-viewport.is-offline").wait_for(state="visible", timeout=5000)
+    assert map_host.locator(".places-map-status-chip").text_content() == "Hors ligne · aperçu relatif"
+    assert map_host.locator(".places-map-attrib").count() == 0
+    assert map_host.locator(".places-map-tile.is-loaded").count() == 0
+    rendered_srcs = map_host.locator(".places-map-tile").evaluate_all(
+        "els => els.map(el => el.getAttribute('src')).filter(Boolean)"
+    )
+    assert rendered_srcs == []
+    assert map_host.locator(".places-map-pin").count() == 2
+    assert sess["page_errors"] == []

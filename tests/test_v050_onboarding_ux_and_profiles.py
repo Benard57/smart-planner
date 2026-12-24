@@ -395,6 +395,15 @@ const multiVp = pm.computeMapViewport({
   gym: { label: "Basic-Fit", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9085, lon: 6.0492, status: "verified" },
 }, 520, 180);
 
+const placesAll = {
+  home: { address: "10 Rue Victor Hugo", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9041, lon: 6.0539, status: "verified" },
+  work_or_school: { label: "Université de Lorraine", city: "Vandœuvre-lès-Nancy", postcode: "54500", lat: 48.6652, lon: 6.1597, status: "verified" },
+  gym: { label: "Basic-Fit", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9085, lon: 6.0492, status: "verified" },
+};
+const workFocusVp = pm.computeMapViewport(placesAll, 520, 180, { focusKey: "work_or_school" });
+const gymFocusVp = pm.computeMapViewport(placesAll, 520, 180, { focusKey: "gym" });
+const homeFocusVp = pm.computeMapViewport(placesAll, 520, 180, { focusKey: "home" });
+
 const tiles = pm.computeVisibleTiles(multiVp.centerLat, multiVp.centerLon, multiVp.zoom, 520, 180);
 
 console.log(JSON.stringify({
@@ -403,11 +412,17 @@ console.log(JSON.stringify({
   homeOnlyCenter: [homeOnlyVp.centerLat, homeOnlyVp.centerLon],
   homeOnlyUnlocated: homeOnlyVp.unlocatedPlaces.length,
   multiMode: multiVp.mode,
+  multiCaption: pm.computeModeCaption(multiVp),
   multiPointsCount: multiVp.points.length,
   multiSegmentsCount: multiVp.segments.length,
   multiCenterLat: multiVp.centerLat,
   multiCenterLon: multiVp.centerLon,
   multiZoom: multiVp.zoom,
+  workFocusMode: workFocusVp.mode,
+  workFocusKey: workFocusVp.focusedKey,
+  workFocusCaption: pm.computeModeCaption(workFocusVp),
+  gymFocusCaption: pm.computeModeCaption(gymFocusVp),
+  homeFocusCaption: pm.computeModeCaption(homeFocusVp),
   tilesCount: tiles.length,
   firstTileUrl: tiles[0] ? tiles[0].url : "",
   allPinsInsideViewport: multiVp.points.every((p) => p.x >= 0 && p.x <= 520 && p.y >= 0 && p.y <= 180),
@@ -420,12 +435,19 @@ console.log(JSON.stringify({
     assert out["homeOnlyCenter"][0] == pytest.approx(48.9041, abs=1e-4)
     assert out["homeOnlyUnlocated"] == 1
     assert out["multiMode"] == "barycenter"
+    assert out["multiCaption"] == "Vue d'ensemble (3 lieux)"
     assert out["multiPointsCount"] == 3
     assert out["multiSegmentsCount"] == 2
     assert out["multiCenterLat"] == pytest.approx((48.9041 + 48.6652 + 48.9085) / 3, abs=1e-4)
     assert out["multiCenterLon"] == pytest.approx((6.0539 + 6.1597 + 6.0492) / 3, abs=1e-4)
+    assert out["workFocusMode"] == "focus"
+    assert out["workFocusKey"] == "work_or_school"
+    assert out["workFocusCaption"] == "Centré sur École / Travail"
+    assert out["gymFocusCaption"] == "Centré sur Salle de sport"
+    assert out["homeFocusCaption"] == "Centré sur le domicile"
     assert 5 <= out["multiZoom"] <= 15
     assert out["tilesCount"] >= 2
-    assert out["firstTileUrl"].startswith("https://tile.openstreetmap.org/")
+    assert out["firstTileUrl"].startswith("https://basemaps.cartocdn.com/rastertiles/voyager/")
+    assert "tile.openstreetmap.org" not in out["firstTileUrl"]
     assert out["allPinsInsideViewport"] is True
 

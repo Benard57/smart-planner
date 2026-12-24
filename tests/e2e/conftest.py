@@ -112,6 +112,7 @@ def make_ui_session(
         *,
         precreate_profile: dict[str, Any] | None = None,
         block_osm_tiles: bool = False,
+        tile_status: int = 200,
         viewport: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         bridge = SmartPlannerBridge(data_dir=tmp_path)
@@ -123,19 +124,30 @@ def make_ui_session(
         open_contexts.append(context)
         page = context.new_page()
 
+        tile_patterns = (
+            "https://basemaps.cartocdn.com/**",
+            "https://tile.openstreetmap.org/**",
+        )
         if block_osm_tiles:
-            page.route("https://tile.openstreetmap.org/**", lambda route: route.abort("internetdisconnected"))
+            for pattern in tile_patterns:
+                page.route(pattern, lambda route: route.abort("internetdisconnected"))
         else:
-            # Répond instantanément aux tuiles OSM avec un PNG 1x1 transparent en test pour rester déterministe hors réseau
+            # Répond instantanément aux tuiles cartographiques avec un PNG 1x1 déterministe (et statut configurable, ex. 403)
             _TINY_PNG = (
                 b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
                 b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
                 b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
             )
-            page.route(
-                "https://tile.openstreetmap.org/**",
-                lambda route: route.fulfill(status=200, content_type="image/png", body=_TINY_PNG),
-            )
+            def _fulfill_tile(route: Any) -> None:
+                route.fulfill(
+                    status=tile_status,
+                    content_type="image/png",
+                    headers={"access-control-allow-origin": "*"},
+                    body=_TINY_PNG,
+                )
+
+            for pattern in tile_patterns:
+                page.route(pattern, _fulfill_tile)
 
         page_errors: list[str] = []
         console_errors: list[str] = []

@@ -1,8 +1,9 @@
 /**
  * SmartPlanner — Mini-carte de vérification des lieux (`window.SmartPlanner.placesMap`).
- * Zéro dépendance externe : projection Web Mercator pure, tuiles OpenStreetMap stylisées
- * selon le thème actif (sombre/clair), centrage automatique sur le domicile ou le barycentre,
- * zoom/focus interactif et mode dégradé schématique hors-ligne avec distances réelles.
+ * Zéro dépendance externe : projection Web Mercator pure, tuiles CARTO Voyager (basées OSM)
+ * chargées via fetch avec vérification stricte du statut HTTP (zéro PNG 403 affiché),
+ * centrage automatique sur le domicile ou le barycentre, zoom/focus interactif et mode
+ * dégradé schématique hors-ligne avec distances réelles.
  */
 (function (root) {
   "use strict";
@@ -15,6 +16,9 @@
   const MIN_ZOOM = 5;
   const MAX_ZOOM = 16;
   const DEFAULT_SINGLE_ZOOM = 14;
+  const TILE_URL_TEMPLATE =
+    "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png";
+  const TILE_ATTRIBUTION = "© OpenStreetMap · © CARTO";
 
   const PLACE_META = {
     home: {
@@ -90,8 +94,14 @@
     };
   }
 
+  function buildTileUrl(z, x, y) {
+    return TILE_URL_TEMPLATE.replace("{z}", String(z))
+      .replace("{x}", String(x))
+      .replace("{y}", String(y));
+  }
+
   /**
-   * Calcule la liste des tuiles OSM couvrant un viewport donné.
+   * Calcule la liste des tuiles cartographiques couvrant un viewport donné.
    */
   function computeVisibleTiles(centerLat, centerLon, zoom, widthPx, heightPx) {
     const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(zoom)));
@@ -115,11 +125,30 @@
           z,
           left: Math.round(tx * TILE_SIZE - topLeftX),
           top: Math.round(ty * TILE_SIZE - topLeftY),
-          url: `https://tile.openstreetmap.org/${z}/${wrappedX}/${ty}.png`,
+          url: buildTileUrl(z, wrappedX, ty),
         });
       }
     }
     return tiles;
+  }
+
+  /**
+   * Calcule le libellé du chip d'état en haut à gauche selon le mode et le point focalisé.
+   */
+  function computeModeCaption(vp) {
+    if (!vp || vp.mode === "empty" || !Array.isArray(vp.points) || vp.points.length === 0) {
+      return "";
+    }
+    if (vp.mode === "barycenter") {
+      return `Vue d'ensemble (${vp.points.length} lieux)`;
+    }
+    if (vp.mode === "home") {
+      return "Centré sur le domicile";
+    }
+    const focusedPoint =
+      (vp.focusedKey && vp.points.find((p) => p.key === vp.focusedKey)) ||
+      vp.points[0];
+    return `Centré sur ${focusedPoint.meta.title}`;
   }
 
   /**
@@ -167,6 +196,7 @@
     if (verifiedPoints.length === 0) {
       return {
         mode: "empty",
+        focusedKey: null,
         centerLat: null,
         centerLon: null,
         zoom: DEFAULT_SINGLE_ZOOM,
@@ -266,6 +296,7 @@
 
     return {
       mode,
+      focusedKey: focused ? focused.key : null,
       centerLat: Math.round(centerLat * 1e6) / 1e6,
       centerLon: Math.round(centerLon * 1e6) / 1e6,
       zoom,
@@ -290,9 +321,33 @@
     let focusKey = null;
     let zoomDelta = 0;
     let offlineDetected = false;
+    let activeAbortController = null;
+    let activeObjectUrls = [];
+
+    function _cleanupPendingTiles() {
+      if (activeAbortController) {
+        try {
+          activeAbortController.abort();
+        } catch (_err) {
+          // ignore
+        }
+        activeAbortController = null;
+      }
+      if (activeObjectUrls.length > 0 && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        activeObjectUrls.forEach((u) => {
+          try {
+            URL.revokeObjectURL(u);
+          } catch (_err) {
+            // ignore
+          }
+        });
+      }
+      activeObjectUrls = [];
+    }
 
     function _render() {
       if (!container) return;
+      _cleanupPendingTiles();
       const measuredW = container.clientWidth && container.clientWidth > 220
         ? container.clientWidth - 2
         : (compact ? 520 : 620);
@@ -328,12 +383,7 @@
         ? []
         : computeVisibleTiles(vp.centerLat, vp.centerLon, vp.zoom, measuredW, viewportH);
 
-      const modeCaption =
-        vp.mode === "barycenter"
-          ? `Vue d'ensemble (${vp.points.length} lieux)`
-          : vp.mode === "home"
-            ? "Centré sur le domicile"
-            : `Centré sur ${vp.points[0].meta.title}`;
+      const modeCaption = computeModeCaption(vp);
 
       const hasHome = vp.points.some((p) => p.key === "home");
       const hasMultiple = vp.points.length > 1;
@@ -341,7 +391,7 @@
       const tilesHtml = tiles
         .map(
           (t) =>
-            `<img class="places-map-tile" src="${escapeHtml(t.url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="left:${t.left}px;top:${t.top}px;" />`
+            `<img class="places-map-tile" data-tile-url="${escapeHtml(t.url)}" alt="" decoding="async" style="left:${t.left}px;top:${t.top}px;" />`
         )
         .join("");
 
@@ -439,7 +489,7 @@
               <button type="button" class="places-map-ctrl-btn is-icon" data-map-action="zoom-in" title="Zoomer" aria-label="Zoomer" ${vp.zoom >= MAX_ZOOM ? "disabled" : ""}>+</button>
             </div>
 
-            ${!isOfflineNow ? `<span class="places-map-attrib" aria-hidden="true">© OpenStreetMap</span>` : ""}
+            ${!isOfflineNow ? `<span class="places-map-attrib" aria-hidden="true">${escapeHtml(TILE_ATTRIBUTION)}</span>` : ""}
           </div>
 
           <div class="places-map-footer">
@@ -449,39 +499,90 @@
         </div>
       `;
 
-      // Détection propre du mode hors-ligne si toutes les tuiles échouent au chargement
+      // Chargement vérifié des tuiles via fetch() : rejette les 403/erreurs HTTP même si un PNG d'erreur est renvoyé
       if (!isOfflineNow && tiles.length > 0) {
         const viewportEl = container.querySelector(".places-map-viewport");
         const statusChip = container.querySelector(".places-map-status-chip");
         const tileImgs = Array.from(container.querySelectorAll(".places-map-tile"));
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        activeAbortController = controller;
+        const signal = controller ? controller.signal : undefined;
         let loadedCount = 0;
         let failedCount = 0;
 
+        const markFailed = (img) => {
+          if (signal && signal.aborted) return;
+          failedCount += 1;
+          img.removeAttribute("src");
+          img.classList.add("is-failed");
+          if (failedCount >= tileImgs.length && loadedCount === 0) {
+            offlineDetected = true;
+            if (viewportEl) viewportEl.classList.add("is-offline");
+            if (statusChip) statusChip.textContent = "Hors ligne · aperçu relatif";
+            const attrib = container.querySelector(".places-map-attrib");
+            if (attrib) attrib.remove();
+          }
+        };
+
+        const canFetchBlob =
+          typeof fetch === "function" &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function";
+
         tileImgs.forEach((img) => {
-          img.addEventListener(
-            "load",
-            () => {
-              loadedCount += 1;
-              offlineDetected = false;
-              img.classList.add("is-loaded");
-            },
-            { once: true }
-          );
-          img.addEventListener(
-            "error",
-            () => {
-              failedCount += 1;
-              img.classList.add("is-failed");
-              if (failedCount >= tileImgs.length && loadedCount === 0) {
-                offlineDetected = true;
-                if (viewportEl) viewportEl.classList.add("is-offline");
-                if (statusChip) statusChip.textContent = "Hors ligne · aperçu relatif";
-                const attrib = container.querySelector(".places-map-attrib");
-                if (attrib) attrib.remove();
+          const tileUrl = img.dataset.tileUrl || "";
+          if (!tileUrl || !canFetchBlob) {
+            markFailed(img);
+            return;
+          }
+
+          fetch(tileUrl, {
+            mode: "cors",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            signal,
+          })
+            .then((resp) => {
+              if (!resp || !resp.ok) {
+                throw new Error(`HTTP ${resp ? resp.status : 0}`);
               }
-            },
-            { once: true }
-          );
+              const ctype = (resp.headers && resp.headers.get("content-type")) || "";
+              if (ctype && !ctype.toLowerCase().startsWith("image/")) {
+                throw new Error(`Type de contenu non-image: ${ctype}`);
+              }
+              return resp.blob();
+            })
+            .then((blob) => {
+              if (signal && signal.aborted) return;
+              if (!blob || blob.size === 0) {
+                throw new Error("Tuile vide");
+              }
+              const objectUrl = URL.createObjectURL(blob);
+              activeObjectUrls.push(objectUrl);
+
+              img.addEventListener(
+                "load",
+                () => {
+                  if (signal && signal.aborted) return;
+                  loadedCount += 1;
+                  offlineDetected = false;
+                  img.classList.add("is-loaded");
+                },
+                { once: true }
+              );
+              img.addEventListener(
+                "error",
+                () => {
+                  markFailed(img);
+                },
+                { once: true }
+              );
+              img.src = objectUrl;
+            })
+            .catch(() => {
+              if (signal && signal.aborted) return;
+              markFailed(img);
+            });
         });
       }
     }
@@ -529,6 +630,15 @@
       ro.observe(container);
     }
 
+    if (typeof root.addEventListener === "function") {
+      root.addEventListener("online", () => {
+        if (offlineDetected) {
+          offlineDetected = false;
+          _render();
+        }
+      });
+    }
+
     function update(placesObj) {
       currentPlaces = placesObj || {};
       if (focusKey && (!currentPlaces[focusKey] || currentPlaces[focusKey].lat == null)) {
@@ -552,11 +662,15 @@
   }
 
   const placesMapModule = {
+    TILE_URL_TEMPLATE,
+    TILE_ATTRIBUTION,
     haversineKm,
     formatDistanceKm,
     latLonToWorldPx,
     projectPointOnViewport,
+    buildTileUrl,
     computeVisibleTiles,
+    computeModeCaption,
     computeMapViewport,
     createPlacesMiniMap,
   };
