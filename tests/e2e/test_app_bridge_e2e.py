@@ -238,7 +238,7 @@ def test_e2e_ota_universal_channel_isolation_over_real_http(
     tmp_path: Path,
     clean_logger: None,
 ) -> None:
-    """Le canal universal (0.5.0-universal) ne propose jamais une release `main` (v0.3.0 / 0.9.0 sans -universal)."""
+    """Le canal universal (0.6.0-universal) ne propose jamais une release `main` (v0.3.0 / 0.9.0 sans -universal)."""
     assert is_universal_version(APP_VERSION) is True
     assert DEFAULT_UPDATE_MANIFEST_URL == ""
 
@@ -294,13 +294,13 @@ def test_e2e_ota_universal_channel_isolation_over_real_http(
 
         # 5. Nouvelle version `-universal` -> proposée proprement
         srv.payload = {
-            "version": "0.5.1-universal",
-            "url": "https://example.invalid/SmartPlanner-0.5.1-universal.zip",
+            "version": "0.6.1-universal",
+            "url": "https://example.invalid/SmartPlanner-0.6.1-universal.zip",
             "sha256": valid_sha,
             "notes": "Correctifs universal",
         }
         r_new = bridge.check_for_updates(srv.url)
         assert r_new["ok"] is True
         assert r_new["data"]["status"] == "update_available"
-        assert r_new["data"]["latest_version"] == "0.5.1-universal"
+        assert r_new["data"]["latest_version"] == "0.6.1-universal"
         assert r_new["data"]["notes"] == "Correctifs universal"

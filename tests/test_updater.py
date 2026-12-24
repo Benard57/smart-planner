@@ -52,23 +52,24 @@ class _FakeHTTPResponse(io.BytesIO):
 
 def test_version_single_source_of_truth() -> None:
     assert __version__ == APP_VERSION
-    assert APP_VERSION == "0.5.0-universal"
+    assert APP_VERSION == "0.6.0-universal"
     assert DEFAULT_UPDATE_MANIFEST_URL == ""
     assert is_universal_version(APP_VERSION) is True
     assert is_universal_version("0.3.0") is False
     assert normalize_version("v1.2.3") == "1.2.3"
     assert parse_version("v0.2.5") == (0, 2, 5)
-    assert parse_version("0.5.0-universal") == (0, 5, 0)
+    assert parse_version("0.6.0-universal") == (0, 6, 0)
     assert parse_version("1.4") == (1, 4, 0)
     assert is_newer_version("0.2.0", "0.1.0") is True
     assert is_newer_version("v0.1.0", "0.1.0") is False
     assert is_newer_version("0.0.9", "0.1.0") is False
-    # Isolation du canal universal : jamais proposer une release main (v0.3.0, v0.3.1 ou v0.6.0)
-    assert is_newer_version("0.3.0", "0.5.0-universal") is False
-    assert is_newer_version("0.3.1", "0.5.0-universal") is False
-    assert is_newer_version("0.6.0", "0.5.0-universal") is False
-    assert is_newer_version("0.5.0-universal", "0.5.0-universal") is False
-    assert is_newer_version("0.5.1-universal", "0.5.0-universal") is True
+    # Isolation du canal universal : jamais proposer une release main (v0.3.0, v0.3.1 ou v0.7.0)
+    assert is_newer_version("0.3.0", "0.6.0-universal") is False
+    assert is_newer_version("0.3.1", "0.6.0-universal") is False
+    assert is_newer_version("0.7.0", "0.6.0-universal") is False
+    assert is_newer_version("0.6.0-universal", "0.6.0-universal") is False
+    assert is_newer_version("0.6.1-universal", "0.6.0-universal") is True
+    assert is_newer_version("0.6.0-universal", "0.5.0-universal") is True
     with pytest.raises(ValueError):
         parse_version("invalid")
 
@@ -263,7 +264,7 @@ def test_bridge_update_endpoints_and_profile_isolation(tmp_path: Path) -> None:
     sha = hashlib.sha256(b"payload").hexdigest()
     manifest_bytes = json.dumps(
         {
-            "version": "0.6.0-universal",
+            "version": "0.7.0-universal",
             "url": "https://example.com/SmartPlanner.exe",
             "sha256": sha,
             "notes": "Test",
@@ -275,7 +276,7 @@ def test_bridge_update_endpoints_and_profile_isolation(tmp_path: Path) -> None:
 
     assert resp["ok"] is True
     assert resp["data"]["status"] == "update_available"
-    assert resp["data"]["latest_version"] == "0.6.0-universal"
+    assert resp["data"]["latest_version"] == "0.7.0-universal"
 
     status_resp = bridge_chloe.get_update_status()
     assert status_resp["ok"] is True

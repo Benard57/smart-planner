@@ -1756,7 +1756,7 @@
     try {
       // 1. Démarrage cache-first instantané (< 100 ms, zéro blocage réseau Google)
       const initData = await callApi("get_initial_state", true);
-      state.appVersion = initData.version || "0.5.0-universal";
+      state.appVersion = initData.version || "0.6.0-universal";
       renderUpdateStatus({ status: "idle", current_version: state.appVersion });
       state.config = initData.config;
       state.profileUi = initData.profile_ui || null;
