@@ -16,7 +16,7 @@ import requests
 
 from src.paths import get_log_file_path, setup_logging
 from src.ui.bridge import SmartPlannerBridge
-from src.version import APP_VERSION, DEFAULT_UPDATE_MANIFEST_URL, is_universal_version
+from src.version import APP_VERSION, DEFAULT_UPDATE_MANIFEST_URL, is_universal_version, parse_version
 
 pytestmark = pytest.mark.e2e
 
@@ -238,7 +238,7 @@ def test_e2e_ota_universal_channel_isolation_over_real_http(
     tmp_path: Path,
     clean_logger: None,
 ) -> None:
-    """Le canal universal (0.6.0-universal) ne propose jamais une release `main` (v0.3.0 / 0.9.0 sans -universal)."""
+    """Le canal universal ne propose jamais une release `main` (v0.3.0 / 0.9.0 sans -universal)."""
     assert is_universal_version(APP_VERSION) is True
     assert DEFAULT_UPDATE_MANIFEST_URL == ""
 
@@ -293,14 +293,16 @@ def test_e2e_ota_universal_channel_isolation_over_real_http(
         assert r_same["data"]["status"] == "up_to_date"
 
         # 5. Nouvelle version `-universal` -> proposée proprement
+        major, minor, patch = parse_version(APP_VERSION)
+        next_universal_ver = f"{major}.{minor}.{patch + 1}-universal"
         srv.payload = {
-            "version": "0.6.1-universal",
-            "url": "https://example.invalid/SmartPlanner-0.6.1-universal.zip",
+            "version": next_universal_ver,
+            "url": f"https://example.invalid/SmartPlanner-{next_universal_ver}.zip",
             "sha256": valid_sha,
             "notes": "Correctifs universal",
         }
         r_new = bridge.check_for_updates(srv.url)
         assert r_new["ok"] is True
         assert r_new["data"]["status"] == "update_available"
-        assert r_new["data"]["latest_version"] == "0.6.1-universal"
+        assert r_new["data"]["latest_version"] == next_universal_ver
         assert r_new["data"]["notes"] == "Correctifs universal"
