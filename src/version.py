@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-APP_VERSION = "0.4.1-universal"
+APP_VERSION = "0.5.0-universal"
 # Canal `universal` isolé de `releases/latest` (branche `main` / v0.3.x) :
 # aucune URL personnelle ni canal `main` par défaut.
 DEFAULT_UPDATE_MANIFEST_URL = ""

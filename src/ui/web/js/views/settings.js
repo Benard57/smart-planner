@@ -1365,7 +1365,7 @@
     const progressBar = $("update-progress-bar");
     const progressLabel = $("update-progress-label");
 
-    const curVer = (info && info.current_version) || state.appVersion || "0.4.1-universal";
+    const curVer = (info && info.current_version) || state.appVersion || "0.5.0-universal";
     if (versionBadge) versionBadge.textContent = `v${curVer}`;
     if (!badge || !statusEl) return;
 

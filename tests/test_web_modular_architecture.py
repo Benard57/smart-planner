@@ -21,6 +21,8 @@ EXPECTED_MODULE_ORDER = [
     "js/bridge.js",
     "js/formatters.js",
     "js/ui/components.js",
+    "js/ui/places_picker.js",
+    "js/ui/places_map.js",
     "js/navigation.js",
     "js/profile.js",
     "js/views/tasks.js",
