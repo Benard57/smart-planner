@@ -29,8 +29,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
-      - name: Run full pytest suite
+      - name: Run full pytest suite (fast unit & integration)
         run: pytest -v
+
+      - name: Run application E2E tests (bridge, profiles, places, OTA)
+        run: pytest -v -m "e2e and not e2e_ui and not e2e_binary"
 
       - name: Prepare optional release credentials
         shell: pwsh
@@ -51,6 +54,12 @@ jobs:
       - name: Build SmartPlanner.exe (PyInstaller --onefile --windowed)
         shell: pwsh
         run: python build.py
+
+      - name: Run packaged binary smoke test (sandbox + MOTW + secret scan)
+        shell: pwsh
+        env:
+          SMARTPLANNER_REQUIRE_BINARY: "1"
+        run: pytest -v -m e2e_binary
 
       - name: Package release asset & generate latest.json
         shell: pwsh
