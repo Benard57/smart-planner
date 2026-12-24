@@ -229,12 +229,12 @@ def test_bridge_geocode_and_discover_transport_persists_locally(tmp_path: Path) 
 def test_v030_universal_onboarding_ban_autocomplete_and_local_profile(tmp_path: Path) -> None:
     from src.version import APP_VERSION
 
-    assert APP_VERSION == "0.6.0-universal"
+    assert APP_VERSION == "0.6.1-universal"
 
     bridge = SmartPlannerBridge(data_dir=tmp_path, profile="default")
     init = bridge.get_initial_state(fast_boot=True)
     assert init["ok"] is True
-    assert init["data"]["version"] == "0.6.0-universal"
+    assert init["data"]["version"] == "0.6.1-universal"
     assert init["data"]["needs_onboarding"] is True
 
     ban_suggestions = {
@@ -317,7 +317,7 @@ def test_v030_generic_commute_modes_ai_proxy_and_settings_layout() -> None:
     assert 'id="input-ai-proxy-url"' in html
     assert 'id="input-update-manifest-url"' in html
     assert 'id="onboarding-form"' in html
-    assert 'id="settings-version-badge">v0.6.0-universal<' in html
+    assert 'id="settings-version-badge">v0.6.1-universal<' in html
 
 
 def test_v030_overpass_local_cache_and_offline_error_and_ai_fallback(

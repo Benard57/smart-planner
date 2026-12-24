@@ -3,7 +3,7 @@
 ; ne sont jamais touchees ni supprimees lors d'une mise a jour ou desinstallation.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.0-universal"
+  #define MyAppVersion "0.6.1-universal"
 #endif
 
 #define MyAppName "SmartPlanner"
