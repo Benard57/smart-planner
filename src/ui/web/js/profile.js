@@ -26,6 +26,107 @@
   let _hooks = {};
   let _selectedOnboardGeo = null;
   let _modalMode = "create"; // "picker" | "create" | "edit"
+  let _onboardPickers = null;
+  let _unverifiedConfirmArmed = false;
+
+  const placesPickerMod = sp.placesPicker || null;
+
+  function _getOnboardPlacesSnapshot() {
+    if (_onboardPickers) {
+      return {
+        home: _onboardPickers.home.getPlace(),
+        work_or_school: _onboardPickers.work_or_school.getPlace(),
+        gym: _onboardPickers.gym.getPlace(),
+      };
+    }
+    const norm = placesPickerMod && placesPickerMod.normalizePlaceDraft
+      ? placesPickerMod.normalizePlaceDraft
+      : (v) => (typeof v === "string" ? { address: v, status: v ? "unverified" : "empty" } : (v || {}));
+    const addr = ($("input-onboard-address") && $("input-onboard-address").value.trim()) || "";
+    const school = ($("input-onboard-school") && $("input-onboard-school").value.trim()) || "";
+    const gym = ($("input-onboard-gym") && $("input-onboard-gym").value.trim()) || "";
+    const homeDraft = _selectedOnboardGeo && _selectedOnboardGeo.label === addr
+      ? norm({
+          address: _selectedOnboardGeo.label,
+          city: _selectedOnboardGeo.city || "",
+          postcode: _selectedOnboardGeo.postcode || "",
+          lat: _selectedOnboardGeo.lat,
+          lon: _selectedOnboardGeo.lon,
+          status: "verified",
+          source: _selectedOnboardGeo.source || "ban",
+        })
+      : norm(addr);
+    return {
+      home: homeDraft,
+      work_or_school: norm(school),
+      gym: norm(gym),
+    };
+  }
+
+  function _hideOnboardUnverifiedBanner() {
+    _unverifiedConfirmArmed = false;
+    const banner = $("onboard-unverified-banner");
+    if (banner) {
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    }
+  }
+
+  function _notifyOnboardPlacesChanged() {
+    _hideOnboardUnverifiedBanner();
+    const snapshot = _getOnboardPlacesSnapshot();
+    if (_hooks.onOnboardPlacesChanged) {
+      _hooks.onOnboardPlacesChanged(snapshot);
+    }
+  }
+
+  function initOnboardingPlacePickers() {
+    if (_onboardPickers || !placesPickerMod || typeof placesPickerMod.createPlacePicker !== "function") {
+      return _onboardPickers;
+    }
+    if (!$("input-onboard-address")) return null;
+
+    const getHomeBias = () => {
+      if (!_onboardPickers || !_onboardPickers.home) return null;
+      const h = _onboardPickers.home.getPlace();
+      if (h && h.lat != null && h.lon != null) {
+        return { lat: h.lat, lon: h.lon };
+      }
+      return null;
+    };
+
+    _onboardPickers = {
+      home: placesPickerMod.createPlacePicker({
+        input: "input-onboard-address",
+        list: "onboard-address-suggestions",
+        status: "onboard-home-status",
+        kind: "home",
+        onChange: (place) => {
+          _selectedOnboardGeo = place && place.lat != null && place.lon != null
+            ? { label: place.address, lat: place.lat, lon: place.lon, city: place.city, postcode: place.postcode, source: place.source }
+            : null;
+          _notifyOnboardPlacesChanged();
+        },
+      }),
+      work_or_school: placesPickerMod.createPlacePicker({
+        input: "input-onboard-school",
+        list: "onboard-school-suggestions",
+        status: "onboard-school-status",
+        kind: "work_or_school",
+        getBiasCoords: getHomeBias,
+        onChange: () => _notifyOnboardPlacesChanged(),
+      }),
+      gym: placesPickerMod.createPlacePicker({
+        input: "input-onboard-gym",
+        list: "onboard-gym-suggestions",
+        status: "onboard-gym-status",
+        kind: "gym",
+        getBiasCoords: getHomeBias,
+        onChange: () => _notifyOnboardPlacesChanged(),
+      }),
+    };
+    return _onboardPickers;
+  }
 
   function configure(hooks = {}) {
     _hooks = { ..._hooks, ...hooks };
@@ -330,26 +431,42 @@
       _modalMode = profiles.length > 0 ? "picker" : "create";
     }
 
+    initOnboardingPlacePickers();
+    _hideOnboardUnverifiedBanner();
+
     if (_modalMode === "edit") {
       const cfg = state.config || {};
       const ident = cfg.user_identity || {};
       const t = cfg.transport || {};
       const c = cfg.constraints || {};
       const places = cfg.places || {};
-      const homePlace = places.home || {};
-      const workPlace = places.work_or_school || {};
-      const gymPlace = places.gym || {};
+      const homePlace = {
+        ...(places.home || {}),
+        address: (places.home && places.home.address) || t.home_address || (places.home && places.home.city) || t.home_city || "",
+        city: (places.home && places.home.city) || t.home_city || "",
+        postcode: (places.home && places.home.postcode) || t.home_postcode || "",
+        lat: (places.home && places.home.lat != null) ? places.home.lat : (t.home_lat ?? null),
+        lon: (places.home && places.home.lon != null) ? places.home.lon : (t.home_lon ?? null),
+      };
+      const workPlace = {
+        ...(places.work_or_school || {}),
+        address: (places.work_or_school && places.work_or_school.address) || cfg.school_or_workplace || "",
+      };
+      const gymPlace = {
+        ...(places.gym || {}),
+        address: (places.gym && (places.gym.address || places.gym.city || places.gym.label)) || "",
+      };
       if ($("input-onboard-firstname")) {
         $("input-onboard-firstname").value = cfg.profile_label || ident.first_name || "";
       }
-      if ($("input-onboard-address")) {
-        $("input-onboard-address").value = homePlace.address || t.home_address || homePlace.city || t.home_city || "";
-      }
-      if ($("input-onboard-school")) {
-        $("input-onboard-school").value = workPlace.address || cfg.school_or_workplace || "";
-      }
-      if ($("input-onboard-gym")) {
-        $("input-onboard-gym").value = gymPlace.address || gymPlace.city || gymPlace.label || "";
+      if (_onboardPickers) {
+        _onboardPickers.home.setPlace(homePlace);
+        _onboardPickers.work_or_school.setPlace(workPlace);
+        _onboardPickers.gym.setPlace(gymPlace);
+      } else {
+        if ($("input-onboard-address")) $("input-onboard-address").value = homePlace.address;
+        if ($("input-onboard-school")) $("input-onboard-school").value = workPlace.address;
+        if ($("input-onboard-gym")) $("input-onboard-gym").value = gymPlace.address;
       }
       if ($("sel-onboard-commute-mode")) {
         const m = t.commute_mode === "tram" || t.commute_mode === "auto" ? "transit" : (t.commute_mode || "transit");
@@ -358,14 +475,20 @@
       if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = c.bedtime_target || c.sleep_start || "23:30";
       if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = c.wake_target || c.sleep_end || "08:30";
       if ($("input-onboard-morning-prep")) $("input-onboard-morning-prep").value = String(c.morning_prep_minutes ?? 30);
-      _selectedOnboardGeo = t.home_lat != null && t.home_lon != null
-        ? { label: t.home_address || "", lat: t.home_lat, lon: t.home_lon, city: t.home_city || "", postcode: t.home_postcode || "" }
+      _selectedOnboardGeo = homePlace.lat != null && homePlace.lon != null
+        ? { label: homePlace.address || "", lat: homePlace.lat, lon: homePlace.lon, city: homePlace.city || "", postcode: homePlace.postcode || "" }
         : null;
     } else if (_modalMode === "create") {
       if ($("input-onboard-firstname")) $("input-onboard-firstname").value = "";
-      if ($("input-onboard-address")) $("input-onboard-address").value = "";
-      if ($("input-onboard-school")) $("input-onboard-school").value = "";
-      if ($("input-onboard-gym")) $("input-onboard-gym").value = "";
+      if (_onboardPickers) {
+        _onboardPickers.home.clear(true);
+        _onboardPickers.work_or_school.clear(true);
+        _onboardPickers.gym.clear(true);
+      } else {
+        if ($("input-onboard-address")) $("input-onboard-address").value = "";
+        if ($("input-onboard-school")) $("input-onboard-school").value = "";
+        if ($("input-onboard-gym")) $("input-onboard-gym").value = "";
+      }
       if ($("sel-onboard-commute-mode")) $("sel-onboard-commute-mode").value = "transit";
       if ($("sel-onboard-sleep-start")) $("sel-onboard-sleep-start").value = "23:30";
       if ($("sel-onboard-sleep-end")) $("sel-onboard-sleep-end").value = "08:30";
@@ -377,6 +500,9 @@
     if (closeBtn) closeBtn.classList.toggle("hidden", !allowClose);
     renderProfilePickerModal();
     bd.classList.remove("hidden");
+    if (_hooks.onOnboardPlacesChanged) {
+      _hooks.onOnboardPlacesChanged(_getOnboardPlacesSnapshot());
+    }
     if (uiMod && typeof uiMod.syncNumberSteppers === "function") {
       uiMod.syncNumberSteppers(bd);
     }
@@ -396,9 +522,51 @@
       showToast("Renseigne un nom pour créer ton profil.", "warn");
       return;
     }
-    const address = ($("input-onboard-address") && $("input-onboard-address").value.trim()) || "";
-    const school = ($("input-onboard-school") && $("input-onboard-school").value.trim()) || "";
-    const gym = ($("input-onboard-gym") && $("input-onboard-gym").value.trim()) || "";
+
+    const placesSnap = _getOnboardPlacesSnapshot();
+    const unverifiedEntries = [
+      ["home", "Domicile", placesSnap.home],
+      ["work_or_school", "École / Travail", placesSnap.work_or_school],
+      ["gym", "Salle de sport", placesSnap.gym],
+    ].filter(([, , p]) => p && p.status === "unverified");
+
+    if (unverifiedEntries.length > 0 && !_unverifiedConfirmArmed) {
+      _unverifiedConfirmArmed = true;
+      const names = unverifiedEntries.map(([, label]) => label).join(", ");
+      const banner = $("onboard-unverified-banner");
+      if (banner) {
+        banner.textContent =
+          `${unverifiedEntries.length > 1 ? "Lieux non vérifiés" : "Lieu non vérifié"} (${names}) : choisis une proposition dans la liste pour vérifier la localisation, ou clique une seconde fois sur le bouton ci-dessous pour enregistrer en saisie manuelle sans rattachement automatique.`;
+        banner.classList.remove("hidden");
+        if (typeof banner.scrollIntoView === "function") {
+          banner.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      }
+      return;
+    }
+
+    // Si l'utilisateur confirme explicitement au 2e clic, bascule les lieux non vérifiés en saisie manuelle claire
+    if (unverifiedEntries.length > 0 && _unverifiedConfirmArmed) {
+      unverifiedEntries.forEach(([key]) => {
+        if (placesSnap[key]) {
+          placesSnap[key] = {
+            ...placesSnap[key],
+            lat: null,
+            lon: null,
+            status: "manual",
+            source: "manual",
+          };
+          if (_onboardPickers && _onboardPickers[key]) {
+            _onboardPickers[key].setPlace(placesSnap[key]);
+          }
+        }
+      });
+    }
+    _hideOnboardUnverifiedBanner();
+
+    const homePlace = placesSnap.home;
+    const workPlace = placesSnap.work_or_school;
+    const gymPlace = placesSnap.gym;
     const commuteMode = ($("sel-onboard-commute-mode") && $("sel-onboard-commute-mode").value) || "transit";
     const bedtimeTarget = ($("sel-onboard-sleep-start") && $("sel-onboard-sleep-start").value) || "23:30";
     const wakeTarget = ($("sel-onboard-sleep-end") && $("sel-onboard-sleep-end").value) || "08:30";
@@ -414,9 +582,18 @@
       const payload = {
         name: firstName,
         first_name: firstName,
-        address,
-        school_or_workplace: school,
-        gym_address: gym,
+        address: homePlace.address || "",
+        city: homePlace.city || "",
+        postcode: homePlace.postcode || "",
+        lat: homePlace.lat,
+        lon: homePlace.lon,
+        school_or_workplace: workPlace.address || workPlace.label || "",
+        gym_address: gymPlace.address || gymPlace.label || "",
+        places: {
+          home: homePlace,
+          work_or_school: workPlace,
+          gym: gymPlace,
+        },
         commute_mode: commuteMode,
         bedtime_target: bedtimeTarget,
         wake_target: wakeTarget,
@@ -424,12 +601,6 @@
         sleep_start: bedtimeTarget,
         sleep_end: wakeTarget,
       };
-      if (_selectedOnboardGeo && _selectedOnboardGeo.label === address) {
-        payload.lat = _selectedOnboardGeo.lat;
-        payload.lon = _selectedOnboardGeo.lon;
-        payload.city = _selectedOnboardGeo.city || "";
-        payload.postcode = _selectedOnboardGeo.postcode || "";
-      }
 
       if (_modalMode === "create") {
         const initData = await callApi("create_profile", payload);
@@ -771,6 +942,7 @@
     renderProfilePickerModal,
     openProfilePickerModal,
     closeProfilePickerModal,
+    initOnboardingPlacePickers,
     setSelectedOnboardGeo,
     handleCompleteOnboarding,
     handleSwitchProfile,

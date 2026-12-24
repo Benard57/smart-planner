@@ -354,9 +354,12 @@
         }
       });
     }
-    attachBanAutocomplete("input-onboard-address", "onboard-address-suggestions", (item) => {
-      setSelectedOnboardGeo(item);
-    });
+    if (SP.profile && typeof SP.profile.initOnboardingPlacePickers === "function") {
+      SP.profile.initOnboardingPlacePickers();
+    }
+    if (SP.views && SP.views.settings && typeof SP.views.settings.initSettingsPlacePickers === "function") {
+      SP.views.settings.initSettingsPlacePickers();
+    }
     attachBanAutocomplete("input-transport-home-address", "transport-address-suggestions", () => {
       handleGeocodeAddress();
     });
@@ -926,10 +929,7 @@
       "input-ollama-model",
       "input-party-keywords",
       "input-transport-home-address",
-      "input-place-home",
       "input-profile-city",
-      "input-profile-school",
-      "input-place-gym",
       "input-transport-tram-stop",
       "input-parents-home-address",
       "input-main-train-route",
@@ -945,9 +945,7 @@
       const el = $(id);
       if (!el) return;
       el.addEventListener("input", () => {
-        if (id === "input-place-home" && $("input-transport-home-address")) {
-          $("input-transport-home-address").value = el.value;
-        } else if (id === "input-transport-home-address" && $("input-place-home")) {
+        if (id === "input-transport-home-address" && $("input-place-home")) {
           $("input-place-home").value = el.value;
         }
         if (!state.isPopulatingSettings) setSettingsDirty(true);

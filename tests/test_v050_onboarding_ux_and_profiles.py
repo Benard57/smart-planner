@@ -307,3 +307,60 @@ console.log(JSON.stringify({
         "emptyStart": 5,
     }
 
+
+def test_places_picker_js_module_normalization_and_status_meta() -> None:
+    """Vérifie le module frontend places_picker.js (états verified/manual/unverified/empty + balisage HTML)."""
+    import json
+    import shutil
+    import subprocess
+
+    html = Path("src/ui/web/index.html").read_text(encoding="utf-8")
+    for expected_id in (
+        "onboard-address-suggestions",
+        "onboard-home-status",
+        "onboard-school-suggestions",
+        "onboard-school-status",
+        "onboard-gym-suggestions",
+        "onboard-gym-status",
+        "onboard-unverified-banner",
+        "settings-place-home-suggestions",
+        "settings-place-school-suggestions",
+        "settings-place-gym-suggestions",
+    ):
+        assert f'id="{expected_id}"' in html, f"ID manquant dans index.html : {expected_id}"
+
+    if shutil.which("node") is None:
+        return
+
+    script = r"""
+const pp = require("./src/ui/web/js/ui/places_picker.js");
+const v = pp.normalizePlaceDraft({
+  label: "Université de Lorraine — Campus Sciences",
+  address: "Boulevard des Aiguillettes, 54500 Vandœuvre-lès-Nancy",
+  city: "Vandœuvre-lès-Nancy",
+  postcode: "54500",
+  lat: 48.6652,
+  lon: 6.1597,
+  source: "photon",
+});
+const m = pp.normalizePlaceDraft({ address: "12 Rue Privée", status: "manual" });
+const u = pp.normalizePlaceDraft("Basic-Fit Pont-à-Mousson");
+const e = pp.normalizePlaceDraft(null);
+console.log(JSON.stringify({
+  vStatus: pp.computePlaceStatusMeta(v),
+  mStatus: pp.computePlaceStatusMeta(m),
+  uStatus: pp.computePlaceStatusMeta(u),
+  eStatus: pp.computePlaceStatusMeta(e),
+  mLat: m.lat,
+}));
+"""
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    out = json.loads(res.stdout)
+    assert out["vStatus"]["status"] == "verified"
+    assert "Vérifié" in out["vStatus"]["badgeText"]
+    assert "54500" in out["vStatus"]["detailText"]
+    assert out["mStatus"]["status"] == "manual"
+    assert out["mLat"] is None
+    assert out["uStatus"]["status"] == "unverified"
+    assert out["eStatus"]["status"] == "empty"
+

@@ -1017,21 +1017,38 @@
                   <label for="input-id-email">Email</label>
                   <input type="email" id="input-id-email" class="input" placeholder="prenom@exemple.fr" />
                 </div>
-                <div class="field">
-                  <label for="input-place-home">Domicile (adresse / ville, optionnel)</label>
-                  <input type="text" id="input-place-home" class="input" placeholder="Ex : 10 Rue de la République, Lyon" />
+              </div>
+
+              <div class="profile-places-section">
+                <div class="profile-places-head">
+                  <div>
+                    <h3>Lieux de référence</h3>
+                    <p class="hint-text" style="margin: 2px 0 0;">Sélectionne un lieu proposé pour le vérifier sur la carte, ou garde une saisie manuelle explicite.</p>
+                  </div>
                 </div>
-                <div class="field">
-                  <label for="input-profile-city">Ville principale (optionnel)</label>
-                  <input type="text" id="input-profile-city" class="input" placeholder="Ex : Lyon, Paris, Bordeaux…" />
+                <div class="form-grid-3 profile-places-grid">
+                  <div class="field ban-autocomplete-wrap place-field">
+                    <label for="input-place-home">Domicile (optionnel)</label>
+                    <input type="text" id="input-place-home" class="input" placeholder="Ex : 10 Rue Victor Hugo, Pont-à-Mousson" autocomplete="off" />
+                    <div class="ban-suggestions hidden" id="settings-place-home-suggestions" role="listbox"></div>
+                    <div class="place-status-row hidden" id="settings-place-home-status"></div>
+                  </div>
+                  <div class="field ban-autocomplete-wrap place-field">
+                    <label for="input-profile-school">École / Travail (optionnel)</label>
+                    <input type="text" id="input-profile-school" class="input" placeholder="Ex : Université de Lorraine, Lycée, Entreprise…" autocomplete="off" />
+                    <div class="ban-suggestions hidden" id="settings-place-school-suggestions" role="listbox"></div>
+                    <div class="place-status-row hidden" id="settings-place-school-status"></div>
+                  </div>
+                  <div class="field ban-autocomplete-wrap place-field">
+                    <label for="input-place-gym">Salle de sport (facultatif)</label>
+                    <input type="text" id="input-place-gym" class="input" placeholder="Ex : Basic-Fit Pont-à-Mousson, piscine…" autocomplete="off" />
+                    <div class="ban-suggestions hidden" id="settings-place-gym-suggestions" role="listbox"></div>
+                    <div class="place-status-row hidden" id="settings-place-gym-status"></div>
+                  </div>
                 </div>
-                <div class="field">
-                  <label for="input-profile-school">École / Travail (adresse / ville, optionnel)</label>
-                  <input type="text" id="input-profile-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
-                </div>
-                <div class="field">
-                  <label for="input-place-gym">Salle de sport (adresse / ville, facultatif)</label>
-                  <input type="text" id="input-place-gym" class="input" placeholder="Ex : Salle de sport, piscine…" />
+                <div class="field profile-city-secondary-field">
+                  <label for="input-profile-city">Ville principale (synchronisée avec le domicile)</label>
+                  <input type="text" id="input-profile-city" class="input" placeholder="Ex : Lyon, Metz, Pont-à-Mousson…" />
                 </div>
               </div>
             </div>
@@ -1814,19 +1831,25 @@
           <label for="input-onboard-firstname">Nom / Prénom *</label>
           <input type="text" id="input-onboard-firstname" class="input" placeholder="Ex : Alex" required />
         </div>
-        <div class="field ban-autocomplete-wrap">
+        <div class="field ban-autocomplete-wrap place-field">
           <label for="input-onboard-address">Domicile (adresse / ville, optionnel)</label>
-          <input type="text" id="input-onboard-address" class="input" placeholder="Ex : Lyon ou 10 Rue de la République, Lyon" autocomplete="off" />
+          <input type="text" id="input-onboard-address" class="input" placeholder="Ex : 10 Rue Victor Hugo, Pont-à-Mousson" autocomplete="off" />
           <div class="ban-suggestions hidden" id="onboard-address-suggestions" role="listbox"></div>
+          <div class="place-status-row hidden" id="onboard-home-status"></div>
         </div>
-        <div class="field">
-          <label for="input-onboard-school">École / Travail (adresse / ville, optionnel)</label>
-          <input type="text" id="input-onboard-school" class="input" placeholder="Ex : Université, Lycée, Entreprise…" />
+        <div class="field ban-autocomplete-wrap place-field">
+          <label for="input-onboard-school">École / Travail (établissement ou adresse, optionnel)</label>
+          <input type="text" id="input-onboard-school" class="input" placeholder="Ex : Université de Lorraine, Lycée, Entreprise…" autocomplete="off" />
+          <div class="ban-suggestions hidden" id="onboard-school-suggestions" role="listbox"></div>
+          <div class="place-status-row hidden" id="onboard-school-status"></div>
         </div>
-        <div class="field">
-          <label for="input-onboard-gym">Salle de sport (adresse / ville, facultatif)</label>
-          <input type="text" id="input-onboard-gym" class="input" placeholder="Ex : Salle de sport, piscine…" />
+        <div class="field ban-autocomplete-wrap place-field">
+          <label for="input-onboard-gym">Salle de sport (nom ou adresse, facultatif)</label>
+          <input type="text" id="input-onboard-gym" class="input" placeholder="Ex : Basic-Fit Pont-à-Mousson, piscine…" autocomplete="off" />
+          <div class="ban-suggestions hidden" id="onboard-gym-suggestions" role="listbox"></div>
+          <div class="place-status-row hidden" id="onboard-gym-status"></div>
         </div>
+        <div class="onboard-unverified-banner hidden" id="onboard-unverified-banner" role="status"></div>
         <div class="form-grid-4">
           <div class="field">
             <label for="sel-onboard-commute-mode">Trajet principal</label>
@@ -1882,6 +1905,7 @@
   <script src="js/bridge.js"></script>
   <script src="js/formatters.js"></script>
   <script src="js/ui/components.js"></script>
+  <script src="js/ui/places_picker.js"></script>
   <script src="js/navigation.js"></script>
   <script src="js/profile.js"></script>
   <script src="js/views/tasks.js"></script>

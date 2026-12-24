@@ -20,6 +20,98 @@
     return _applyThemeAndColors(presetKey, categoryColors, state.themePresets);
   }
 
+  const placesPickerMod = sp.placesPicker || null;
+  let _settingsPlacePickers = null;
+
+  function _getSettingsPlacesSnapshot() {
+    if (_settingsPlacePickers) {
+      return {
+        home: _settingsPlacePickers.home.getPlace(),
+        work_or_school: _settingsPlacePickers.work_or_school.getPlace(),
+        gym: _settingsPlacePickers.gym.getPlace(),
+      };
+    }
+    const homeAddressVal = $("input-place-home")
+      ? $("input-place-home").value.trim()
+      : ($("input-transport-home-address") ? $("input-transport-home-address").value.trim() : "");
+    const homeCityVal = $("input-profile-city") ? $("input-profile-city").value.trim() : "";
+    const workOrSchoolVal = $("input-profile-school") ? $("input-profile-school").value.trim() : "";
+    const gymVal = $("input-place-gym") ? $("input-place-gym").value.trim() : "";
+    return {
+      home: { address: homeAddressVal, city: homeCityVal },
+      work_or_school: { address: workOrSchoolVal },
+      gym: { address: gymVal },
+    };
+  }
+
+  function _notifySettingsPlacesChanged() {
+    if (_hooks.onSettingsPlacesChanged) {
+      _hooks.onSettingsPlacesChanged(_getSettingsPlacesSnapshot());
+    }
+  }
+
+  function initSettingsPlacePickers() {
+    if (_settingsPlacePickers || !placesPickerMod || typeof placesPickerMod.createPlacePicker !== "function") {
+      return _settingsPlacePickers;
+    }
+    if (!$("input-place-home")) return null;
+
+    const getHomeBias = () => {
+      if (!_settingsPlacePickers || !_settingsPlacePickers.home) return null;
+      const h = _settingsPlacePickers.home.getPlace();
+      if (h && h.lat != null && h.lon != null) {
+        return { lat: h.lat, lon: h.lon };
+      }
+      return null;
+    };
+
+    const handlePlaceChange = (kindKey, place, meta) => {
+      if (kindKey === "home") {
+        if ($("input-transport-home-address")) {
+          $("input-transport-home-address").value = (place && place.address) || "";
+        }
+        if ($("input-profile-city") && place && place.city) {
+          $("input-profile-city").value = place.city;
+        }
+      }
+      _notifySettingsPlacesChanged();
+      if (state.isPopulatingSettings) return;
+      const reason = meta && meta.reason;
+      if (reason === "verified" || reason === "manual" || reason === "clear") {
+        handleSaveSettings({ auto: true });
+      } else {
+        setSettingsDirty(true);
+      }
+    };
+
+    _settingsPlacePickers = {
+      home: placesPickerMod.createPlacePicker({
+        input: "input-place-home",
+        list: "settings-place-home-suggestions",
+        status: "settings-place-home-status",
+        kind: "home",
+        onChange: (p, meta) => handlePlaceChange("home", p, meta),
+      }),
+      work_or_school: placesPickerMod.createPlacePicker({
+        input: "input-profile-school",
+        list: "settings-place-school-suggestions",
+        status: "settings-place-school-status",
+        kind: "work_or_school",
+        getBiasCoords: getHomeBias,
+        onChange: (p, meta) => handlePlaceChange("work_or_school", p, meta),
+      }),
+      gym: placesPickerMod.createPlacePicker({
+        input: "input-place-gym",
+        list: "settings-place-gym-suggestions",
+        status: "settings-place-gym-status",
+        kind: "gym",
+        getBiasCoords: getHomeBias,
+        onChange: (p, meta) => handlePlaceChange("gym", p, meta),
+      }),
+    };
+    return _settingsPlacePickers;
+  }
+
   let _hooks = {};
   function configure(hooks = {}) {
     _hooks = { ..._hooks, ...hooks };
@@ -296,14 +388,35 @@
 
     const ident = cfg.user_identity || {};
     const places = cfg.places || {};
-    const homePlace = places.home || {};
-    const workPlace = places.work_or_school || {};
-    const gymPlace = places.gym || {};
+    const homePlace = {
+      ...(places.home || {}),
+      address: (places.home && places.home.address) || t.home_address || "",
+      city: (places.home && places.home.city) || t.home_city || "",
+      postcode: (places.home && places.home.postcode) || t.home_postcode || "",
+      lat: (places.home && places.home.lat != null) ? places.home.lat : (t.home_lat ?? null),
+      lon: (places.home && places.home.lon != null) ? places.home.lon : (t.home_lon ?? null),
+    };
+    const workPlace = {
+      ...(places.work_or_school || {}),
+      address: (places.work_or_school && places.work_or_school.address) || cfg.school_or_workplace || "",
+    };
+    const gymPlace = {
+      ...(places.gym || {}),
+      address: (places.gym && (places.gym.address || places.gym.city || places.gym.label)) || "",
+    };
     if ($("input-id-firstname")) $("input-id-firstname").value = ident.first_name || cfg.profile_label || "";
     if ($("input-id-lastname")) $("input-id-lastname").value = ident.last_name || "";
-    if ($("input-place-home")) $("input-place-home").value = homePlace.address || t.home_address || "";
-    if ($("input-profile-school")) $("input-profile-school").value = workPlace.address || cfg.school_or_workplace || "";
-    if ($("input-place-gym")) $("input-place-gym").value = gymPlace.address || gymPlace.city || gymPlace.label || "";
+    initSettingsPlacePickers();
+    if (_settingsPlacePickers) {
+      _settingsPlacePickers.home.setPlace(homePlace);
+      _settingsPlacePickers.work_or_school.setPlace(workPlace);
+      _settingsPlacePickers.gym.setPlace(gymPlace);
+    } else {
+      if ($("input-place-home")) $("input-place-home").value = homePlace.address;
+      if ($("input-profile-school")) $("input-profile-school").value = workPlace.address;
+      if ($("input-place-gym")) $("input-place-gym").value = gymPlace.address;
+    }
+    _notifySettingsPlacesChanged();
     if ($("input-id-phone")) $("input-id-phone").value = ident.phone || "";
     if ($("input-id-email")) $("input-id-email").value = ident.email || "";
 
@@ -847,12 +960,21 @@
         transportPayload.train_station_margin_minutes = parseInt($("sel-train-station-margin").value, 10) || 10;
       }
 
-      const homeAddressVal = $("input-place-home")
-        ? $("input-place-home").value.trim()
-        : ($("input-transport-home-address") ? $("input-transport-home-address").value.trim() : "");
-      const homeCityVal = $("input-profile-city") ? $("input-profile-city").value.trim() : "";
-      const workOrSchoolVal = $("input-profile-school") ? $("input-profile-school").value.trim() : "";
-      const gymVal = $("input-place-gym") ? $("input-place-gym").value.trim() : "";
+      const placesSnap = _getSettingsPlacesSnapshot();
+      const homeCityVal = $("input-profile-city") ? $("input-profile-city").value.trim() : (placesSnap.home.city || "");
+      const homePlacePayload = {
+        ...placesSnap.home,
+        city: homeCityVal || placesSnap.home.city || "",
+      };
+      const workPlacePayload = { ...placesSnap.work_or_school };
+      const gymPlacePayload = { ...placesSnap.gym };
+      const workOrSchoolVal = workPlacePayload.address || workPlacePayload.label || "";
+      transportPayload.home_address = homePlacePayload.address || transportPayload.home_address || "";
+      transportPayload.home_city = homePlacePayload.city || transportPayload.home_city || "";
+      transportPayload.home_postcode = homePlacePayload.postcode || "";
+      transportPayload.home_lat = homePlacePayload.lat ?? null;
+      transportPayload.home_lon = homePlacePayload.lon ?? null;
+
       const bedtimeTargetVal = $("sel-sleep-start").value;
       const wakeTargetVal = $("sel-sleep-end").value;
       const rawMorningPrep = $("input-morning-prep") ? parseInt($("input-morning-prep").value, 10) : 30;
@@ -869,9 +991,9 @@
         update_manifest_url: ($("input-update-manifest-url") ? $("input-update-manifest-url").value.trim() : ""),
         school_or_workplace: workOrSchoolVal,
         places: {
-          home: { address: homeAddressVal, city: homeCityVal },
-          work_or_school: { address: workOrSchoolVal },
-          gym: { address: gymVal },
+          home: homePlacePayload,
+          work_or_school: workPlacePayload,
+          gym: gymPlacePayload,
         },
         profile_label: ($("input-id-firstname") ? $("input-id-firstname").value.trim() : ""),
         ai_provider: ($("sel-ai-provider") ? $("sel-ai-provider").value : "gemini") || "gemini",
@@ -1505,6 +1627,7 @@
 
   const settingsView = {
     configure,
+    initSettingsPlacePickers,
     renderTransvillesStatus,
     handleUpdateTransvilles,
     renderNearbyStops,

@@ -5000,7 +5000,9 @@ select.input {
 }
 
 .profile-launch-modal {
-  max-width: 480px;
+  max-width: 600px;
+  max-height: 90vh;
+  overflow-y: auto;
 }
 
 .profile-picker-grid {
@@ -5613,4 +5615,218 @@ select.input {
   .sp-num-btn:active:not(:disabled) {
     transform: none;
   }
+}
+
+/* ==================== SÉLECTEUR DE LIEUX GUIDÉ (ONBOARDING & PROFIL) ==================== */
+.profile-places-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-places-head h3 {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.profile-places-grid {
+  align-items: start;
+}
+
+.profile-city-secondary-field {
+  max-width: 300px;
+}
+
+.place-field {
+  position: relative;
+}
+
+.place-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.place-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+}
+
+.place-status-pill.is-verified {
+  background: var(--routine-bg);
+  border-color: var(--routine-border);
+  color: var(--routine-text);
+}
+
+.place-status-pill.is-unverified {
+  background: var(--dynamic-bg);
+  border-color: var(--dynamic-border);
+  color: var(--dynamic-text);
+}
+
+.place-status-pill.is-manual {
+  background: var(--commute-bg);
+  border-color: var(--commute-border);
+  color: var(--commute-text);
+}
+
+.place-status-pill.is-searching {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.place-status-detail {
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.place-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.place-status-link {
+  border: none;
+  background: transparent;
+  padding: 1px 2px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--accent-text);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color 130ms var(--ease-out), background-color 130ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .place-status-link:hover {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+  }
+}
+
+.place-dropdown-head {
+  padding: 7px 12px 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  letter-spacing: 0.01em;
+}
+
+.place-dropdown-notice {
+  padding: 9px 12px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  line-height: 1.4;
+}
+
+.place-option-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out);
+}
+
+.place-option-btn:last-child {
+  border-bottom: none;
+}
+
+.place-option-btn.is-highlighted {
+  background: var(--accent-soft);
+}
+
+.place-opt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.place-opt-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.place-opt-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.place-opt-chip {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.place-opt-chip.is-dist {
+  background: var(--course-bg);
+  border-color: var(--course-border);
+  color: var(--course-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.place-opt-sub {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.place-option-manual {
+  background: var(--surface-subtle);
+}
+
+.place-option-manual .place-opt-title {
+  color: var(--accent-text);
+}
+
+.onboard-unverified-banner {
+  padding: 9px 12px;
+  border-radius: var(--radius-control);
+  background: var(--dynamic-bg);
+  border: 1px solid var(--dynamic-border);
+  color: var(--dynamic-text);
+  font-size: 0.82rem;
+  line-height: 1.4;
 }
