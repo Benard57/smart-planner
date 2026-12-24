@@ -1,9 +1,10 @@
 /**
  * SmartPlanner — Mini-carte de vérification des lieux (`window.SmartPlanner.placesMap`).
- * Zéro dépendance externe : projection Web Mercator pure, tuiles CARTO Voyager (basées OSM)
- * chargées via fetch avec vérification stricte du statut HTTP (zéro PNG 403 affiché),
- * centrage automatique sur le domicile ou le barycentre, zoom/focus interactif et mode
- * dégradé schématique hors-ligne avec distances réelles.
+ * Zéro dépendance externe : projection Web Mercator pure, vue schématique hors ligne par défaut
+ * (grille locale, barycentre, distances estimées, zoom, anti-chevauchement des pins) afin de ne
+ * jamais afficher de tuiles CARTO filigranées `API KEY REQUIRED`. Un fournisseur de tuiles
+ * optionnel (clé API utilisateur ou URL dédiée) reste supporté avec bascule instantanée sur la
+ * vue schématique dès qu'une tuile échoue ou paraît suspecte.
  */
 (function (root) {
   "use strict";
@@ -16,9 +17,18 @@
   const MIN_ZOOM = 5;
   const MAX_ZOOM = 16;
   const DEFAULT_SINGLE_ZOOM = 14;
-  const TILE_URL_TEMPLATE =
+  const CARTO_TILE_URL_TEMPLATE =
     "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png";
+  // Désactivé par défaut tant qu'aucune clé API utilisateur ou URL de tuiles n'est fournie
+  const TILE_URL_TEMPLATE = "";
   const TILE_ATTRIBUTION = "© OpenStreetMap · © CARTO";
+
+  const PIN_BOX_HEIGHT = 28;
+  const PIN_MARGIN_X = 8;
+  const PIN_MARGIN_Y = 6;
+  const VIEWPORT_TOP_SAFE = 44;
+  const VIEWPORT_SIDE_PAD = 8;
+  const VIEWPORT_BOTTOM_PAD = 8;
 
   const PLACE_META = {
     home: {
@@ -51,6 +61,11 @@
     if (val === null || val === undefined || val === "") return null;
     const n = Number(val);
     return Number.isFinite(n) ? n : null;
+  }
+
+  function clamp(val, min, max) {
+    if (min > max) return (min + max) / 2;
+    return Math.max(min, Math.min(max, val));
   }
 
   function clampLat(lat) {
@@ -94,17 +109,78 @@
     };
   }
 
-  function buildTileUrl(z, x, y) {
-    return TILE_URL_TEMPLATE.replace("{z}", String(z))
+  /**
+   * Résout le modèle d'URL de tuiles uniquement si une URL personnalisée ou une clé API CARTO
+   * a été explicitement configurée ; renvoie "" sinon (vue schématique hors ligne par défaut).
+   */
+  function resolveTileUrlTemplate(opts = {}) {
+    const globalCfg = (sp && sp.placesMapConfig) || {};
+    const customTemplate = String(
+      opts.tileUrlTemplate || globalCfg.tileUrlTemplate || TILE_URL_TEMPLATE || ""
+    ).trim();
+    if (customTemplate) {
+      return customTemplate;
+    }
+    const apiKey = String(opts.tileApiKey || globalCfg.tileApiKey || "").trim();
+    if (apiKey) {
+      return `${CARTO_TILE_URL_TEMPLATE}?api_key=${encodeURIComponent(apiKey)}`;
+    }
+    return "";
+  }
+
+  /**
+   * Refuse toute URL CARTO dépourvue de clé API explicite (évite le filigrane `API KEY REQUIRED`).
+   */
+  function isTileUrlSafe(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return false;
+    if (!/^https?:\/\//i.test(raw)) return false;
+    const lower = raw.toLowerCase();
+    if (lower.includes("cartocdn.com")) {
+      const hasApiKey = /[?&](api_key|apikey|key|token)=[^&]+/i.test(raw);
+      if (!hasApiKey) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Détecte une réponse HTTP ou un blob de tuile invalide / suspect.
+   */
+  function isSuspectTileResponse(resp, blob) {
+    if (!resp || !resp.ok) return true;
+    if (resp.headers && typeof resp.headers.get === "function") {
+      const ctype = String(resp.headers.get("content-type") || "").toLowerCase();
+      if (ctype && !ctype.startsWith("image/")) return true;
+      for (const errHeader of ["x-carto-error", "x-tile-error", "x-error"]) {
+        if (resp.headers.get(errHeader)) return true;
+      }
+    }
+    if (blob !== undefined) {
+      if (!blob || !Number.isFinite(blob.size) || blob.size <= 0) return true;
+    }
+    return false;
+  }
+
+  function buildTileUrl(z, x, y, template = "") {
+    const tpl = String(template || "").trim();
+    if (!tpl) return "";
+    return tpl
+      .replace("{z}", String(z))
       .replace("{x}", String(x))
       .replace("{y}", String(y));
   }
 
   /**
    * Calcule la liste des tuiles cartographiques couvrant un viewport donné.
+   * Retourne [] si aucun fournisseur sûr n'est configuré.
    */
-  function computeVisibleTiles(centerLat, centerLon, zoom, widthPx, heightPx) {
+  function computeVisibleTiles(centerLat, centerLon, zoom, widthPx, heightPx, template = "") {
+    const tpl = String(template || "").trim();
+    if (!tpl) return [];
     const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(zoom)));
+    const probeUrl = buildTileUrl(z, 0, 0, tpl);
+    if (!isTileUrlSafe(probeUrl)) return [];
+
     const center = latLonToWorldPx(centerLat, centerLon, z);
     const topLeftX = center.x - widthPx / 2;
     const topLeftY = center.y - heightPx / 2;
@@ -125,11 +201,153 @@
           z,
           left: Math.round(tx * TILE_SIZE - topLeftX),
           top: Math.round(ty * TILE_SIZE - topLeftY),
-          url: buildTileUrl(z, wrappedX, ty),
+          url: buildTileUrl(z, wrappedX, ty, tpl),
         });
       }
     }
     return tiles;
+  }
+
+  /**
+   * Estime l'encombrement (boîte englobante) d'un pin + label en pixels.
+   */
+  function estimatePinBox(meta) {
+    const labelText = String((meta && meta.shortTitle) || "");
+    const width = Math.max(80, Math.ceil(44 + labelText.length * 7.8));
+    return {
+      width,
+      height: PIN_BOX_HEIGHT,
+    };
+  }
+
+  /**
+   * Résout les chevauchements entre pins proches de manière déterministe tout en conservant
+   * les coordonnées géographiques exactes `(x, y)` pour les lignes d'itinéraire et d'ancrage.
+   */
+  function resolvePinOverlaps(points, widthPx, heightPx) {
+    if (!Array.isArray(points) || points.length === 0) return [];
+
+    const items = points.map((p, idx) => {
+      const box = estimatePinBox(p.meta);
+      const minX = box.width / 2 + VIEWPORT_SIDE_PAD;
+      const maxX = Math.max(minX, widthPx - box.width / 2 - VIEWPORT_SIDE_PAD);
+      const minY = Math.max(VIEWPORT_TOP_SAFE, box.height / 2 + VIEWPORT_BOTTOM_PAD);
+      const maxY = Math.max(minY, heightPx - box.height / 2 - VIEWPORT_BOTTOM_PAD);
+      return {
+        ...p,
+        _idx: idx,
+        boxW: box.width,
+        boxH: box.height,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        renderX: clamp(p.x, minX, maxX),
+        renderY: clamp(p.y, minY, maxY),
+      };
+    });
+
+    if (items.length === 1) {
+      const only = items[0];
+      const shifted = Math.hypot(only.renderX - only.x, only.renderY - only.y) >= 4;
+      return [
+        {
+          ...points[0],
+          boxW: only.boxW,
+          boxH: only.boxH,
+          renderX: Math.round(only.renderX * 10) / 10,
+          renderY: Math.round(only.renderY * 10) / 10,
+          wasShifted: shifted,
+        },
+      ];
+    }
+
+    // Amorçage déterministe si plusieurs pins partagent quasiment la même position
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        if (Math.hypot(b.renderX - a.renderX, b.renderY - a.renderY) < 2) {
+          a.renderY = clamp(a.renderY - 10, a.minY, a.maxY);
+          b.renderY = clamp(b.renderY + 10, b.minY, b.maxY);
+        }
+      }
+    }
+
+    const MAX_ITERS = 36;
+    for (let iter = 0; iter < MAX_ITERS; iter += 1) {
+      let moved = false;
+      for (let i = 0; i < items.length; i += 1) {
+        for (let j = i + 1; j < items.length; j += 1) {
+          const a = items[i];
+          const b = items[j];
+          const dx = b.renderX - a.renderX;
+          const dy = b.renderY - a.renderY;
+          const reqX = (a.boxW + b.boxW) / 2 + PIN_MARGIN_X;
+          const reqY = (a.boxH + b.boxH) / 2 + PIN_MARGIN_Y;
+          const overlapX = reqX - Math.abs(dx);
+          const overlapY = reqY - Math.abs(dy);
+
+          if (overlapX > 0 && overlapY > 0) {
+            moved = true;
+            const dirY = dy === 0 ? (a._idx < b._idx ? 1 : -1) : Math.sign(dy);
+            const dirX = dx === 0 ? (a._idx < b._idx ? 1 : -1) : Math.sign(dx);
+
+            // Privilégie la séparation verticale (les pilules sont larges et basses),
+            // puis bascule en horizontal si l'axe vertical est contraint par les bords.
+            const pushY = overlapY / 2 + 0.5;
+            const prevAY = a.renderY;
+            const prevBY = b.renderY;
+            const nextAY = clamp(a.renderY - dirY * pushY, a.minY, a.maxY);
+            const nextBY = clamp(b.renderY + dirY * pushY, b.minY, b.maxY);
+            const achievedY = Math.abs(nextBY - nextAY) - Math.abs(prevBY - prevAY);
+
+            if (overlapY <= overlapX * 0.9 && achievedY >= overlapY * 0.55) {
+              a.renderY = nextAY;
+              b.renderY = nextBY;
+            } else {
+              const pushX = overlapX / 2 + 0.5;
+              a.renderX = clamp(a.renderX - dirX * pushX, a.minX, a.maxX);
+              b.renderX = clamp(b.renderX + dirX * pushX, b.minX, b.maxX);
+              // Léger décalage vertical complémentaire si encore bloqué horizontalement
+              if (Math.abs(b.renderX - a.renderX) < reqX - 0.5) {
+                a.renderY = nextAY;
+                b.renderY = nextBY;
+              }
+            }
+          }
+        }
+      }
+      if (!moved) break;
+    }
+
+    return items.map((it) => {
+      const renderX = Math.round(it.renderX * 10) / 10;
+      const renderY = Math.round(it.renderY * 10) / 10;
+      const wasShifted = Math.hypot(renderX - it.x, renderY - it.y) >= 4;
+      const { _idx, minX, maxX, minY, maxY, ...rest } = it;
+      return {
+        ...rest,
+        renderX,
+        renderY,
+        wasShifted,
+      };
+    });
+  }
+
+  /**
+   * Vérifie si un badge de distance au milieu d'un segment chevaucherait un pin.
+   */
+  function _distPillCollidesWithPins(midX, midY, points) {
+    const pillHalfW = 30;
+    const pillHalfH = 11;
+    return points.some((p) => {
+      const px = p.renderX !== undefined ? p.renderX : p.x;
+      const py = p.renderY !== undefined ? p.renderY : p.y;
+      const halfW = (p.boxW || 100) / 2 + 4;
+      const halfH = (p.boxH || PIN_BOX_HEIGHT) / 2 + 4;
+      return Math.abs(midX - px) < pillHalfW + halfW && Math.abs(midY - py) < pillHalfH + halfH;
+    });
   }
 
   /**
@@ -228,8 +446,8 @@
       centerLon = verifiedPoints.reduce((acc, p) => acc + p.lon, 0) / verifiedPoints.length;
       mode = "barycenter";
 
-      const padX = Math.min(84, w * 0.2);
-      const padY = Math.min(62, h * 0.24);
+      const padX = Math.min(92, w * 0.22);
+      const padY = Math.min(62, h * 0.26);
       const usableW = Math.max(60, w - padX * 2);
       const usableH = Math.max(48, h - padY * 2);
 
@@ -251,7 +469,7 @@
 
     const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(baseZoom + zoomDelta)));
 
-    const positionedPoints = verifiedPoints.map((p) => {
+    const rawPositionedPoints = verifiedPoints.map((p) => {
       const pos = projectPointOnViewport(p.lat, p.lon, centerLat, centerLon, zoom, w, h);
       return {
         ...p,
@@ -259,6 +477,8 @@
         y: Math.round(pos.y * 10) / 10,
       };
     });
+
+    const positionedPoints = resolvePinOverlaps(rawPositionedPoints, w, h);
 
     const byKey = {};
     positionedPoints.forEach((p) => {
@@ -279,6 +499,8 @@
       if (!a || !b) return;
       const distKm = haversineKm(a.lat, a.lon, b.lat, b.lon);
       const pxLen = Math.hypot(b.x - a.x, b.y - a.y);
+      const midX = Math.round(((a.x + b.x) / 2) * 10) / 10;
+      const midY = Math.round(((a.y + b.y) / 2) * 10) / 10;
       segments.push({
         fromKey: k1,
         toKey: k2,
@@ -286,11 +508,12 @@
         y1: a.y,
         x2: b.x,
         y2: b.y,
-        midX: Math.round(((a.x + b.x) / 2) * 10) / 10,
-        midY: Math.round(((a.y + b.y) / 2) * 10) / 10,
+        midX,
+        midY,
         pxLen: Math.round(pxLen),
         distanceKm: Math.round(distKm * 10) / 10,
         distanceLabel: formatDistanceKm(distKm),
+        showInlineBadge: pxLen >= 72 && !_distPillCollidesWithPins(midX, midY, positionedPoints),
       });
     });
 
@@ -377,11 +600,14 @@
         return;
       }
 
+      const tileTemplate = resolveTileUrlTemplate(opts);
       const browserOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-      const isOfflineNow = browserOffline || offlineDetected;
-      const tiles = isOfflineNow
-        ? []
-        : computeVisibleTiles(vp.centerLat, vp.centerLon, vp.zoom, measuredW, viewportH);
+      const tiles =
+        browserOffline || offlineDetected || !tileTemplate
+          ? []
+          : computeVisibleTiles(vp.centerLat, vp.centerLon, vp.zoom, measuredW, viewportH, tileTemplate);
+      const isSchematicView = tiles.length === 0;
+      const showOfflineLabel = browserOffline || offlineDetected;
 
       const modeCaption = computeModeCaption(vp);
 
@@ -403,8 +629,18 @@
         )
         .join("");
 
+      const svgLeaderHtml = vp.points
+        .filter((p) => p.wasShifted)
+        .map(
+          (p) => `
+            <line class="places-map-leader-line" x1="${p.x}" y1="${p.y}" x2="${p.renderX}" y2="${p.renderY}" />
+            <circle class="places-map-anchor-dot ${p.meta.cssMod}" cx="${p.x}" cy="${p.y}" r="3" />
+          `
+        )
+        .join("");
+
       const distBadgesHtml = vp.segments
-        .filter((seg) => seg.pxLen >= 68)
+        .filter((seg) => seg.showInlineBadge)
         .map(
           (seg) => `
             <span class="places-map-dist-pill" style="left:${seg.midX}px;top:${seg.midY}px;">${escapeHtml(seg.distanceLabel)}</span>
@@ -419,9 +655,11 @@
           return `
             <button
               type="button"
-              class="places-map-pin ${p.meta.cssMod} ${isFocused ? "is-focused" : ""}"
+              class="places-map-pin ${p.meta.cssMod} ${isFocused ? "is-focused" : ""} ${p.wasShifted ? "is-shifted" : ""}"
               data-map-focus="${escapeHtml(p.key)}"
-              style="left:${p.x}px;top:${p.y}px;"
+              data-anchor-x="${p.x}"
+              data-anchor-y="${p.y}"
+              style="left:${p.renderX}px;top:${p.renderY}px;"
               title="${escapeHtml(placeTitle)}"
             >
               <span class="places-map-pin-dot" aria-hidden="true">${p.meta.iconSvg}</span>
@@ -469,17 +707,18 @@
 
       container.innerHTML = `
         <div class="places-map-card">
-          <div class="places-map-viewport ${isOfflineNow ? "is-offline" : ""}" style="height:${viewportH}px;">
+          <div class="places-map-viewport ${isSchematicView ? "is-offline" : ""}" style="height:${viewportH}px;">
             <div class="places-map-grid-bg" aria-hidden="true"></div>
             <div class="places-map-tiles" aria-hidden="true">${tilesHtml}</div>
             <svg class="places-map-svg" viewBox="0 0 ${measuredW} ${viewportH}" preserveAspectRatio="none" aria-hidden="true">
               ${svgLinesHtml}
+              ${svgLeaderHtml}
             </svg>
             ${distBadgesHtml}
             ${pinsHtml}
 
             <div class="places-map-badge-tl">
-              <span class="places-map-status-chip">${escapeHtml(isOfflineNow ? "Hors ligne · aperçu relatif" : modeCaption)}</span>
+              <span class="places-map-status-chip">${escapeHtml(showOfflineLabel ? "Hors ligne · aperçu relatif" : modeCaption)}</span>
             </div>
 
             <div class="places-map-controls" role="group" aria-label="Contrôles de la carte">
@@ -489,7 +728,7 @@
               <button type="button" class="places-map-ctrl-btn is-icon" data-map-action="zoom-in" title="Zoomer" aria-label="Zoomer" ${vp.zoom >= MAX_ZOOM ? "disabled" : ""}>+</button>
             </div>
 
-            ${!isOfflineNow ? `<span class="places-map-attrib" aria-hidden="true">${escapeHtml(TILE_ATTRIBUTION)}</span>` : ""}
+            ${!isSchematicView ? `<span class="places-map-attrib" aria-hidden="true">${escapeHtml(TILE_ATTRIBUTION)}</span>` : ""}
           </div>
 
           <div class="places-map-footer">
@@ -499,29 +738,37 @@
         </div>
       `;
 
-      // Chargement vérifié des tuiles via fetch() : rejette les 403/erreurs HTTP même si un PNG d'erreur est renvoyé
-      if (!isOfflineNow && tiles.length > 0) {
+      // Chargement vérifié des tuiles via fetch() uniquement si un fournisseur sûr est configuré :
+      // dès qu'une tuile échoue ou est suspecte, bascule immédiate sur la vue schématique hors ligne.
+      if (!isSchematicView && tiles.length > 0) {
         const viewportEl = container.querySelector(".places-map-viewport");
         const statusChip = container.querySelector(".places-map-status-chip");
         const tileImgs = Array.from(container.querySelectorAll(".places-map-tile"));
         const controller = typeof AbortController === "function" ? new AbortController() : null;
         activeAbortController = controller;
         const signal = controller ? controller.signal : undefined;
-        let loadedCount = 0;
-        let failedCount = 0;
+        let fallbackTriggered = false;
 
-        const markFailed = (img) => {
-          if (signal && signal.aborted) return;
-          failedCount += 1;
-          img.removeAttribute("src");
-          img.classList.add("is-failed");
-          if (failedCount >= tileImgs.length && loadedCount === 0) {
-            offlineDetected = true;
-            if (viewportEl) viewportEl.classList.add("is-offline");
-            if (statusChip) statusChip.textContent = "Hors ligne · aperçu relatif";
-            const attrib = container.querySelector(".places-map-attrib");
-            if (attrib) attrib.remove();
+        const triggerOfflineFallback = () => {
+          if (fallbackTriggered) return;
+          fallbackTriggered = true;
+          offlineDetected = true;
+          if (controller) {
+            try {
+              controller.abort();
+            } catch (_err) {
+              // ignore
+            }
           }
+          tileImgs.forEach((ti) => {
+            ti.removeAttribute("src");
+            ti.classList.remove("is-loaded");
+            ti.classList.add("is-failed");
+          });
+          if (viewportEl) viewportEl.classList.add("is-offline");
+          if (statusChip) statusChip.textContent = "Hors ligne · aperçu relatif";
+          const attrib = container.querySelector(".places-map-attrib");
+          if (attrib) attrib.remove();
         };
 
         const canFetchBlob =
@@ -531,8 +778,8 @@
 
         tileImgs.forEach((img) => {
           const tileUrl = img.dataset.tileUrl || "";
-          if (!tileUrl || !canFetchBlob) {
-            markFailed(img);
+          if (!tileUrl || !canFetchBlob || !isTileUrlSafe(tileUrl)) {
+            triggerOfflineFallback();
             return;
           }
 
@@ -543,19 +790,15 @@
             signal,
           })
             .then((resp) => {
-              if (!resp || !resp.ok) {
-                throw new Error(`HTTP ${resp ? resp.status : 0}`);
+              if (isSuspectTileResponse(resp)) {
+                throw new Error(`Tuile invalide HTTP ${resp ? resp.status : 0}`);
               }
-              const ctype = (resp.headers && resp.headers.get("content-type")) || "";
-              if (ctype && !ctype.toLowerCase().startsWith("image/")) {
-                throw new Error(`Type de contenu non-image: ${ctype}`);
-              }
-              return resp.blob();
+              return resp.blob().then((blob) => ({ resp, blob }));
             })
-            .then((blob) => {
-              if (signal && signal.aborted) return;
-              if (!blob || blob.size === 0) {
-                throw new Error("Tuile vide");
+            .then(({ resp, blob }) => {
+              if (fallbackTriggered || (signal && signal.aborted)) return;
+              if (isSuspectTileResponse(resp, blob)) {
+                throw new Error("Tuile vide ou suspecte");
               }
               const objectUrl = URL.createObjectURL(blob);
               activeObjectUrls.push(objectUrl);
@@ -563,8 +806,7 @@
               img.addEventListener(
                 "load",
                 () => {
-                  if (signal && signal.aborted) return;
-                  loadedCount += 1;
+                  if (fallbackTriggered || (signal && signal.aborted)) return;
                   offlineDetected = false;
                   img.classList.add("is-loaded");
                 },
@@ -573,15 +815,15 @@
               img.addEventListener(
                 "error",
                 () => {
-                  markFailed(img);
+                  triggerOfflineFallback();
                 },
                 { once: true }
               );
               img.src = objectUrl;
             })
             .catch(() => {
-              if (signal && signal.aborted) return;
-              markFailed(img);
+              if (fallbackTriggered || (signal && signal.aborted)) return;
+              triggerOfflineFallback();
             });
         });
       }
@@ -662,14 +904,20 @@
   }
 
   const placesMapModule = {
+    CARTO_TILE_URL_TEMPLATE,
     TILE_URL_TEMPLATE,
     TILE_ATTRIBUTION,
     haversineKm,
     formatDistanceKm,
     latLonToWorldPx,
     projectPointOnViewport,
+    resolveTileUrlTemplate,
+    isTileUrlSafe,
+    isSuspectTileResponse,
     buildTileUrl,
     computeVisibleTiles,
+    estimatePinBox,
+    resolvePinOverlaps,
     computeModeCaption,
     computeMapViewport,
     createPlacesMiniMap,

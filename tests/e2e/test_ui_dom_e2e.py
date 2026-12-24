@@ -238,9 +238,11 @@ def test_e2e_ui_places_picker_and_minimap_home_barycenter_and_offline_fallback(
 
         assert "Vérifié" in (page.locator("#settings-place-school-status").text_content() or "")
 
-        # Mini-carte en mode barycentre : 2 pins, 1 segment + distance, boutons Domicile & Tout voir
+        # Mini-carte en mode barycentre (vue schématique hors ligne par défaut : zéro tuile CARTO sans clé)
         map_host.locator(".places-map-pin.is-work").wait_for(state="visible", timeout=5000)
-        map_host.locator(".places-map-tile.is-loaded").first.wait_for(state="attached", timeout=5000)
+        map_host.locator(".places-map-viewport.is-offline").wait_for(state="visible", timeout=5000)
+        assert map_host.locator(".places-map-tile").count() == 0
+        assert map_host.locator(".places-map-attrib").count() == 0
         assert map_host.locator(".places-map-pin").count() == 2
         assert map_host.locator(".places-map-route-line").count() >= 1
         assert map_host.locator('[data-map-action="center-home"]').is_visible()
@@ -304,9 +306,8 @@ def test_e2e_ui_places_picker_and_minimap_home_barycenter_and_offline_fallback(
 
     off_map = off_page.locator("#settings-places-map")
     off_map.locator(".places-map-viewport.is-offline").wait_for(state="visible", timeout=5000)
-    chip_text = (off_map.locator(".places-map-status-chip").text_content() or "").lower()
-    assert "hors ligne" in chip_text
     assert off_map.locator(".places-map-attrib").count() == 0
+    assert off_map.locator(".places-map-tile").count() == 0
     assert off_map.locator(".places-map-pin").count() == 2
     assert offline_sess["page_errors"] == []
 
@@ -314,7 +315,7 @@ def test_e2e_ui_places_picker_and_minimap_home_barycenter_and_offline_fallback(
 def test_e2e_ui_minimap_tile_http_403_png_triggers_clean_offline_fallback(
     make_ui_session: Callable[..., dict[str, Any]],
 ) -> None:
-    """Si le serveur de tuiles répond HTTP 403 avec un PNG d'erreur, aucun PNG 403 n'est affiché et le repli hors ligne s'active."""
+    """Si un fournisseur de tuiles configuré répond HTTP 403 avec un PNG d'erreur, aucun PNG 403 n'est affiché et le repli hors ligne s'active."""
     sess = make_ui_session(
         precreate_profile={
             "name": "Tile403",
@@ -348,7 +349,25 @@ def test_e2e_ui_minimap_tile_http_403_png_triggers_clean_offline_fallback(
     page.click('#settings-subtabs [data-settings-subtab="profile"]')
 
     map_host = page.locator("#settings-places-map")
+    map_host.locator(".places-map-viewport").wait_for(state="visible", timeout=5000)
+
+    # Active explicitement une clé API CARTO puis déclenche un re-rendu pour exercer la protection HTTP 403 / tuile suspecte
+    page.evaluate(
+        """() => {
+          window.SmartPlanner = window.SmartPlanner || {};
+          window.SmartPlanner.placesMapConfig = { tileApiKey: "test-invalid-key" };
+        }"""
+    )
+    map_host.locator('[data-map-action="zoom-in"]').click()
+
     map_host.locator(".places-map-viewport.is-offline").wait_for(state="visible", timeout=5000)
+    page.wait_for_function(
+        """() => {
+          const el = document.querySelector('#settings-places-map .places-map-status-chip');
+          return el && el.textContent === 'Hors ligne · aperçu relatif';
+        }""",
+        timeout=5000,
+    )
     assert map_host.locator(".places-map-status-chip").text_content() == "Hors ligne · aperçu relatif"
     assert map_host.locator(".places-map-attrib").count() == 0
     assert map_host.locator(".places-map-tile.is-loaded").count() == 0
@@ -357,4 +376,84 @@ def test_e2e_ui_minimap_tile_http_403_png_triggers_clean_offline_fallback(
     )
     assert rendered_srcs == []
     assert map_host.locator(".places-map-pin").count() == 2
+    assert sess["page_errors"] == []
+
+
+def test_e2e_ui_minimap_close_pins_anti_overlap_and_zero_carto_requests_by_default(
+    make_ui_session: Callable[..., dict[str, Any]],
+) -> None:
+    """Trois lieux très proches ne se chevauchent pas en vue d'ensemble et aucune requête CARTO n'est émise sans clé API."""
+    sess = make_ui_session(
+        precreate_profile={
+            "name": "ClosePins",
+            "places": {
+                "home": {
+                    "address": "10 Rue Victor Hugo, 54700 Pont-à-Mousson",
+                    "city": "Pont-à-Mousson",
+                    "postcode": "54700",
+                    "lat": 48.9041,
+                    "lon": 6.0539,
+                    "status": "verified",
+                    "source": "ban",
+                },
+                "work_or_school": {
+                    "label": "Lycée Marquette",
+                    "address": "Rue Marquette, 54700 Pont-à-Mousson",
+                    "city": "Pont-à-Mousson",
+                    "postcode": "54700",
+                    "lat": 48.9044,
+                    "lon": 6.0542,
+                    "status": "verified",
+                    "source": "photon",
+                },
+                "gym": {
+                    "label": "Basic-Fit",
+                    "address": "Centre-ville, 54700 Pont-à-Mousson",
+                    "city": "Pont-à-Mousson",
+                    "postcode": "54700",
+                    "lat": 48.9042,
+                    "lon": 6.0537,
+                    "status": "verified",
+                    "source": "photon",
+                },
+            },
+        },
+        block_osm_tiles=False,
+    )
+    page = sess["page"]
+    carto_requests: list[str] = []
+    page.on("request", lambda req: carto_requests.append(req.url) if "cartocdn.com" in req.url else None)
+
+    page.click("#nav-settings")
+    page.click('#settings-subtabs [data-settings-subtab="profile"]')
+
+    map_host = page.locator("#settings-places-map")
+    viewport = map_host.locator(".places-map-viewport.is-offline")
+    viewport.wait_for(state="visible", timeout=5000)
+
+    pins = map_host.locator(".places-map-pin")
+    assert pins.count() == 3
+    assert carto_requests == []
+    assert map_host.locator(".places-map-tile").count() == 0
+    assert map_host.locator(".places-map-attrib").count() == 0
+
+    vp_box = viewport.bounding_box()
+    assert vp_box is not None
+
+    pin_boxes = [pins.nth(i).bounding_box() for i in range(3)]
+    assert all(b is not None for b in pin_boxes)
+
+    # Aucun chevauchement 2 à 2 entre Domicile, École · Travail et Sport
+    for i in range(len(pin_boxes)):
+        b1 = pin_boxes[i]
+        assert b1["x"] >= vp_box["x"] - 1
+        assert b1["x"] + b1["width"] <= vp_box["x"] + vp_box["width"] + 1
+        assert b1["y"] >= vp_box["y"] - 1
+        assert b1["y"] + b1["height"] <= vp_box["y"] + vp_box["height"] + 1
+        for j in range(i + 1, len(pin_boxes)):
+            b2 = pin_boxes[j]
+            intersects_x = b1["x"] < b2["x"] + b2["width"] and b2["x"] < b1["x"] + b1["width"]
+            intersects_y = b1["y"] < b2["y"] + b2["height"] and b2["y"] < b1["y"] + b1["height"]
+            assert not (intersects_x and intersects_y), f"Chevauchement détecté entre pins {i} ({b1}) et {j} ({b2})"
+
     assert sess["page_errors"] == []

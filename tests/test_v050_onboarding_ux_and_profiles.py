@@ -404,7 +404,43 @@ const workFocusVp = pm.computeMapViewport(placesAll, 520, 180, { focusKey: "work
 const gymFocusVp = pm.computeMapViewport(placesAll, 520, 180, { focusKey: "gym" });
 const homeFocusVp = pm.computeMapViewport(placesAll, 520, 180, { focusKey: "home" });
 
-const tiles = pm.computeVisibleTiles(multiVp.centerLat, multiVp.centerLon, multiVp.zoom, 520, 180);
+// 3 lieux très proches au centre : anti-chevauchement des pins/labels
+const clusteredPlaces = {
+  home: { address: "10 Rue Victor Hugo", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9041, lon: 6.0539, status: "verified" },
+  work_or_school: { label: "Lycée Marquette", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9044, lon: 6.0542, status: "verified" },
+  gym: { label: "Basic-Fit", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9042, lon: 6.0537, status: "verified" },
+};
+const clusteredVp = pm.computeMapViewport(clusteredPlaces, 520, 180);
+let hasOverlap = false;
+for (let i = 0; i < clusteredVp.points.length; i += 1) {
+  for (let j = i + 1; j < clusteredVp.points.length; j += 1) {
+    const a = clusteredVp.points[i];
+    const b = clusteredVp.points[j];
+    const overlapX = Math.abs(a.renderX - b.renderX) < (a.boxW + b.boxW) / 2;
+    const overlapY = Math.abs(a.renderY - b.renderY) < (a.boxH + b.boxH) / 2;
+    if (overlapX && overlapY) hasOverlap = true;
+  }
+}
+
+// Sécurité tuiles : CARTO désactivé par défaut sans clé API, autorisé uniquement si clé explicite
+const defaultTiles = pm.computeVisibleTiles(multiVp.centerLat, multiVp.centerLon, multiVp.zoom, 520, 180);
+const cartoWithoutKeyTiles = pm.computeVisibleTiles(
+  multiVp.centerLat,
+  multiVp.centerLon,
+  multiVp.zoom,
+  520,
+  180,
+  pm.CARTO_TILE_URL_TEMPLATE
+);
+const cartoWithKeyTpl = pm.resolveTileUrlTemplate({ tileApiKey: "user-test-key" });
+const cartoWithKeyTiles = pm.computeVisibleTiles(
+  multiVp.centerLat,
+  multiVp.centerLon,
+  multiVp.zoom,
+  520,
+  180,
+  cartoWithKeyTpl
+);
 
 console.log(JSON.stringify({
   emptyMode: emptyVp.mode,
@@ -423,9 +459,25 @@ console.log(JSON.stringify({
   workFocusCaption: pm.computeModeCaption(workFocusVp),
   gymFocusCaption: pm.computeModeCaption(gymFocusVp),
   homeFocusCaption: pm.computeModeCaption(homeFocusVp),
-  tilesCount: tiles.length,
-  firstTileUrl: tiles[0] ? tiles[0].url : "",
-  allPinsInsideViewport: multiVp.points.every((p) => p.x >= 0 && p.x <= 520 && p.y >= 0 && p.y <= 180),
+  defaultTilesCount: defaultTiles.length,
+  cartoWithoutKeyTilesCount: cartoWithoutKeyTiles.length,
+  cartoWithKeyTilesCount: cartoWithKeyTiles.length,
+  firstKeyTileUrl: cartoWithKeyTiles[0] ? cartoWithKeyTiles[0].url : "",
+  cartoWithoutKeySafe: pm.isTileUrlSafe("https://basemaps.cartocdn.com/rastertiles/voyager/10/528/355.png"),
+  cartoWithKeySafe: pm.isTileUrlSafe("https://basemaps.cartocdn.com/rastertiles/voyager/10/528/355.png?api_key=abc"),
+  suspect403: pm.isSuspectTileResponse({ ok: false, status: 403 }),
+  suspectEmpty: pm.isSuspectTileResponse({ ok: true, status: 200, headers: { get: () => "image/png" } }, { size: 0 }),
+  suspectHtml: pm.isSuspectTileResponse({ ok: true, status: 200, headers: { get: () => "text/html" } }, { size: 512 }),
+  clusteredHasOverlap: hasOverlap,
+  clusteredAllInside: clusteredVp.points.every(
+    (p) =>
+      p.renderX - p.boxW / 2 >= 0 &&
+      p.renderX + p.boxW / 2 <= 520 &&
+      p.renderY - p.boxH / 2 >= 0 &&
+      p.renderY + p.boxH / 2 <= 180
+  ),
+  clusteredShiftedCount: clusteredVp.points.filter((p) => p.wasShifted).length,
+  allPinsInsideViewport: multiVp.points.every((p) => p.renderX >= 0 && p.renderX <= 520 && p.renderY >= 0 && p.renderY <= 180),
 }));
 """
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
@@ -446,8 +498,17 @@ console.log(JSON.stringify({
     assert out["gymFocusCaption"] == "Centré sur Salle de sport"
     assert out["homeFocusCaption"] == "Centré sur le domicile"
     assert 5 <= out["multiZoom"] <= 15
-    assert out["tilesCount"] >= 2
-    assert out["firstTileUrl"].startswith("https://basemaps.cartocdn.com/rastertiles/voyager/")
-    assert "tile.openstreetmap.org" not in out["firstTileUrl"]
+    assert out["defaultTilesCount"] == 0
+    assert out["cartoWithoutKeyTilesCount"] == 0
+    assert out["cartoWithKeyTilesCount"] >= 2
+    assert "api_key=user-test-key" in out["firstKeyTileUrl"]
+    assert out["cartoWithoutKeySafe"] is False
+    assert out["cartoWithKeySafe"] is True
+    assert out["suspect403"] is True
+    assert out["suspectEmpty"] is True
+    assert out["suspectHtml"] is True
+    assert out["clusteredHasOverlap"] is False
+    assert out["clusteredAllInside"] is True
+    assert out["clusteredShiftedCount"] >= 2
     assert out["allPinsInsideViewport"] is True
 
