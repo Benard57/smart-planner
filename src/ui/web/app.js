@@ -1708,6 +1708,16 @@
       openPlaceTaskInGapModal,
     });
     bindEvents();
+    if (SP.components && typeof SP.components.enhanceNumberInputs === "function") {
+      SP.components.enhanceNumberInputs(document);
+      const qmBody = $("quick-modal-body");
+      if (qmBody && typeof MutationObserver === "function") {
+        const numObserver = new MutationObserver(() => {
+          SP.components.enhanceNumberInputs(qmBody);
+        });
+        numObserver.observe(qmBody, { childList: true, subtree: true });
+      }
+    }
     renderTasksList();
     renderOverviewPanel();
     renderProposalsList();

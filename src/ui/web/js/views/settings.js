@@ -324,6 +324,9 @@
     } finally {
       state.isPopulatingSettings = false;
       setSettingsDirty(false);
+      if (sp.components && typeof sp.components.syncNumberSteppers === "function") {
+        sp.components.syncNumberSteppers();
+      }
     }
   }
 

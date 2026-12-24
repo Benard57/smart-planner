@@ -269,3 +269,41 @@ def test_search_places_disambiguates_pois_with_distance_and_handles_offline(tmp_
     assert off["data"]["suggestions"] == []
     assert "hors ligne" in off["data"]["error"].lower() or "manuelle" in off["data"]["error"].lower()
 
+
+def test_numeric_stepper_css_hides_native_spinners_and_js_step_logic_works() -> None:
+    """Les flèches natives WebKit/Gecko sont masquées et stepNumberValue borne correctement + Shift×5."""
+    import json
+    import shutil
+    import subprocess
+
+    css = Path("src/ui/web/styles.css").read_text(encoding="utf-8")
+    assert "::-webkit-inner-spin-button" in css
+    assert "::-webkit-outer-spin-button" in css
+    assert "-moz-appearance: textfield;" in css
+    assert ".sp-num-stepper" in css
+
+    if shutil.which("node") is None:
+        return
+
+    script = r"""
+const ui = require("./src/ui/web/js/ui/components.js");
+console.log(JSON.stringify({
+  inc: ui.stepNumberValue("30", 1, { min: 0, max: 180, step: 5 }),
+  dec: ui.stepNumberValue("30", -1, { min: 0, max: 180, step: 5 }),
+  shiftInc: ui.stepNumberValue("30", 1, { min: 0, max: 180, step: 5, shift: true }),
+  clampMin: ui.stepNumberValue("0", -1, { min: 0, max: 180, step: 5 }),
+  clampMax: ui.stepNumberValue("175", 1, { min: 0, max: 180, step: 5, shift: true }),
+  emptyStart: ui.stepNumberValue("", 1, { min: 5, max: 120, step: 5 }),
+}));
+"""
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    out = json.loads(res.stdout)
+    assert out == {
+        "inc": 35,
+        "dec": 25,
+        "shiftInc": 55,
+        "clampMin": 0,
+        "clampMax": 180,
+        "emptyStart": 5,
+    }
+

@@ -192,7 +192,7 @@
           </div>
           <div class="field">
             <label for="qm-mob-dur">Durée (min)</label>
-            <input type="number" id="qm-mob-dur" class="input" min="5" max="480" step="5" value="${escapeHtml(item.duration_minutes || "")}" placeholder="60" />
+            <input type="number" id="qm-mob-dur" class="input" min="5" max="480" step="5" data-unit="min" value="${escapeHtml(item.duration_minutes || "")}" placeholder="60" />
           </div>
         </div>
         <div class="quick-modal-row-2">
@@ -277,7 +277,7 @@
           </div>
           <div class="field">
             <label for="qm-task-dur">Durée (min)</label>
-            <input type="number" id="qm-task-dur" class="input" min="5" max="480" step="5" placeholder="Auto" />
+            <input type="number" id="qm-task-dur" class="input" min="5" max="480" step="5" data-unit="min" placeholder="Auto" />
           </div>
         </div>
         <div class="quick-modal-footer">
@@ -648,13 +648,13 @@
           </div>
           <div class="field">
             <label for="qm-rec-offset">Décalage (min)</label>
-            <input type="number" id="qm-rec-offset" class="input" min="0" max="240" step="5" value="30" />
+            <input type="number" id="qm-rec-offset" class="input" min="0" max="240" step="5" data-unit="min" value="30" />
           </div>
         </div>
         <div class="quick-modal-row-2">
           <div class="field">
             <label for="qm-rec-dur">Durée (min)</label>
-            <input type="number" id="qm-rec-dur" class="input" min="15" max="480" step="15" value="60" />
+            <input type="number" id="qm-rec-dur" class="input" min="15" max="480" step="15" data-unit="min" value="60" />
           </div>
           <div class="field">
             <label for="qm-rec-fallback">Repli si aucun cours</label>
@@ -719,7 +719,7 @@
         <div class="quick-modal-row-2">
           <div class="field">
             <label for="qm-appt-dur">Durée (min)</label>
-            <input type="number" id="qm-appt-dur" class="input" min="15" max="240" step="5" value="45" />
+            <input type="number" id="qm-appt-dur" class="input" min="15" max="240" step="5" data-unit="min" value="45" />
           </div>
           <div class="field">
             <label for="qm-appt-provider">Prestataire (optionnel)</label>

@@ -271,6 +271,7 @@
                     min="5"
                     max="1440"
                     step="5"
+                    data-unit="min"
                     placeholder="min"
                     title="Durée totale libre en minutes"
                   />
@@ -321,6 +322,7 @@
                     max="180"
                     step="5"
                     value="0"
+                    data-unit="min"
                     title="Marge minimale en minutes avant le prochain événement"
                   />
                 </div>
@@ -560,6 +562,7 @@
                       max="120"
                       step="5"
                       value="10"
+                      data-unit="min"
                       title="Durée en minutes"
                     />
                     <select id="routine-slot-select" class="input input-compact" title="Créneau de la journée">
@@ -765,6 +768,7 @@
                   min="1"
                   max="12"
                   value="2"
+                  data-unit="pers."
                   title="Nombre de portions"
                 />
                 <button class="btn btn-secondary" id="btn-add-meal" type="button">Ajouter plat</button>
@@ -889,9 +893,9 @@
                 <label for="appt-title-input">Intitulé du RDV</label>
                 <input type="text" id="appt-title-input" class="input" placeholder="Ex : RDV Épilation, Coiffeur, Dentiste..." />
               </div>
-              <div class="field" style="width: 120px;">
-                <label for="appt-duration-input">Durée (min)</label>
-                <input type="number" id="appt-duration-input" class="input" min="5" max="480" step="5" value="45" />
+              <div class="field" style="width: 144px;">
+                <label for="appt-duration-input">Durée</label>
+                <input type="number" id="appt-duration-input" class="input" min="5" max="480" step="5" value="45" data-unit="min" />
               </div>
               <button class="btn btn-primary" id="btn-add-appointment-req" type="button" style="align-self: end;" disabled title="Indique un intitulé de rendez-vous">+ Enregistrer la demande</button>
             </div>
@@ -912,12 +916,12 @@
 
                 <div class="appt-constraints-row">
                   <div class="task-opt-group">
-                    <label class="task-opt-label" for="appt-window-days">Fenêtre (jours)</label>
-                    <input type="number" id="appt-window-days" class="input input-compact" min="1" max="60" value="14" />
+                    <label class="task-opt-label" for="appt-window-days">Fenêtre</label>
+                    <input type="number" id="appt-window-days" class="input input-compact" min="1" max="60" value="14" data-unit="j" />
                   </div>
                   <div class="task-opt-group">
-                    <label class="task-opt-label" for="appt-min-gap">Marge après RDV (min)</label>
-                    <input type="number" id="appt-min-gap" class="input input-compact" min="0" max="360" step="15" value="60" />
+                    <label class="task-opt-label" for="appt-min-gap">Marge après RDV</label>
+                    <input type="number" id="appt-min-gap" class="input input-compact" min="0" max="360" step="15" value="60" data-unit="min" />
                   </div>
                   <div class="task-opt-group">
                     <label class="task-opt-label" for="appt-pref-start">Plage</label>
@@ -1057,8 +1061,8 @@
                   <select id="sel-sleep-end" class="input"></select>
                 </div>
                 <div class="field">
-                  <label for="input-morning-prep">Temps de préparation le matin (min)</label>
-                  <input type="number" id="input-morning-prep" class="input" min="0" max="180" step="5" value="30" />
+                  <label for="input-morning-prep">Temps de préparation le matin</label>
+                  <input type="number" id="input-morning-prep" class="input" min="0" max="180" step="5" value="30" data-unit="min" />
                 </div>
                 <div class="field">
                   <label for="sel-lunch-start">Déjeuner (début)</label>
@@ -1112,8 +1116,8 @@
                   <div class="readonly-info-pill" id="home-commute-pill">Selon le mode de trajet choisi</div>
                 </div>
                 <div class="field">
-                  <label for="input-course-grace">Tolérance d'arrivée cours (min)</label>
-                  <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" />
+                  <label for="input-course-grace">Tolérance d'arrivée cours</label>
+                  <input type="number" id="input-course-grace" class="input" min="0" max="30" step="1" value="5" data-unit="min" />
                 </div>
               </div>
 
@@ -1167,8 +1171,8 @@
                       <input type="text" id="input-dyn-title" class="input" placeholder="Ex : Cours particulier, Révision…" />
                     </div>
                     <div class="field">
-                      <label for="input-dyn-duration">Durée (min)</label>
-                      <input type="number" id="input-dyn-duration" class="input" min="15" max="480" step="15" value="60" />
+                      <label for="input-dyn-duration">Durée</label>
+                      <input type="number" id="input-dyn-duration" class="input" min="15" max="480" step="15" value="60" data-unit="min" />
                     </div>
                     <div class="field">
                       <label for="sel-dyn-anchor">Ancrage horaire</label>
@@ -1178,8 +1182,8 @@
                       </select>
                     </div>
                     <div class="field">
-                      <label for="input-dyn-offset">Décalage après dernier cours (min)</label>
-                      <input type="number" id="input-dyn-offset" class="input" min="0" max="240" step="5" value="30" />
+                      <label for="input-dyn-offset">Décalage après dernier cours</label>
+                      <input type="number" id="input-dyn-offset" class="input" min="0" max="240" step="5" value="30" data-unit="min" />
                     </div>
                     <div class="field">
                       <label for="input-dyn-fallback">Repli si aucun cours</label>
@@ -1235,6 +1239,7 @@
                     max="120"
                     step="5"
                     value="10"
+                    data-unit="min"
                     title="Durée en minutes"
                   />
                   <select id="settings-routine-slot" class="input input-compact settings-routine-slot" title="Créneau de la journée">
@@ -1691,7 +1696,7 @@
                       </div>
                       <div class="field">
                         <label for="input-ollama-timeout">Timeout local (sec)</label>
-                        <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" />
+                        <input type="number" id="input-ollama-timeout" class="input" min="5" max="120" step="5" value="20" data-unit="s" />
                       </div>
                     </div>
 
@@ -1855,8 +1860,8 @@
             </select>
           </div>
           <div class="field">
-            <label for="input-onboard-morning-prep">Préparation matin (min)</label>
-            <input type="number" id="input-onboard-morning-prep" class="input" min="0" max="180" step="5" value="30" />
+            <label for="input-onboard-morning-prep">Préparation matin</label>
+            <input type="number" id="input-onboard-morning-prep" class="input" min="0" max="180" step="5" value="30" data-unit="min" />
           </div>
         </div>
         <div class="quick-modal-actions" style="margin-top: 14px;">

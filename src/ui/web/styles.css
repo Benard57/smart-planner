@@ -418,16 +418,21 @@ textarea:disabled {
   color: var(--text-disabled);
 }
 
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  font-variant-numeric: tabular-nums;
+}
+
 input[type="date"],
 input[type="time"] {
   color-scheme: dark;
-}
-
-[data-theme="botanical-cream"] input[type="date"],
-[data-theme="botanical-cream"] input[type="time"],
-[data-theme="matcha-bone"] input[type="date"],
-[data-theme="matcha-bone"] input[type="time"] {
-  color-scheme: light;
 }
 
 [data-theme="botanical-cream"] input[type="date"],
@@ -5471,4 +5476,141 @@ select.input {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* ==================== CHAMPS NUMÉRIQUES DA (ZÉRO SPINNER NATIF BLANC) ==================== */
+.sp-num-stepper {
+  display: inline-flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 96px;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+
+.sp-num-stepper:focus-within {
+  border-color: var(--accent-hover);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.sp-num-stepper.is-disabled {
+  opacity: 0.55;
+  background-color: var(--bg-disabled);
+}
+
+.sp-num-stepper > input[type="number"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 7px 6px 7px 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sp-num-stepper > input[type="number"]:focus,
+.sp-num-stepper > input[type="number"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: none;
+}
+
+.sp-num-unit {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px 0 2px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.sp-num-controls {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+
+.sp-num-btn {
+  width: 28px;
+  min-height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background-color: var(--surface-subtle);
+  color: var(--text-secondary);
+  padding: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 130ms var(--ease-out), color 130ms var(--ease-out), transform 100ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sp-num-btn:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+    border-left-color: var(--border-strong);
+  }
+}
+
+.sp-num-btn:active:not(:disabled) {
+  transform: scale(0.92);
+  background-color: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.sp-num-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sp-num-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+  background-color: transparent;
+}
+
+.sp-num-btn svg {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+
+.sp-num-stepper.is-compact {
+  width: auto;
+  min-width: 104px;
+  height: 32px;
+}
+
+.sp-num-stepper.is-compact > input[type="number"] {
+  padding: 4px 4px 4px 8px;
+  font-size: 0.86rem;
+  width: 44px;
+}
+
+.sp-num-stepper.is-compact .sp-num-btn {
+  width: 24px;
+}
+
+.sp-num-stepper.is-compact .sp-num-unit {
+  font-size: 0.74rem;
+  padding-right: 5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-num-btn:active:not(:disabled) {
+    transform: none;
+  }
 }

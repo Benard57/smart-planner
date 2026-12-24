@@ -174,6 +174,214 @@
     });
   }
 
+  /**
+   * Calcule la prochaine valeur bornée d'un champ numérique (utilisé par le stepper DA et le clavier).
+   */
+  function stepNumberValue(rawValue, direction, opts = {}) {
+    const dir = direction < 0 ? -1 : 1;
+    const baseStep = Number(opts.step);
+    const step = Number.isFinite(baseStep) && baseStep > 0 ? baseStep : 1;
+    const effectiveStep = opts.shift ? step * 5 : step;
+    const min = opts.min !== undefined && opts.min !== "" && opts.min !== null ? Number(opts.min) : -Infinity;
+    const max = opts.max !== undefined && opts.max !== "" && opts.max !== null ? Number(opts.max) : Infinity;
+
+    const str = String(rawValue ?? "").trim();
+    let current = str === "" ? NaN : Number(str);
+    if (!Number.isFinite(current)) {
+      if (Number.isFinite(min)) {
+        current = dir > 0 ? min : min;
+      } else {
+        current = 0;
+      }
+      return Math.min(max, Math.max(min, current));
+    }
+
+    const nextRaw = current + dir * effectiveStep;
+    const clamped = Math.min(max, Math.max(min, nextRaw));
+    // Évite les artefacts flottants (ex: 0.30000000000000004)
+    const decimals = String(effectiveStep).includes(".")
+      ? String(effectiveStep).split(".")[1].length
+      : 0;
+    return decimals > 0 ? Number(clamped.toFixed(decimals)) : Math.round(clamped);
+  }
+
+  function _syncSingleNumberStepper(inputEl) {
+    if (!inputEl || !inputEl.parentElement) return;
+    const wrap = inputEl.parentElement;
+    if (!wrap.classList.contains("sp-num-stepper")) return;
+    const decBtn = wrap.querySelector('[data-sp-step="-1"]');
+    const incBtn = wrap.querySelector('[data-sp-step="1"]');
+    const disabled = Boolean(inputEl.disabled || inputEl.readOnly);
+    wrap.classList.toggle("is-disabled", disabled);
+
+    const min = inputEl.min !== "" ? Number(inputEl.min) : -Infinity;
+    const max = inputEl.max !== "" ? Number(inputEl.max) : Infinity;
+    const val = inputEl.value.trim() === "" ? NaN : Number(inputEl.value);
+
+    if (decBtn) {
+      decBtn.disabled = disabled || (Number.isFinite(val) && val <= min);
+    }
+    if (incBtn) {
+      incBtn.disabled = disabled || (Number.isFinite(val) && val >= max);
+    }
+  }
+
+  function syncNumberSteppers(rootEl = null) {
+    const scope = rootEl || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") return;
+    scope.querySelectorAll('input[type="number"][data-sp-num-enhanced="1"]').forEach(_syncSingleNumberStepper);
+  }
+
+  function _attachHoldRepeat(btn, onTrigger) {
+    let delayTimer = null;
+    let repeatTimer = null;
+    const clearTimers = () => {
+      if (delayTimer) {
+        clearTimeout(delayTimer);
+        delayTimer = null;
+      }
+      if (repeatTimer) {
+        clearInterval(repeatTimer);
+        repeatTimer = null;
+      }
+    };
+    btn.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || btn.disabled) return;
+      ev.preventDefault();
+      onTrigger(ev.shiftKey);
+      clearTimers();
+      delayTimer = setTimeout(() => {
+        repeatTimer = setInterval(() => {
+          if (btn.disabled) {
+            clearTimers();
+            return;
+          }
+          onTrigger(false);
+        }, 80);
+      }, 380);
+    });
+    ["pointerup", "pointerleave", "pointercancel", "blur"].forEach((evtName) => {
+      btn.addEventListener(evtName, clearTimers);
+    });
+  }
+
+  /**
+   * Transforme progressivement chaque `<input type="number">` en stepper sur mesure intégré à la DA.
+   * Conserve l'élément `<input>` original (même `id`, listeners, validation) sans flèches natives blanches.
+   */
+  function enhanceNumberInputs(rootEl = null) {
+    const scope = rootEl || (typeof document !== "undefined" ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== "function") return 0;
+
+    const inputs = scope.querySelectorAll('input[type="number"]:not([data-sp-num-enhanced="1"])');
+    let count = 0;
+
+    inputs.forEach((inp) => {
+      if (!inp.parentElement) return;
+      inp.dataset.spNumEnhanced = "1";
+      if (!inp.getAttribute("inputmode")) {
+        inp.setAttribute("inputmode", "numeric");
+      }
+
+      const wrap = document.createElement("div");
+      wrap.className = "sp-num-stepper";
+      if (inp.classList.contains("input-compact")) {
+        wrap.classList.add("is-compact");
+      }
+      if (inp.classList.contains("settings-routine-dur")) {
+        wrap.classList.add("settings-routine-dur");
+      }
+
+      inp.parentElement.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+
+      const unit = (inp.dataset.unit || "").trim();
+      if (unit) {
+        const unitSpan = document.createElement("span");
+        unitSpan.className = "sp-num-unit";
+        unitSpan.textContent = unit;
+        unitSpan.setAttribute("aria-hidden", "true");
+        wrap.appendChild(unitSpan);
+      }
+
+      const controls = document.createElement("div");
+      controls.className = "sp-num-controls";
+
+      const decBtn = document.createElement("button");
+      decBtn.type = "button";
+      decBtn.className = "sp-num-btn";
+      decBtn.dataset.spStep = "-1";
+      decBtn.tabIndex = -1;
+      decBtn.setAttribute("aria-label", "Diminuer");
+      decBtn.title = "Diminuer (Shift pour ×5)";
+      decBtn.innerHTML =
+        '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 6h7"/></svg>';
+
+      const incBtn = document.createElement("button");
+      incBtn.type = "button";
+      incBtn.className = "sp-num-btn";
+      incBtn.dataset.spStep = "1";
+      incBtn.tabIndex = -1;
+      incBtn.setAttribute("aria-label", "Augmenter");
+      incBtn.title = "Augmenter (Shift pour ×5)";
+      incBtn.innerHTML =
+        '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 2.5v7M2.5 6h7"/></svg>';
+
+      controls.appendChild(decBtn);
+      controls.appendChild(incBtn);
+      wrap.appendChild(controls);
+
+      const applyStep = (dir, shiftKey = false) => {
+        if (inp.disabled || inp.readOnly) return;
+        const nextVal = stepNumberValue(inp.value, dir, {
+          min: inp.min,
+          max: inp.max,
+          step: inp.step,
+          shift: shiftKey,
+        });
+        const strVal = String(nextVal);
+        if (inp.value !== strVal) {
+          inp.value = strVal;
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        _syncSingleNumberStepper(inp);
+      };
+
+      _attachHoldRepeat(decBtn, (shiftKey) => applyStep(-1, shiftKey));
+      _attachHoldRepeat(incBtn, (shiftKey) => applyStep(1, shiftKey));
+
+      // Navigation clavier fluide : Flèches Haut/Bas (+ Shift pour pas ×5) sans animation superflue
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          applyStep(1, ev.shiftKey);
+        } else if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          applyStep(-1, ev.shiftKey);
+        }
+      });
+
+      // Empêche le scroll accidentel de modifier un champ numérique au survol/focus
+      inp.addEventListener(
+        "wheel",
+        (ev) => {
+          if (document.activeElement === inp) {
+            ev.preventDefault();
+          }
+        },
+        { passive: false }
+      );
+
+      inp.addEventListener("input", () => _syncSingleNumberStepper(inp));
+      inp.addEventListener("change", () => _syncSingleNumberStepper(inp));
+      _syncSingleNumberStepper(inp);
+      count += 1;
+    });
+
+    return count;
+  }
+
   const componentsModule = {
     prefersReducedMotion,
     showToast,
@@ -182,6 +390,9 @@
     syncDeadlinePillElement,
     renderEmptyState,
     applyThemeAndColors,
+    stepNumberValue,
+    enhanceNumberInputs,
+    syncNumberSteppers,
   };
 
   sp.components = componentsModule;

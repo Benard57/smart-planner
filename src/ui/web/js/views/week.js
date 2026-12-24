@@ -621,7 +621,7 @@
         </div>
         <div class="field">
           <label for="qm-ev-dur">Durée (min)</label>
-          <input type="number" id="qm-ev-dur" class="input" min="10" max="480" step="5" value="${escapeHtml(initialDur)}" />
+          <input type="number" id="qm-ev-dur" class="input" min="10" max="480" step="5" data-unit="min" value="${escapeHtml(initialDur)}" />
         </div>
       </div>
       <div class="quick-modal-row-2" style="margin-top: 8px;">
@@ -1162,7 +1162,7 @@
         </div>
         <div class="field">
           <label for="qm-place-dur">Durée (min)</label>
-          <input type="number" id="qm-place-dur" class="input" min="10" max="480" step="5" value="${escapeHtml(defaultDur)}" />
+          <input type="number" id="qm-place-dur" class="input" min="10" max="480" step="5" data-unit="min" value="${escapeHtml(defaultDur)}" />
         </div>
       </div>
       <div class="btn-group" style="margin-top:8px; flex-wrap:wrap;" id="qm-place-dur-presets">

@@ -377,6 +377,9 @@
     if (closeBtn) closeBtn.classList.toggle("hidden", !allowClose);
     renderProfilePickerModal();
     bd.classList.remove("hidden");
+    if (uiMod && typeof uiMod.syncNumberSteppers === "function") {
+      uiMod.syncNumberSteppers(bd);
+    }
     if (_modalMode !== "picker" && $("input-onboard-firstname")) {
       $("input-onboard-firstname").focus();
     }
