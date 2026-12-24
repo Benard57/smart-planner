@@ -119,3 +119,153 @@ def test_release_logging_handlers_for_dir_returns_zero_when_unrelated(tmp_path: 
         assert release_logging_handlers_for_dir(other) == 0
     finally:
         _reset_smartplanner_logger()
+
+
+def test_place_location_verification_status_and_no_silent_guessing(tmp_path: Path) -> None:
+    """Un lieu saisi à la main ou sans coordonnées n'est jamais rattaché silencieusement."""
+    from src.models import PlaceLocation
+
+    empty_place = PlaceLocation()
+    assert empty_place.status == "empty"
+    assert empty_place.is_verified is False
+
+    unverified = PlaceLocation(address="Université de Lorraine")
+    assert unverified.status == "unverified"
+    assert unverified.is_verified is False
+
+    # Impossible d'être "verified" sans lat/lon
+    forced_without_coords = PlaceLocation(address="Basic-Fit", status="verified")
+    assert forced_without_coords.status == "unverified"
+    assert forced_without_coords.is_verified is False
+
+    manual = PlaceLocation(address="12 Impasse Privée, Metz", status="manual", source="manual")
+    assert manual.status == "manual"
+    assert manual.is_verified is False
+
+    verified = PlaceLocation(
+        label="Basic-Fit Pont-à-Mousson",
+        address="Zone Commerciale, 54700 Pont-à-Mousson",
+        city="Pont-à-Mousson",
+        postcode="54700",
+        lat=48.9032,
+        lon=6.0541,
+        source="photon",
+    )
+    assert verified.status == "verified"
+    assert verified.is_verified is True
+
+    # Création de profil avec lieux explicites (1 vérifié, 1 manuel, 1 non vérifié) : zéro appel réseau silencieux
+    bridge = SmartPlannerBridge(data_dir=tmp_path)
+    with patch("src.ui.bridge.resolve_local_transport", side_effect=AssertionError("ne doit pas géocoder en silence")):
+        res = bridge.create_profile(
+            {
+                "name": "Léa",
+                "places": {
+                    "home": {
+                        "address": "10 Rue Victor Hugo, 54700 Pont-à-Mousson",
+                        "city": "Pont-à-Mousson",
+                        "postcode": "54700",
+                        "lat": 48.9041,
+                        "lon": 6.0539,
+                        "status": "verified",
+                        "source": "ban",
+                    },
+                    "work_or_school": {
+                        "label": "Université de Lorraine — Campus Sciences",
+                        "address": "Boulevard des Aiguillettes, 54500 Vandœuvre-lès-Nancy",
+                        "city": "Vandœuvre-lès-Nancy",
+                        "postcode": "54500",
+                        "lat": 48.6652,
+                        "lon": 6.1597,
+                        "status": "verified",
+                        "source": "photon",
+                    },
+                    "gym": {
+                        "address": "Basic-Fit Pont-à-Mousson",
+                        "status": "manual",
+                        "source": "manual",
+                    },
+                },
+                "commute_mode": "car",
+            }
+        )
+    assert res["ok"] is True
+    places = res["data"]["config"]["places"]
+    assert places["home"]["status"] == "verified"
+    assert places["home"]["lat"] == pytest.approx(48.9041)
+    assert places["work_or_school"]["status"] == "verified"
+    assert places["work_or_school"]["lat"] == pytest.approx(48.6652)
+    assert places["gym"]["status"] == "manual"
+    assert places["gym"]["lat"] is None
+
+
+def test_search_places_disambiguates_pois_with_distance_and_handles_offline(tmp_path: Path) -> None:
+    """search_places retourne plusieurs propositions claires (avec distance au domicile) et gère le hors-ligne."""
+    import requests as _req
+    from unittest.mock import MagicMock
+
+    photon_payload = {
+        "features": [
+            {
+                "geometry": {"coordinates": [6.1597, 48.6652]},
+                "properties": {
+                    "osm_id": 101,
+                    "name": "Université de Lorraine - Campus Sciences",
+                    "street": "Boulevard des Aiguillettes",
+                    "postcode": "54500",
+                    "city": "Vandœuvre-lès-Nancy",
+                    "state": "Grand Est",
+                    "country": "France",
+                    "osm_key": "amenity",
+                    "osm_value": "university",
+                },
+            },
+            {
+                "geometry": {"coordinates": [6.2289, 49.1095]},
+                "properties": {
+                    "osm_id": 102,
+                    "name": "Université de Lorraine - Campus Bridoux",
+                    "street": "Rue du Général Delestraint",
+                    "postcode": "57070",
+                    "city": "Metz",
+                    "state": "Grand Est",
+                    "country": "France",
+                    "osm_key": "amenity",
+                    "osm_value": "university",
+                },
+            },
+        ]
+    }
+    ban_empty = {"features": []}
+
+    def fake_get(url: str, **_kwargs):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        if "photon.komoot.io" in url:
+            resp.json.return_value = photon_payload
+        else:
+            resp.json.return_value = ban_empty
+        return resp
+
+    bridge = SmartPlannerBridge(data_dir=tmp_path)
+    with patch("src.services.location_transport_service.requests.get", side_effect=fake_get):
+        res = bridge.search_places("Université de Lorraine", "work_or_school", 48.9041, 6.0539)
+
+    assert res["ok"] is True
+    data = res["data"]
+    assert data["offline"] is False
+    assert data["ambiguous"] is True
+    assert len(data["suggestions"]) == 2
+    assert data["suggestions"][0]["city"] == "Vandœuvre-lès-Nancy"
+    assert data["suggestions"][1]["city"] == "Metz"
+    assert data["suggestions"][0]["distance_km"] is not None
+    assert data["suggestions"][0]["category"] == "Université / Campus"
+
+    # Mode hors ligne -> flag offline=True + message guidé sans crash
+    with patch("src.services.location_transport_service.requests.get", side_effect=_req.ConnectionError("offline")):
+        off = bridge.search_places("Basic-Fit Pont-à-Mousson", "gym")
+    assert off["ok"] is True
+    assert off["data"]["offline"] is True
+    assert off["data"]["suggestions"] == []
+    assert "hors ligne" in off["data"]["error"].lower() or "manuelle" in off["data"]["error"].lower()
+

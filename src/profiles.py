@@ -94,6 +94,40 @@ def build_profile_config(
     )
 
 
+def _coerce_place_location(
+    raw_place: PlaceLocation | dict[str, Any] | None,
+    *,
+    fallback_address: str = "",
+    fallback_city: str = "",
+    fallback_postcode: str = "",
+    fallback_lat: float | None = None,
+    fallback_lon: float | None = None,
+) -> PlaceLocation:
+    """Construit un `PlaceLocation` cohérent à partir d'un objet structuré ou de champs plats."""
+    if isinstance(raw_place, PlaceLocation):
+        return raw_place
+    if isinstance(raw_place, dict):
+        merged = dict(raw_place)
+        if not merged.get("address") and fallback_address:
+            merged["address"] = fallback_address
+        if not merged.get("city") and fallback_city:
+            merged["city"] = fallback_city
+        if not merged.get("postcode") and fallback_postcode:
+            merged["postcode"] = fallback_postcode
+        if merged.get("lat") is None and fallback_lat is not None and merged.get("status") != "manual":
+            merged["lat"] = fallback_lat
+        if merged.get("lon") is None and fallback_lon is not None and merged.get("status") != "manual":
+            merged["lon"] = fallback_lon
+        return PlaceLocation.model_validate(merged)
+    return PlaceLocation(
+        address=str(fallback_address or "").strip(),
+        city=str(fallback_city or "").strip(),
+        postcode=str(fallback_postcode or "").strip(),
+        lat=fallback_lat,
+        lon=fallback_lon,
+    )
+
+
 def create_profile_on_disk(
     name: str,
     *,
@@ -103,6 +137,9 @@ def create_profile_on_disk(
     postcode: str = "",
     school_or_workplace: str = "",
     gym_address: str = "",
+    home_place: PlaceLocation | dict[str, Any] | None = None,
+    work_or_school_place: PlaceLocation | dict[str, Any] | None = None,
+    gym_place: PlaceLocation | dict[str, Any] | None = None,
     commute_mode: str = "transit",
     sleep_start: str = "23:30",
     sleep_end: str = "07:30",
@@ -144,17 +181,35 @@ def create_profile_on_disk(
     resolved_prep = max(0, min(180, int(morning_prep_minutes)))
     clean_addr = str(address or "").strip()
     clean_city = str(city or "").strip()
+    clean_postcode = str(postcode or "").strip()
     clean_school = str(school_or_workplace or "").strip()
     clean_gym = str(gym_address or "").strip()
 
+    resolved_home = _coerce_place_location(
+        home_place,
+        fallback_address=clean_addr,
+        fallback_city=clean_city,
+        fallback_postcode=clean_postcode,
+        fallback_lat=home_lat,
+        fallback_lon=home_lon,
+    )
+    resolved_work = _coerce_place_location(
+        work_or_school_place,
+        fallback_address=clean_school,
+    )
+    resolved_gym = _coerce_place_location(
+        gym_place,
+        fallback_address=clean_gym,
+    )
+
     transport_kwargs: dict[str, Any] = {
-        "home_address": clean_addr,
-        "home_city": clean_city,
-        "home_postcode": str(postcode or "").strip(),
+        "home_address": resolved_home.address or clean_addr,
+        "home_city": resolved_home.city or clean_city,
+        "home_postcode": resolved_home.postcode or clean_postcode,
         "commute_mode": valid_mode,
         "campus_pack": campus_pack if campus_pack in ("auto", "insa_hdf_valenciennes", "none") else "auto",
-        "home_lat": home_lat,
-        "home_lon": home_lon,
+        "home_lat": resolved_home.lat,
+        "home_lon": resolved_home.lon,
         "nearby_stops": list(nearby_stops or []),
         "nearest_tram_stop": str(nearest_tram_stop or "").strip(),
         "transport_provider": str(transport_provider or "").strip(),
@@ -165,11 +220,11 @@ def create_profile_on_disk(
     cfg = AppConfig(
         profile_id=slug,
         profile_label=clean_name,
-        school_or_workplace=clean_school,
+        school_or_workplace=resolved_work.display or clean_school,
         places=ProfilePlaces(
-            home=PlaceLocation(address=clean_addr, city=clean_city, lat=home_lat, lon=home_lon),
-            work_or_school=PlaceLocation(address=clean_school),
-            gym=PlaceLocation(address=clean_gym),
+            home=resolved_home,
+            work_or_school=resolved_work,
+            gym=resolved_gym,
         ),
         onboarding_completed=True,
         ui_theme=DEFAULT_UI_THEME,

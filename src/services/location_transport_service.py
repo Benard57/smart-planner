@@ -34,6 +34,8 @@ from src.version import APP_VERSION
 logger = logging.getLogger("smartplanner.location_transport")
 
 BAN_SEARCH_URL = "https://api-adresse.data.gouv.fr/search/"
+PHOTON_SEARCH_URL = "https://photon.komoot.io/api/"
+NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_INTERPRETER_URL = "https://overpass-api.de/api/interpreter"
 TRANSPORT_DATA_GOUV_DATASETS_URL = "https://transport.data.gouv.fr/api/datasets"
 DEFAULT_CAMPUS_PACK_ID = "insa_hdf_valenciennes"
@@ -93,6 +95,25 @@ class GeocodedAddress(BaseModel):
     score: float = 0.0
 
 
+class PlaceSuggestion(BaseModel):
+    """Proposition de lieu structurée et désambiguïsée (adresse BAN ou établissement OSM/Photon)."""
+
+    id: str = ""
+    name: str = ""
+    label: str
+    secondary_label: str = ""
+    address: str = ""
+    city: str = ""
+    postcode: str = ""
+    context: str = ""
+    lat: float
+    lon: float
+    source: Literal["ban", "photon", "nominatim"] = "ban"
+    category: str = "Adresse"
+    score: float = 0.0
+    distance_km: float | None = None
+
+
 class NearbyStop(BaseModel):
     """Arrêt de transport en commun détecté autour des coordonnées utilisateur."""
 
@@ -140,17 +161,62 @@ def search_addresses_ban(
     query: str,
     *,
     limit: int = 5,
+    near_lat: float | None = None,
+    near_lon: float | None = None,
     timeout: float = 6.0,
 ) -> list[GeocodedAddress]:
     """Auto-complétion d'adresses françaises via l'API publique BAN (`api-adresse.data.gouv.fr`)."""
+    suggestions, _ok = _search_places_ban_with_status(
+        query,
+        limit=limit,
+        near_lat=near_lat,
+        near_lon=near_lon,
+        timeout=timeout,
+    )
+    return [
+        GeocodedAddress(
+            label=s.label,
+            lat=s.lat,
+            lon=s.lon,
+            city=s.city,
+            postcode=s.postcode,
+            score=s.score,
+        )
+        for s in suggestions
+    ]
+
+
+def _ban_type_label(raw_type: str) -> str:
+    mapping = {
+        "housenumber": "Adresse",
+        "street": "Rue",
+        "locality": "Lieu-dit",
+        "municipality": "Commune",
+    }
+    return mapping.get(str(raw_type or "").strip().lower(), "Adresse")
+
+
+def _search_places_ban_with_status(
+    query: str,
+    *,
+    limit: int = 5,
+    near_lat: float | None = None,
+    near_lon: float | None = None,
+    timeout: float = 5.5,
+) -> tuple[list[PlaceSuggestion], bool]:
+    """Recherche d'adresses françaises via BAN avec statut réseau `(suggestions, ok)`."""
     cleaned = str(query or "").strip()
     if len(cleaned) < 3:
-        return []
+        return [], True
     safe_limit = max(1, min(10, int(limit)))
+    params: dict[str, Any] = {"q": cleaned, "limit": safe_limit}
+    if near_lat is not None and near_lon is not None:
+        params["lat"] = round(float(near_lat), 6)
+        params["lon"] = round(float(near_lon), 6)
     try:
         resp = requests.get(
             BAN_SEARCH_URL,
-            params={"q": cleaned, "limit": safe_limit},
+            params=params,
             headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
             timeout=timeout,
         )
@@ -158,14 +224,14 @@ def search_addresses_ban(
         payload = resp.json()
     except (requests.RequestException, ValueError) as exc:
         logger.warning("Auto-complétion BAN indisponible : %s", exc)
-        return []
+        return [], False
 
     features = payload.get("features") if isinstance(payload, dict) else None
     if not isinstance(features, list):
-        return []
+        return [], True
 
-    results: list[GeocodedAddress] = []
-    for feat in features:
+    results: list[PlaceSuggestion] = []
+    for idx, feat in enumerate(features):
         if not isinstance(feat, dict):
             continue
         geom = feat.get("geometry") or {}
@@ -173,17 +239,385 @@ def search_addresses_ban(
         props = feat.get("properties") or {}
         if not isinstance(coords, list) or len(coords) < 2:
             continue
+        label = str(props.get("label") or "").strip()
+        if not label:
+            continue
+        lat = round(float(coords[1]), 6)
+        lon = round(float(coords[0]), 6)
+        city = str(props.get("city") or "").strip()
+        postcode = str(props.get("postcode") or "").strip()
+        context = str(props.get("context") or "").strip()
+        name = str(props.get("name") or label).strip()
+        secondary_parts = [p for p in (" ".join(x for x in (postcode, city) if x).strip(), context) if p]
+        secondary = " · ".join(secondary_parts)
         results.append(
-            GeocodedAddress(
-                label=str(props.get("label") or "").strip(),
-                lat=round(float(coords[1]), 6),
-                lon=round(float(coords[0]), 6),
-                city=str(props.get("city") or "").strip(),
-                postcode=str(props.get("postcode") or "").strip(),
+            PlaceSuggestion(
+                id=str(props.get("id") or f"ban-{idx}-{lat:.4f}-{lon:.4f}"),
+                name=name,
+                label=label,
+                secondary_label=secondary,
+                address=label,
+                city=city,
+                postcode=postcode,
+                context=context,
+                lat=lat,
+                lon=lon,
+                source="ban",
+                category=_ban_type_label(str(props.get("type") or "")),
                 score=round(float(props.get("score") or 0.0), 3),
             )
         )
-    return [r for r in results if r.label]
+    return results, True
+
+
+def _photon_category_label(osm_key: str, osm_value: str) -> str:
+    key = str(osm_key or "").strip().lower()
+    val = str(osm_value or "").strip().lower()
+    if val in ("university", "college"):
+        return "Université / Campus"
+    if val in ("school", "kindergarten", "language_school"):
+        return "École / Lycée"
+    if val in ("fitness_centre", "sports_centre", "swimming_pool", "stadium", "pitch"):
+        return "Salle de sport"
+    if key == "office" or val in ("company", "industrial", "commercial"):
+        return "Travail / Entreprise"
+    if key == "amenity":
+        return "Établissement"
+    if key == "leisure" or key == "sport":
+        return "Sport / Loisir"
+    if val in ("city", "town", "village", "municipality"):
+        return "Commune"
+    if key == "highway":
+        return "Rue"
+    return "Lieu"
+
+
+def search_places_photon(
+    query: str,
+    *,
+    limit: int = 6,
+    near_lat: float | None = None,
+    near_lon: float | None = None,
+    timeout: float = 5.0,
+) -> tuple[list[PlaceSuggestion], bool]:
+    """Recherche de lieux & établissements (POI + adresses) via Photon (OpenStreetMap)."""
+    cleaned = str(query or "").strip()
+    if len(cleaned) < 3:
+        return [], True
+    safe_limit = max(1, min(10, int(limit)))
+    params: dict[str, Any] = {"q": cleaned, "limit": safe_limit, "lang": "fr"}
+    if near_lat is not None and near_lon is not None:
+        params["lat"] = round(float(near_lat), 6)
+        params["lon"] = round(float(near_lon), 6)
+
+    try:
+        resp = requests.get(
+            PHOTON_SEARCH_URL,
+            params=params,
+            headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Recherche Photon indisponible : %s", exc)
+        return [], False
+
+    features = payload.get("features") if isinstance(payload, dict) else None
+    if not isinstance(features, list):
+        return [], True
+
+    results: list[PlaceSuggestion] = []
+    for idx, feat in enumerate(features):
+        if not isinstance(feat, dict):
+            continue
+        geom = feat.get("geometry") or {}
+        coords = geom.get("coordinates") or []
+        props = feat.get("properties") or {}
+        if not isinstance(coords, list) or len(coords) < 2:
+            continue
+        lat = round(float(coords[1]), 6)
+        lon = round(float(coords[0]), 6)
+        name = str(props.get("name") or "").strip()
+        housenumber = str(props.get("housenumber") or "").strip()
+        street = str(props.get("street") or "").strip()
+        postcode = str(props.get("postcode") or "").strip()
+        city = str(props.get("city") or props.get("town") or props.get("village") or props.get("locality") or "").strip()
+        state = str(props.get("state") or props.get("county") or "").strip()
+        country = str(props.get("country") or "").strip()
+
+        street_part = " ".join(p for p in (housenumber, street) if p).strip()
+        city_part = " ".join(p for p in (postcode, city) if p).strip()
+        addr_parts = [p for p in (street_part, city_part) if p]
+        address = ", ".join(addr_parts) if addr_parts else (name or city or state)
+        if not address and not name:
+            continue
+
+        primary_name = name or street_part or city_part or address
+        if name and address and normalize_place_text(name) not in normalize_place_text(address):
+            full_label = f"{name}, {address}"
+        else:
+            full_label = address or primary_name
+
+        sec_parts: list[str] = []
+        if street_part and normalize_place_text(street_part) != normalize_place_text(primary_name):
+            sec_parts.append(street_part)
+        if city_part and normalize_place_text(city_part) != normalize_place_text(primary_name):
+            sec_parts.append(city_part)
+        if state and normalize_place_text(state) not in normalize_place_text(" ".join(sec_parts)):
+            sec_parts.append(state)
+        if country and normalize_place_text(country) != "france":
+            sec_parts.append(country)
+        secondary_label = " · ".join(sec_parts)
+
+        osm_id = props.get("osm_id")
+        results.append(
+            PlaceSuggestion(
+                id=f"photon-{osm_id or idx}-{lat:.4f}-{lon:.4f}",
+                name=primary_name,
+                label=full_label,
+                secondary_label=secondary_label,
+                address=address,
+                city=city,
+                postcode=postcode,
+                context=state,
+                lat=lat,
+                lon=lon,
+                source="photon",
+                category=_photon_category_label(
+                    str(props.get("osm_key") or ""),
+                    str(props.get("osm_value") or ""),
+                ),
+                score=0.75,
+            )
+        )
+    return results, True
+
+
+def search_places_nominatim(
+    query: str,
+    *,
+    limit: int = 5,
+    near_lat: float | None = None,
+    near_lon: float | None = None,
+    timeout: float = 5.0,
+) -> tuple[list[PlaceSuggestion], bool]:
+    """Repli OpenStreetMap Nominatim lorsque Photon est indisponible ou sans résultat."""
+    cleaned = str(query or "").strip()
+    if len(cleaned) < 3:
+        return [], True
+    safe_limit = max(1, min(8, int(limit)))
+    params: dict[str, Any] = {
+        "q": cleaned,
+        "format": "jsonv2",
+        "addressdetails": 1,
+        "limit": safe_limit,
+        "accept-language": "fr",
+    }
+    if near_lat is not None and near_lon is not None:
+        # Viewbox souple (~40 km) sans borner strictement (`bounded=0`)
+        delta = 0.35
+        params["viewbox"] = f"{near_lon - delta:.4f},{near_lat + delta:.4f},{near_lon + delta:.4f},{near_lat - delta:.4f}"
+
+    try:
+        resp = requests.get(
+            NOMINATIM_SEARCH_URL,
+            params=params,
+            headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Recherche Nominatim indisponible : %s", exc)
+        return [], False
+
+    if not isinstance(payload, list):
+        return [], True
+
+    results: list[PlaceSuggestion] = []
+    for idx, item in enumerate(payload):
+        if not isinstance(item, dict):
+            continue
+        try:
+            lat = round(float(item["lat"]), 6)
+            lon = round(float(item["lon"]), 6)
+        except (KeyError, TypeError, ValueError):
+            continue
+        addr_obj = item.get("address") if isinstance(item.get("address"), dict) else {}
+        name = str(item.get("name") or "").strip()
+        road = str(addr_obj.get("road") or addr_obj.get("pedestrian") or "").strip()
+        house = str(addr_obj.get("house_number") or "").strip()
+        postcode = str(addr_obj.get("postcode") or "").strip()
+        city = str(
+            addr_obj.get("city")
+            or addr_obj.get("town")
+            or addr_obj.get("village")
+            or addr_obj.get("municipality")
+            or ""
+        ).strip()
+        state = str(addr_obj.get("state") or addr_obj.get("county") or "").strip()
+        display_name = str(item.get("display_name") or "").strip()
+
+        street_part = " ".join(p for p in (house, road) if p).strip()
+        city_part = " ".join(p for p in (postcode, city) if p).strip()
+        addr_parts = [p for p in (street_part, city_part) if p]
+        address = ", ".join(addr_parts) if addr_parts else display_name
+        primary_name = name or street_part or city_part or display_name
+        if not primary_name:
+            continue
+        full_label = (
+            f"{name}, {address}"
+            if (name and address and normalize_place_text(name) not in normalize_place_text(address))
+            else (address or primary_name)
+        )
+        sec_parts = [p for p in (street_part, city_part, state) if p and normalize_place_text(p) != normalize_place_text(primary_name)]
+        results.append(
+            PlaceSuggestion(
+                id=f"nom-{item.get('place_id') or idx}",
+                name=primary_name,
+                label=full_label,
+                secondary_label=" · ".join(sec_parts),
+                address=address,
+                city=city,
+                postcode=postcode,
+                context=state,
+                lat=lat,
+                lon=lon,
+                source="nominatim",
+                category=_photon_category_label(
+                    str(item.get("category") or item.get("class") or ""),
+                    str(item.get("type") or ""),
+                ),
+                score=round(float(item.get("importance") or 0.5), 3),
+            )
+        )
+    return results, True
+
+
+def _deduplicate_place_suggestions(
+    candidates: list[PlaceSuggestion],
+    *,
+    near_lat: float | None = None,
+    near_lon: float | None = None,
+    limit: int = 6,
+) -> list[PlaceSuggestion]:
+    """Déduplique les propositions redondantes (< 100 m & libellé proche) et enrichit la distance au domicile."""
+    kept: list[PlaceSuggestion] = []
+    for item in candidates:
+        norm_key = normalize_place_text(f"{item.name} {item.city}")
+        duplicate = False
+        for existing in kept:
+            dist_m = haversine_meters(item.lat, item.lon, existing.lat, existing.lon)
+            if dist_m < 90.0 and (
+                norm_key == normalize_place_text(f"{existing.name} {existing.city}")
+                or normalize_place_text(item.address) == normalize_place_text(existing.address)
+            ):
+                duplicate = True
+                break
+        if duplicate:
+            continue
+        if near_lat is not None and near_lon is not None:
+            dist_km = round(haversine_meters(near_lat, near_lon, item.lat, item.lon) / 1000.0, 1)
+            item = item.model_copy(update={"distance_km": dist_km})
+        kept.append(item)
+        if len(kept) >= limit:
+            break
+    return kept
+
+
+def search_places(
+    query: str,
+    *,
+    kind: Literal["home", "work_or_school", "gym", "any"] = "any",
+    near_lat: float | None = None,
+    near_lon: float | None = None,
+    limit: int = 6,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Recherche guidée multi-sources (BAN + Photon + repli Nominatim) sans rattachement silencieux.
+
+    - `home` : privilégie BAN (précision postale France), complète avec Photon si < 2 résultats.
+    - `work_or_school` / `gym` / `any` : privilégie Photon (établissements, campus, salles de sport)
+      complété par BAN (adresses exactes) et repli Nominatim si Photon est vide/indisponible.
+    """
+    cleaned = str(query or "").strip()
+    safe_limit = max(1, min(10, int(limit)))
+    if len(cleaned) < 2:
+        return {
+            "query": cleaned,
+            "kind": kind,
+            "suggestions": [],
+            "offline": False,
+            "ambiguous": False,
+            "error": "",
+        }
+    if len(cleaned) < 3:
+        return {
+            "query": cleaned,
+            "kind": kind,
+            "suggestions": [],
+            "offline": False,
+            "ambiguous": False,
+            "error": "",
+        }
+
+    candidates: list[PlaceSuggestion] = []
+    any_ok = False
+
+    if kind == "home":
+        ban_res, ban_ok = _search_places_ban_with_status(
+            cleaned, limit=safe_limit, near_lat=near_lat, near_lon=near_lon, timeout=timeout
+        )
+        any_ok = any_ok or ban_ok
+        candidates.extend(ban_res)
+        if len(candidates) < 2:
+            ph_res, ph_ok = search_places_photon(
+                cleaned, limit=safe_limit, near_lat=near_lat, near_lon=near_lon, timeout=timeout
+            )
+            any_ok = any_ok or ph_ok
+            candidates.extend(ph_res)
+    else:
+        ph_res, ph_ok = search_places_photon(
+            cleaned, limit=safe_limit, near_lat=near_lat, near_lon=near_lon, timeout=timeout
+        )
+        any_ok = any_ok or ph_ok
+        candidates.extend(ph_res)
+
+        if not ph_res:
+            nom_res, nom_ok = search_places_nominatim(
+                cleaned, limit=safe_limit, near_lat=near_lat, near_lon=near_lon, timeout=timeout
+            )
+            any_ok = any_ok or nom_ok
+            candidates.extend(nom_res)
+
+        if len(candidates) < safe_limit:
+            ban_res, ban_ok = _search_places_ban_with_status(
+                cleaned, limit=min(4, safe_limit), near_lat=near_lat, near_lon=near_lon, timeout=timeout
+            )
+            any_ok = any_ok or ban_ok
+            candidates.extend(ban_res)
+
+    merged = _deduplicate_place_suggestions(
+        candidates,
+        near_lat=near_lat,
+        near_lon=near_lon,
+        limit=safe_limit,
+    )
+    offline = not any_ok and len(merged) == 0
+    return {
+        "query": cleaned,
+        "kind": kind,
+        "suggestions": [s.model_dump(mode="json") for s in merged],
+        "offline": offline,
+        "ambiguous": len(merged) > 1,
+        "error": (
+            "Recherche en ligne indisponible (hors ligne ou service injoignable). "
+            "Tu peux saisir l'adresse à la main et la vérifier plus tard."
+            if offline
+            else ""
+        ),
+    }
 
 
 def geocode_address_ban(address: str, *, timeout: float = DEFAULT_HTTP_TIMEOUT) -> GeocodedAddress:

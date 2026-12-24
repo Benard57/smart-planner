@@ -61,6 +61,7 @@ from src.models import (
     LocalConfirmedEvent,
     MealPlanEntry,
     MobileInboxItem,
+    PlaceLocation,
     RecurringGroceryItem,
     RoutineHabit,
     STORE_PRESETS,
@@ -89,6 +90,7 @@ from src.services.location_transport_service import (
     normalize_travel_mode,
     resolve_local_transport,
     search_addresses_ban,
+    search_places,
     travel_minutes,
 )
 from src.services.gemini_service import (
@@ -1380,8 +1382,52 @@ class SmartPlannerBridge:
             logger.exception("Erreur lors de list_profiles")
             return _err(f"Impossible de lister les profils : {exc}")
 
+    @staticmethod
+    def _extract_place_from_payload(
+        raw_places: dict[str, Any],
+        key: str,
+        *,
+        fallback_address: str = "",
+        fallback_city: str = "",
+        fallback_postcode: str = "",
+        fallback_lat: Any = None,
+        fallback_lon: Any = None,
+    ) -> PlaceLocation:
+        raw_item = raw_places.get(key)
+        data: dict[str, Any] = {}
+        if isinstance(raw_item, dict):
+            data = dict(raw_item)
+        elif isinstance(raw_item, str):
+            data = {"address": raw_item.strip()}
+
+        if not str(data.get("address") or "").strip() and fallback_address:
+            data["address"] = fallback_address
+        if not str(data.get("city") or "").strip() and fallback_city:
+            data["city"] = fallback_city
+        if not str(data.get("postcode") or "").strip() and fallback_postcode:
+            data["postcode"] = fallback_postcode
+
+        raw_lat = data.get("lat") if data.get("lat") is not None else fallback_lat
+        raw_lon = data.get("lon") if data.get("lon") is not None else fallback_lon
+        if raw_lat is not None and raw_lon is not None and str(data.get("status") or "").lower() != "manual":
+            try:
+                data["lat"] = round(float(raw_lat), 6)
+                data["lon"] = round(float(raw_lon), 6)
+            except (TypeError, ValueError):
+                data["lat"] = None
+                data["lon"] = None
+        else:
+            data["lat"] = None
+            data["lon"] = None
+
+        return PlaceLocation.model_validate(data)
+
     def create_profile(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Crée un nouveau profil local isolé dans `profiles/<slug>/` et bascule dessus."""
+        """Crée un nouveau profil local isolé dans `profiles/<slug>/` et bascule dessus.
+
+        Aucun lieu n'est rattaché silencieusement : les coordonnées ne sont enregistrées que si
+        l'utilisateur a explicitement choisi une proposition vérifiée.
+        """
         try:
             if not isinstance(payload, dict):
                 return _err("Données de création de profil invalides.")
@@ -1390,25 +1436,32 @@ class SmartPlannerBridge:
                 if not name:
                     return _err("Renseigne un nom pour créer ton profil.")
 
+                raw_places = payload.get("places") if isinstance(payload.get("places"), dict) else {}
                 address = str(payload.get("address") or "").strip()
                 city = str(payload.get("city") or "").strip()
                 postcode = str(payload.get("postcode") or "").strip()
                 school = str(payload.get("school_or_workplace") or "").strip()
-                raw_places = payload.get("places") if isinstance(payload.get("places"), dict) else {}
-                gym_raw = payload.get("gym_address")
-                if gym_raw is None and isinstance(raw_places.get("gym"), dict):
-                    gym_raw = raw_places["gym"].get("address") or raw_places["gym"].get("label")
-                elif gym_raw is None and isinstance(raw_places.get("gym"), str):
-                    gym_raw = raw_places["gym"]
-                gym_address = str(gym_raw or "").strip()
-                if not address and isinstance(raw_places.get("home"), dict):
-                    address = str(raw_places["home"].get("address") or "").strip()
-                elif not address and isinstance(raw_places.get("home"), str):
-                    address = raw_places["home"].strip()
-                if not school and isinstance(raw_places.get("work_or_school"), dict):
-                    school = str(raw_places["work_or_school"].get("address") or raw_places["work_or_school"].get("label") or "").strip()
-                elif not school and isinstance(raw_places.get("work_or_school"), str):
-                    school = raw_places["work_or_school"].strip()
+                gym_address = str(payload.get("gym_address") or "").strip()
+
+                home_place = self._extract_place_from_payload(
+                    raw_places,
+                    "home",
+                    fallback_address=address,
+                    fallback_city=city,
+                    fallback_postcode=postcode,
+                    fallback_lat=payload.get("lat"),
+                    fallback_lon=payload.get("lon"),
+                )
+                work_place = self._extract_place_from_payload(
+                    raw_places,
+                    "work_or_school",
+                    fallback_address=school,
+                )
+                gym_place = self._extract_place_from_payload(
+                    raw_places,
+                    "gym",
+                    fallback_address=gym_address,
+                )
 
                 commute_mode = str(payload.get("commute_mode") or "transit").strip().lower()
                 bedtime_target = str(payload.get("bedtime_target") or payload.get("sleep_start") or "23:30").strip()
@@ -1421,60 +1474,39 @@ class SmartPlannerBridge:
                 if payload.get("enable_campus_pack") is True:
                     campus_pack = "insa_hdf_valenciennes"
 
-                home_lat: float | None = None
-                home_lon: float | None = None
+                home_lat = home_place.lat
+                home_lon = home_place.lon
                 nearby_stops: list[dict[str, Any]] = []
                 nearest_stop = ""
                 walk_to_stop: int | None = None
                 provider_label = ""
 
-                lat = payload.get("lat")
-                lon = payload.get("lon")
-                if lat is not None and lon is not None:
+                # Détecte les arrêts proches uniquement si le domicile a été explicitement vérifié (lat/lon)
+                if home_lat is not None and home_lon is not None and normalize_travel_mode(commute_mode) != "drive":
                     try:
-                        home_lat, home_lon = float(lat), float(lon)
-                        if normalize_travel_mode(commute_mode) != "drive":
-                            stops = fetch_nearby_stops_overpass(home_lat, home_lon, radius_m=800)
-                            if stops:
-                                nearby_stops = [s.model_dump(mode="json") for s in stops]
-                                nearest_stop = stops[0].name
-                                walk_to_stop = max(1, min(60, stops[0].walk_minutes))
-                            if city:
-                                providers = discover_transport_providers(city)
-                                if providers:
-                                    provider_label = providers[0].title
+                        stops = fetch_nearby_stops_overpass(home_lat, home_lon, radius_m=800)
+                        if stops:
+                            nearby_stops = [s.model_dump(mode="json") for s in stops]
+                            nearest_stop = stops[0].name
+                            walk_to_stop = max(1, min(60, stops[0].walk_minutes))
+                        if home_place.city:
+                            providers = discover_transport_providers(home_place.city)
+                            if providers:
+                                provider_label = providers[0].title
                     except Exception:
                         pass
-                elif address or city:
-                    query = address or city
-                    try:
-                        res = resolve_local_transport(
-                            query,
-                            campus_pack_pref=campus_pack,
-                            commute_mode=commute_mode,
-                        )
-                        geo = res["geocoded"]
-                        address = address or geo["label"]
-                        city = city or geo["city"]
-                        postcode = postcode or geo["postcode"]
-                        home_lat = geo["lat"]
-                        home_lon = geo["lon"]
-                        nearby_stops = res["nearby_stops"]
-                        provider_label = res["provider_label"]
-                        if res.get("nearest_stop"):
-                            nearest_stop = str(res["nearest_stop"]["name"])
-                            walk_to_stop = max(1, min(60, int(res["nearest_stop"].get("walk_minutes") or 5)))
-                    except Exception as exc:
-                        logger.info("Géocodage création profil ignoré (hors ligne ?) : %s", exc)
 
                 slug, profile_dir, _cfg = create_profile_on_disk(
                     name,
                     root_dir=self._root_data_dir,
-                    city=city,
-                    address=address,
-                    postcode=postcode,
-                    school_or_workplace=school,
-                    gym_address=gym_address,
+                    city=home_place.city,
+                    address=home_place.address,
+                    postcode=home_place.postcode,
+                    school_or_workplace=work_place.display,
+                    gym_address=gym_place.display,
+                    home_place=home_place,
+                    work_or_school_place=work_place,
+                    gym_place=gym_place,
                     commute_mode=commute_mode,
                     sleep_start=bedtime_target,
                     sleep_end=wake_target,
@@ -3919,8 +3951,11 @@ class SmartPlannerBridge:
                     update={
                         "address": geo["label"],
                         "city": geo["city"],
+                        "postcode": geo["postcode"],
                         "lat": geo["lat"],
                         "lon": geo["lon"],
+                        "status": "verified",
+                        "source": "ban",
                     }
                 )
                 new_places = self._config.places.model_copy(update={"home": new_home_place})
@@ -3959,6 +3994,48 @@ class SmartPlannerBridge:
             logger.warning("Auto-complétion BAN ignorée : %s", exc)
             return _ok({"suggestions": []})
 
+    def search_places(
+        self,
+        query: str,
+        kind: str = "any",
+        near_lat: float | None = None,
+        near_lon: float | None = None,
+    ) -> dict[str, Any]:
+        """Recherche guidée de lieux (adresses BAN + établissements OSM Photon/Nominatim) sans rattachement silencieux."""
+        try:
+            clean_kind = str(kind or "any").strip().lower()
+            if clean_kind not in ("home", "work_or_school", "gym", "any"):
+                clean_kind = "any"
+            lat_f: float | None = None
+            lon_f: float | None = None
+            if near_lat is not None and near_lon is not None:
+                try:
+                    lat_f = float(near_lat)
+                    lon_f = float(near_lon)
+                except (TypeError, ValueError):
+                    lat_f = None
+                    lon_f = None
+            res = search_places(
+                query,
+                kind=clean_kind,  # type: ignore[arg-type]
+                near_lat=lat_f,
+                near_lon=lon_f,
+                limit=6,
+            )
+            return _ok(res)
+        except Exception as exc:
+            logger.warning("Recherche de lieux ignorée : %s", exc)
+            return _ok(
+                {
+                    "query": str(query or "").strip(),
+                    "kind": str(kind or "any"),
+                    "suggestions": [],
+                    "offline": True,
+                    "ambiguous": False,
+                    "error": "Recherche en ligne indisponible. Tu peux saisir l'adresse à la main.",
+                }
+            )
+
     def complete_onboarding(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Crée le premier profil (si aucun n'existe) ou met à jour le profil actif dans `config.json`."""
         try:
@@ -3972,16 +4049,11 @@ class SmartPlannerBridge:
                 if not first_name:
                     return _err("Renseigne un nom pour créer ton profil.")
 
+                raw_places = payload.get("places") if isinstance(payload.get("places"), dict) else {}
                 address = str(payload.get("address") or "").strip()
                 school = str(payload.get("school_or_workplace") or "").strip()
-                raw_places = payload.get("places") if isinstance(payload.get("places"), dict) else {}
                 gym_provided = "gym_address" in payload or "gym" in raw_places
-                gym_raw = payload.get("gym_address")
-                if gym_raw is None and isinstance(raw_places.get("gym"), dict):
-                    gym_raw = raw_places["gym"].get("address") or raw_places["gym"].get("label")
-                elif gym_raw is None and isinstance(raw_places.get("gym"), str):
-                    gym_raw = raw_places["gym"]
-                gym_address = str(gym_raw or "").strip()
+                gym_address = str(payload.get("gym_address") or "").strip()
                 commute_mode = str(payload.get("commute_mode") or "transit").strip().lower()
                 if commute_mode == "drive":
                     commute_mode = "car"
@@ -3997,55 +4069,48 @@ class SmartPlannerBridge:
                 city = str(payload.get("city") or "").strip()
                 postcode = str(payload.get("postcode") or "").strip()
 
+                home_place = self._extract_place_from_payload(
+                    raw_places,
+                    "home",
+                    fallback_address=address,
+                    fallback_city=city,
+                    fallback_postcode=postcode,
+                    fallback_lat=lat,
+                    fallback_lon=lon,
+                )
+                work_place = self._extract_place_from_payload(
+                    raw_places,
+                    "work_or_school",
+                    fallback_address=school,
+                )
+                gym_place = (
+                    self._extract_place_from_payload(raw_places, "gym", fallback_address=gym_address)
+                    if gym_provided
+                    else self._config.places.gym
+                )
+
                 t_updates: dict[str, Any] = {
                     "commute_mode": commute_mode,
                     "campus_pack": "insa_hdf_valenciennes" if enable_campus_pack else self._config.transport.campus_pack,
+                    "home_address": home_place.address,
+                    "home_city": home_place.city,
+                    "home_postcode": home_place.postcode,
+                    "home_lat": home_place.lat,
+                    "home_lon": home_place.lon,
                 }
-                if address:
-                    t_updates["home_address"] = address
-                if city:
-                    t_updates["home_city"] = city
-                if postcode:
-                    t_updates["home_postcode"] = postcode
-                if lat is not None and lon is not None:
+                if home_place.lat is not None and home_place.lon is not None and normalize_travel_mode(commute_mode) != "drive":
                     try:
-                        f_lat, f_lon = float(lat), float(lon)
-                        t_updates["home_lat"] = f_lat
-                        t_updates["home_lon"] = f_lon
-                        if normalize_travel_mode(commute_mode) != "drive":
-                            stops = fetch_nearby_stops_overpass(f_lat, f_lon, radius_m=800)
-                            if stops:
-                                t_updates["nearby_stops"] = [s.model_dump(mode="json") for s in stops]
-                                t_updates["nearest_tram_stop"] = stops[0].name
-                                t_updates["walk_to_tram_minutes"] = max(1, min(60, stops[0].walk_minutes))
-                            if city:
-                                providers = discover_transport_providers(city)
-                                if providers:
-                                    t_updates["transport_provider"] = providers[0].title
-                    except (TypeError, ValueError):
+                        stops = fetch_nearby_stops_overpass(home_place.lat, home_place.lon, radius_m=800)
+                        if stops:
+                            t_updates["nearby_stops"] = [s.model_dump(mode="json") for s in stops]
+                            t_updates["nearest_tram_stop"] = stops[0].name
+                            t_updates["walk_to_tram_minutes"] = max(1, min(60, stops[0].walk_minutes))
+                        if home_place.city:
+                            providers = discover_transport_providers(home_place.city)
+                            if providers:
+                                t_updates["transport_provider"] = providers[0].title
+                    except Exception:
                         pass
-                elif address or city:
-                    try:
-                        res = resolve_local_transport(
-                            address or city,
-                            campus_pack_pref=self._config.transport.campus_pack,
-                            commute_mode=commute_mode,
-                        )
-                        geo = res["geocoded"]
-                        t_updates["home_address"] = address or geo["label"]
-                        t_updates["home_city"] = city or geo["city"]
-                        t_updates["home_postcode"] = postcode or geo["postcode"]
-                        t_updates["home_lat"] = geo["lat"]
-                        t_updates["home_lon"] = geo["lon"]
-                        t_updates["nearby_stops"] = res["nearby_stops"]
-                        t_updates["transport_provider"] = res["provider_label"]
-                        if res.get("nearest_stop"):
-                            t_updates["nearest_tram_stop"] = str(res["nearest_stop"]["name"])
-                            t_updates["walk_to_tram_minutes"] = max(
-                                1, min(60, int(res["nearest_stop"].get("walk_minutes") or 5))
-                            )
-                    except Exception as exc:
-                        logger.info("Géocodage onboarding ignoré (hors ligne ?) : %s", exc)
 
                 new_identity = self._config.user_identity.model_copy(update={"first_name": first_name})
                 new_transport = self._config.transport.model_copy(update=t_updates)
@@ -4065,27 +4130,11 @@ class SmartPlannerBridge:
                 if c_updates:
                     new_constraints = new_constraints.model_copy(update=c_updates)
 
-                new_home_place = self._config.places.home.model_copy(
-                    update={
-                        "address": new_transport.home_address,
-                        "city": new_transport.home_city,
-                        "lat": new_transport.home_lat,
-                        "lon": new_transport.home_lon,
-                    }
-                )
-                new_work_place = self._config.places.work_or_school.model_copy(
-                    update={"address": school}
-                )
-                new_gym_place = (
-                    self._config.places.gym.model_copy(update={"address": gym_address})
-                    if gym_provided
-                    else self._config.places.gym
-                )
                 new_places = self._config.places.model_copy(
                     update={
-                        "home": new_home_place,
-                        "work_or_school": new_work_place,
-                        "gym": new_gym_place,
+                        "home": home_place,
+                        "work_or_school": work_place,
+                        "gym": gym_place,
                     }
                 )
 
@@ -4093,7 +4142,7 @@ class SmartPlannerBridge:
                     self._config.model_copy(
                         update={
                             "profile_label": first_name,
-                            "school_or_workplace": school,
+                            "school_or_workplace": work_place.display,
                             "places": new_places,
                             "onboarding_completed": True,
                             "user_identity": new_identity,
@@ -4755,20 +4804,42 @@ class SmartPlannerBridge:
                             if pk in val:
                                 pv = val[pk]
                                 sub = dict(p_data.get(pk, {}) or {})
+                                prev_addr = str(sub.get("address") or "").strip()
                                 if isinstance(pv, str):
-                                    sub["address"] = pv.strip()
+                                    new_addr = pv.strip()
+                                    sub["address"] = new_addr
+                                    if new_addr != prev_addr:
+                                        sub["lat"] = None
+                                        sub["lon"] = None
+                                        sub["status"] = "unverified" if new_addr else "empty"
+                                        sub["source"] = ""
                                 elif isinstance(pv, dict):
                                     sub.update(pv)
+                                    # Si l'adresse a changé sans fournir de nouvelles coordonnées explicites, invalider les anciennes
+                                    new_addr = str(sub.get("address") or "").strip()
+                                    if "address" in pv and new_addr != prev_addr and "lat" not in pv and "lon" not in pv:
+                                        sub["lat"] = None
+                                        sub["lon"] = None
+                                        if "status" not in pv:
+                                            sub["status"] = "unverified" if new_addr else "empty"
+                                        sub["source"] = ""
                                 p_data[pk] = sub
                         merged_data["places"] = p_data
                         # Synchronise vers transport / school_or_workplace si non explicitement fournis à côté
                         t_in = config_dict.get("transport") if isinstance(config_dict.get("transport"), dict) else {}
                         if "home" in val:
                             t_data = dict(merged_data.get("transport", {}))
-                            if "home_address" not in t_in and "address" in p_data.get("home", {}):
-                                t_data["home_address"] = p_data["home"]["address"]
-                            if "home_city" not in t_in and "city" in p_data.get("home", {}):
-                                t_data["home_city"] = p_data["home"]["city"]
+                            home_sub = p_data.get("home", {})
+                            if "home_address" not in t_in and "address" in home_sub:
+                                t_data["home_address"] = home_sub["address"]
+                            if "home_city" not in t_in and "city" in home_sub:
+                                t_data["home_city"] = home_sub["city"]
+                            if "home_postcode" not in t_in and "postcode" in home_sub:
+                                t_data["home_postcode"] = home_sub["postcode"]
+                            if "home_lat" not in t_in:
+                                t_data["home_lat"] = home_sub.get("lat")
+                            if "home_lon" not in t_in:
+                                t_data["home_lon"] = home_sub.get("lon")
                             merged_data["transport"] = t_data
                         if "work_or_school" in val and "school_or_workplace" not in config_dict:
                             ws = p_data.get("work_or_school", {})

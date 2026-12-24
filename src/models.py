@@ -917,23 +917,56 @@ class SchedulingConfig(BaseModel):
     default_break_between_tasks_minutes: Annotated[int, Field(ge=0, le=60)] = 15
 
 
+PlaceVerificationStatus = Literal["empty", "verified", "manual", "unverified"]
+
+
 class PlaceLocation(BaseModel):
     """Lieu nommé du profil utilisateur (domicile, école/travail, salle de sport)."""
 
     label: str = ""
     address: str = ""
     city: str = ""
+    postcode: str = ""
     lat: float | None = None
     lon: float | None = None
+    status: PlaceVerificationStatus = "empty"
+    source: str = ""
 
-    @field_validator("label", "address", "city", mode="before")
+    @field_validator("label", "address", "city", "postcode", "source", mode="before")
     @classmethod
     def _strip_place_text(cls, value: object) -> str:
         return str(value or "").strip()
 
+    @field_validator("status", mode="before")
+    @classmethod
+    def _normalize_status(cls, value: object) -> str:
+        raw = str(value or "").strip().lower()
+        return raw if raw in ("empty", "verified", "manual", "unverified") else "empty"
+
+    @model_validator(mode="after")
+    def _sync_verification_status(self) -> PlaceLocation:
+        has_coords = self.lat is not None and self.lon is not None
+        has_text = bool(self.label or self.address or self.city)
+        if has_coords:
+            if self.status in ("empty", "unverified"):
+                self.status = "verified"
+        elif not has_text:
+            self.status = "empty"
+            self.source = ""
+        elif self.status in ("empty", "verified"):
+            # Un lieu sans coordonnées ne peut jamais être marqué « vérifié »
+            self.status = "unverified"
+        return self
+
+    @property
+    def is_verified(self) -> bool:
+        return self.status == "verified" and self.lat is not None and self.lon is not None
+
     @property
     def display(self) -> str:
         """Retourne un libellé lisible pour l'UI et le calcul de trajet."""
+        if self.label and self.address and self.label.lower() not in self.address.lower():
+            return f"{self.label} — {self.address}"
         if self.address and self.city and self.city.lower() not in self.address.lower():
             return f"{self.address}, {self.city}"
         return self.address or self.city or self.label
@@ -1800,19 +1833,33 @@ class AppConfig(BaseModel):
         elif self.places.home.city and not self.transport.home_city:
             self.transport.home_city = self.places.home.city
 
-        if self.places.home.lat is None and self.transport.home_lat is not None:
+        if not self.places.home.postcode and self.transport.home_postcode:
+            self.places.home.postcode = self.transport.home_postcode
+        elif self.places.home.postcode and not self.transport.home_postcode:
+            self.transport.home_postcode = self.places.home.postcode
+
+        if self.places.home.lat is None and self.transport.home_lat is not None and self.places.home.status != "manual":
             self.places.home.lat = self.transport.home_lat
         elif self.places.home.lat is not None and self.transport.home_lat is None:
             self.transport.home_lat = self.places.home.lat
 
-        if self.places.home.lon is None and self.transport.home_lon is not None:
+        if self.places.home.lon is None and self.transport.home_lon is not None and self.places.home.status != "manual":
             self.places.home.lon = self.transport.home_lon
         elif self.places.home.lon is not None and self.transport.home_lon is None:
             self.transport.home_lon = self.places.home.lon
 
+        # Recalcule le statut de home après synchronisation éventuelle depuis transport
+        if self.places.home.lat is not None and self.places.home.lon is not None:
+            if self.places.home.status in ("empty", "unverified"):
+                self.places.home.status = "verified"
+        elif (self.places.home.address or self.places.home.city or self.places.home.label) and self.places.home.status == "empty":
+            self.places.home.status = "unverified"
+
         # work_or_school <-> school_or_workplace
         if not self.places.work_or_school.address and not self.places.work_or_school.label and self.school_or_workplace:
             self.places.work_or_school.address = self.school_or_workplace
+            if self.places.work_or_school.status == "empty":
+                self.places.work_or_school.status = "unverified"
         elif self.places.work_or_school.display and not self.school_or_workplace:
             self.school_or_workplace = self.places.work_or_school.display
 
