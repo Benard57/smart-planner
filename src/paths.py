@@ -552,6 +552,79 @@ def get_default_ai_proxy_url(env_path: Path | None = None) -> str:
     return ""
 
 
+def release_logging_handlers_for_dir(
+    target_dir: Path,
+    *,
+    fallback_data_dir: Path | None = None,
+) -> int:
+    """Ferme et détache tout `FileHandler` pointant dans `target_dir` (évite `WinError 32` à la suppression).
+
+    Si `fallback_data_dir` est fourni et qu'au moins un handler a été fermé, rattache un nouveau
+    `RotatingFileHandler` dans `fallback_data_dir/logs/smartplanner.log` afin de préserver les logs.
+    """
+    try:
+        resolved_target = Path(target_dir).resolve()
+    except OSError:
+        resolved_target = Path(target_dir)
+
+    closed = 0
+    saved_level = logging.INFO
+    saved_formatter: logging.Formatter | None = None
+
+    for logger_name in ("smartplanner", ""):
+        lg = logging.getLogger(logger_name)
+        for handler in list(lg.handlers):
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            base_file = getattr(handler, "baseFilename", "")
+            if not base_file:
+                continue
+            try:
+                handler_path = Path(base_file).resolve()
+            except OSError:
+                handler_path = Path(base_file)
+            if handler_path == resolved_target or resolved_target in handler_path.parents:
+                saved_level = handler.level or saved_level
+                if saved_formatter is None:
+                    saved_formatter = handler.formatter
+                try:
+                    handler.flush()
+                except Exception:
+                    pass
+                try:
+                    handler.close()
+                except Exception:
+                    pass
+                lg.removeHandler(handler)
+                closed += 1
+
+    if closed > 0 and fallback_data_dir is not None:
+        sp_logger = logging.getLogger("smartplanner")
+        has_file_handler = any(isinstance(h, logging.FileHandler) for h in sp_logger.handlers)
+        if not has_file_handler:
+            try:
+                fallback_log = get_log_file_path(fallback_data_dir)
+                new_handler = RotatingFileHandler(
+                    filename=fallback_log,
+                    maxBytes=1_048_576,
+                    backupCount=3,
+                    encoding="utf-8",
+                )
+                new_handler.setLevel(saved_level)
+                new_handler.setFormatter(
+                    saved_formatter
+                    or logging.Formatter(
+                        fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S",
+                    )
+                )
+                sp_logger.addHandler(new_handler)
+            except OSError:
+                pass
+
+    return closed
+
+
 def setup_logging(
     level: int = logging.INFO,
     data_dir: Path | None = None,

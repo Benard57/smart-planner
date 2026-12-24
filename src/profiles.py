@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +26,18 @@ from src.models import (
     default_generic_stores,
 )
 from src.paths import (
+    LOCAL_PROFILE_FILENAME,
     MAX_PROFILE_ID_LENGTH,
     discover_profiles,
     get_profiles_dir,
     get_root_data_dir,
     normalize_profile_id,
+    release_logging_handlers_for_dir,
 )
+
+
+class ProfileDeletionError(RuntimeError):
+    """Erreur explicite et lisible lors de l'impossibilité de supprimer un profil local."""
 
 
 def get_available_profiles(root_dir: Path | None = None) -> list[dict[str, Any]]:
@@ -227,6 +235,97 @@ def rename_profile_on_disk(
     return updated
 
 
+def _make_writable_and_retry(func: Any, path: str, _exc: Any) -> None:
+    """Retire l'attribut lecture seule sous Windows avant de retenter une suppression."""
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+    func(path)
+
+
+def _remove_dir_resilient(target_dir: Path, *, retries: int = 4, delay_s: float = 0.08) -> bool:
+    """Supprime un dossier profil de façon résiliente sous Windows (gestion des verrous transitoires).
+
+    Retourne `True` si le profil est supprimé (ou rendu inexistant côté config si un fichier non critique
+    reste verrouillé par un processus externe), lève `ProfileDeletionError` si `config.json` reste verrouillé.
+    """
+    last_err: OSError | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            shutil.rmtree(target_dir, onexc=_make_writable_and_retry)
+            return True
+        except OSError as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(delay_s * (attempt + 1))
+
+    # Repli propre : supprimer d'abord les fichiers identifiants du profil + tout ce qui n'est pas verrouillé
+    critical_files = (target_dir / "config.json", target_dir / LOCAL_PROFILE_FILENAME)
+    for cf in critical_files:
+        if cf.is_file():
+            try:
+                os.chmod(cf, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            try:
+                cf.unlink()
+            except OSError as exc:
+                raise ProfileDeletionError(
+                    "Un fichier du profil est en cours d'utilisation par un autre programme. "
+                    "Ferme les fenêtres qui l'utilisent puis réessaie."
+                ) from exc
+
+    # Nettoyage au mieux du reste du dossier (un fichier log externe verrouillé sera purgé au redémarrage)
+    for root_str, dirs, files in os.walk(target_dir, topdown=False):
+        root_p = Path(root_str)
+        for fname in files:
+            fpath = root_p / fname
+            try:
+                os.chmod(fpath, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            try:
+                fpath.unlink()
+            except OSError:
+                pass
+        for dname in dirs:
+            try:
+                (root_p / dname).rmdir()
+            except OSError:
+                pass
+    try:
+        target_dir.rmdir()
+    except OSError:
+        # Si seul un fichier non critique reste bloqué par un processus externe, le profil est
+        # déjà invisible (`config.json` supprimé) et le dossier vide/orphelin sera purgé ensuite.
+        if any(cf.exists() for cf in critical_files):
+            raise ProfileDeletionError(
+                "Impossible de supprimer ce profil pour le moment : un fichier est verrouillé par Windows."
+            ) from last_err
+    return True
+
+
+def cleanup_orphaned_profile_dirs(root_dir: Path | None = None) -> int:
+    """Purge au mieux les sous-dossiers `profiles/*` orphelins (sans `config.json` ni `profile.local.json`)."""
+    base = get_root_data_dir(root_dir, create=False)
+    profiles_dir = base / "profiles"
+    if not profiles_dir.is_dir():
+        return 0
+    cleaned = 0
+    for entry in list(profiles_dir.iterdir()):
+        if not entry.is_dir():
+            continue
+        if (entry / "config.json").is_file() or (entry / LOCAL_PROFILE_FILENAME).is_file():
+            continue
+        try:
+            shutil.rmtree(entry, onexc=_make_writable_and_retry)
+            cleaned += 1
+        except OSError:
+            pass
+    return cleaned
+
+
 def delete_profile_on_disk(
     profile_id: str,
     *,
@@ -239,7 +338,16 @@ def delete_profile_on_disk(
     if norm == "default":
         legacy_cfg = base / "config.json"
         if legacy_cfg.is_file():
-            legacy_cfg.unlink()
+            try:
+                os.chmod(legacy_cfg, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+            try:
+                legacy_cfg.unlink()
+            except OSError as exc:
+                raise ProfileDeletionError(
+                    "Impossible de supprimer le profil principal pour le moment : le fichier de configuration est verrouillé."
+                ) from exc
             return True
         return False
 
@@ -249,8 +357,9 @@ def delete_profile_on_disk(
     if target_dir.parent != profiles_dir or not target_dir.is_dir():
         return False
 
-    shutil.rmtree(target_dir)
-    return True
+    # Libère tout handle de log ouvert dans le dossier du profil avant suppression (évite WinError 32)
+    release_logging_handlers_for_dir(target_dir, fallback_data_dir=base)
+    return _remove_dir_resilient(target_dir)
 
 
 def get_profile_ui_metadata(

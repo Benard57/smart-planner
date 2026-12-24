@@ -106,9 +106,12 @@ from src.paths import (
     get_last_profile_id,
     get_root_data_dir,
     normalize_profile_id,
+    release_logging_handlers_for_dir,
     set_last_profile_id,
 )
 from src.profiles import (
+    ProfileDeletionError,
+    cleanup_orphaned_profile_dirs,
     create_profile_on_disk,
     delete_profile_on_disk,
     get_available_profiles,
@@ -1520,19 +1523,64 @@ class SmartPlannerBridge:
             return _err(f"Impossible de renommer le profil : {exc}")
 
     def delete_profile(self, profile_id: str) -> dict[str, Any]:
-        """Supprime un profil local isolé et bascule sur un profil restant (ou l'onboarding si aucun)."""
+        """Supprime un profil local isolé (même s'il est actif) et bascule proprement sans erreur Windows."""
         try:
             with self._lock:
                 norm = normalize_profile_id(profile_id)
-                deleted = delete_profile_on_disk(norm, root_dir=self._root_data_dir)
-                if not deleted:
-                    return _err("Profil introuvable ou impossible à supprimer.")
+                deleting_active = self._has_active_profile and norm == self._profile
+                previous_profile = self._profile
+                previous_dir = self._data_dir
+                previous_active = self._has_active_profile
 
+                target_dir = get_profile_dir(norm, root_dir=self._root_data_dir)
+                available_before = get_available_profiles(root_dir=self._root_data_dir)
+                remaining_candidates = [p for p in available_before if str(p.get("id")) != norm]
+
+                # Libère les handlers de logs et détache le contexte actif AVANT la suppression disque
+                if norm != "default":
+                    release_logging_handlers_for_dir(target_dir, fallback_data_dir=self._root_data_dir)
+
+                if deleting_active:
+                    if remaining_candidates:
+                        next_id = str(remaining_candidates[0]["id"])
+                        next_dir = get_profile_dir(next_id, root_dir=self._root_data_dir)
+                        next_dir.mkdir(parents=True, exist_ok=True)
+                        self._bind_profile_context(next_id, next_dir, active=True)
+                    else:
+                        self._bind_profile_context("default", self._root_data_dir, active=False)
+
+                try:
+                    deleted = delete_profile_on_disk(norm, root_dir=self._root_data_dir)
+                except ProfileDeletionError as exc:
+                    if deleting_active and previous_dir is not None:
+                        self._bind_profile_context(previous_profile, previous_dir, active=previous_active)
+                    return _err(str(exc))
+                except OSError as exc:
+                    logger.warning("Erreur système lors de la suppression du profil %s : %s", norm, exc)
+                    if deleting_active and previous_dir is not None:
+                        self._bind_profile_context(previous_profile, previous_dir, active=previous_active)
+                    return _err(
+                        "Impossible de supprimer ce profil pour le moment : un fichier est encore ouvert par un autre programme. "
+                        "Ferme les fenêtres qui l'utilisent puis réessaie."
+                    )
+
+                if not deleted:
+                    if deleting_active and previous_dir is not None:
+                        self._bind_profile_context(previous_profile, previous_dir, active=previous_active)
+                    return _err("Profil introuvable ou déjà supprimé.")
+
+                cleanup_orphaned_profile_dirs(root_dir=self._root_data_dir)
                 remaining = get_available_profiles(root_dir=self._root_data_dir)
-                if norm == self._profile:
+
+                if deleting_active:
                     if remaining:
                         next_id = str(remaining[0]["id"])
-                        return self.switch_profile(next_id)
+                        next_label = str(remaining[0].get("label") or next_id)
+                        switched = self.switch_profile(next_id)
+                        if switched.get("ok") and isinstance(switched.get("data"), dict):
+                            switched["data"]["deleted_profile_id"] = norm
+                            switched["data"]["switched_to_profile_label"] = next_label
+                        return switched
                     set_last_profile_id(None, root_dir=self._root_data_dir)
                     self._bind_profile_context("default", self._root_data_dir, active=False)
                     init_resp = self.get_initial_state(fast_boot=True)

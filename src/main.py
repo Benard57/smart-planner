@@ -86,10 +86,12 @@ def main() -> None:
     """Initialise les journaux et lance l'interface desktop SmartPlanner."""
     cli_profile = _parse_cli_profile()
     profile_id = cli_profile or resolve_local_profile_id()
-    log_data_dir = get_app_data_dir(profile=profile_id) if profile_id else get_root_data_dir()
+    # Journaux centralisés à la racine (`%LOCALAPPDATA%\SmartPlanner\logs`) afin de ne jamais
+    # verrouiller le dossier d'un profil actif lors de sa suppression sous Windows (`WinError 32`).
+    log_data_dir = get_root_data_dir()
     logger = setup_logging(level=logging.INFO, data_dir=log_data_dir)
     logger.info(
-        "Démarrage de SmartPlanner (pywebview, profil=%s, data_dir=%s).",
+        "Démarrage de SmartPlanner (pywebview, profil=%s, logs=%s).",
         profile_id or "<aucun>",
         log_data_dir,
     )

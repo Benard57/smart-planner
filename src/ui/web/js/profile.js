@@ -650,11 +650,7 @@
     }
   }
 
-  async function handleDeleteProfile(profileId, label) {
-    const confirmed = typeof window !== "undefined" && typeof window.confirm === "function"
-      ? window.confirm(`Supprimer définitivement le profil « ${label || profileId} » et ses données locales ?`)
-      : false;
-    if (!confirmed) return;
+  async function _executeDeleteProfile(profileId, label) {
     try {
       const data = await callApi("delete_profile", profileId);
       if (data.config) {
@@ -668,9 +664,76 @@
         renderSettingsProfilesList();
         renderProfilePickerModal();
       }
-      showToast(`Profil « ${label || profileId} » supprimé.`, "info", 3000);
+      const nextLbl = data.switched_to_profile_label
+        ? ` · Bascule sur « ${data.switched_to_profile_label} »`
+        : "";
+      showToast(`Profil « ${label || profileId} » supprimé${nextLbl}.`, "info", 3400);
+      return true;
     } catch (err) {
-      showToast(err.message, "error", 5000);
+      showToast(err.message, "error", 5500);
+      return false;
+    }
+  }
+
+  async function handleDeleteProfile(profileId, label) {
+    const displayLabel = label || profileId;
+    const bd = $("quick-modal-backdrop");
+    const titleEl = $("quick-modal-title");
+    const bodyEl = $("quick-modal-body");
+
+    if (!bd || !titleEl || !bodyEl) {
+      const confirmed = typeof window !== "undefined" && typeof window.confirm === "function"
+        ? window.confirm(`Supprimer définitivement le profil « ${displayLabel} » et ses données locales ?`)
+        : false;
+      if (!confirmed) return;
+      await _executeDeleteProfile(profileId, displayLabel);
+      return;
+    }
+
+    const activeId = (state.config && state.config.profile_id) || "";
+    const isActive = profileId === activeId;
+    const others = getAvailableProfiles().filter((p) => p.id !== profileId);
+    let consequenceHtml = "Toutes les données locales de ce profil (tâches, réglages, lieux et cache) seront effacées de cet ordinateur.";
+    if (isActive && others.length > 0) {
+      const nextLabel = others[0].label || others[0].id;
+      consequenceHtml = `Ce profil est actif. Après suppression, tu basculeras automatiquement sur <strong>${escapeHtml(nextLabel)}</strong>.`;
+    } else if (isActive) {
+      consequenceHtml = "C'est ton seul profil local. Après suppression, l'assistant te permettra de créer un nouveau profil propre.";
+    }
+
+    titleEl.textContent = `Supprimer le profil « ${displayLabel} » ?`;
+    bodyEl.innerHTML = `
+      <p class="card-desc" style="margin-top:0;">${consequenceHtml}</p>
+      <div class="quick-modal-actions" style="margin-top:14px;">
+        <button class="btn btn-ghost" type="button" id="qm-del-prof-cancel">Annuler</button>
+        <button class="btn btn-danger" type="button" id="qm-del-prof-confirm">
+          <span class="btn-spinner hidden" id="qm-del-prof-spinner"></span>
+          <span>Supprimer définitivement</span>
+        </button>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+
+    const cancelBtn = bodyEl.querySelector("#qm-del-prof-cancel");
+    const confirmBtn = bodyEl.querySelector("#qm-del-prof-confirm");
+    const spinner = bodyEl.querySelector("#qm-del-prof-spinner");
+    const closeModal = () => bd.classList.add("hidden");
+
+    if (cancelBtn) cancelBtn.addEventListener("click", closeModal);
+    if (confirmBtn) {
+      confirmBtn.addEventListener("click", async () => {
+        confirmBtn.disabled = true;
+        if (cancelBtn) cancelBtn.disabled = true;
+        if (spinner) spinner.classList.remove("hidden");
+        const ok = await _executeDeleteProfile(profileId, displayLabel);
+        if (ok) {
+          closeModal();
+        } else {
+          confirmBtn.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          if (spinner) spinner.classList.add("hidden");
+        }
+      });
     }
   }
 
