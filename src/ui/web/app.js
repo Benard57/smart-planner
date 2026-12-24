@@ -1689,6 +1689,20 @@
       renderProposalsList,
       syncDeadlinePillElement,
     });
+    const onboardMiniMap =
+      SP.placesMap && typeof SP.placesMap.createPlacesMiniMap === "function"
+        ? SP.placesMap.createPlacesMiniMap("onboard-places-map", { compact: true })
+        : null;
+    const settingsMiniMap =
+      SP.placesMap && typeof SP.placesMap.createPlacesMiniMap === "function"
+        ? SP.placesMap.createPlacesMiniMap("settings-places-map", { compact: false })
+        : null;
+
+    SP.views.settings.configure({
+      onSettingsPlacesChanged: (places) => {
+        if (settingsMiniMap) settingsMiniMap.update(places);
+      },
+    });
     SP.profile.configure({
       populateSettingsForm,
       applyAgendaPayload,
@@ -1704,6 +1718,9 @@
       addTask,
       collectAvailableFreeSlots,
       openPlaceTaskInGapModal,
+      onOnboardPlacesChanged: (places) => {
+        if (onboardMiniMap) onboardMiniMap.update(places);
+      },
     });
     bindEvents();
     if (SP.components && typeof SP.components.enhanceNumberInputs === "function") {

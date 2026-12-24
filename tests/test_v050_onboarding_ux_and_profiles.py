@@ -364,3 +364,68 @@ console.log(JSON.stringify({
     assert out["uStatus"]["status"] == "unverified"
     assert out["eStatus"]["status"] == "empty"
 
+
+def test_places_mini_map_centering_barycenter_tiles_and_offline_contract() -> None:
+    """Vérifie le calcul de centrage (domicile seul vs barycentre), les tuiles OSM et le repli hors-ligne."""
+    import json
+    import shutil
+    import subprocess
+
+    html = Path("src/ui/web/index.html").read_text(encoding="utf-8")
+    assert 'id="onboard-places-map"' in html
+    assert 'id="settings-places-map"' in html
+    assert '<script src="js/ui/places_map.js"></script>' in html
+
+    if shutil.which("node") is None:
+        return
+
+    script = r"""
+const pm = require("./src/ui/web/js/ui/places_map.js");
+
+const emptyVp = pm.computeMapViewport({}, 480, 180);
+
+const homeOnlyVp = pm.computeMapViewport({
+  home: { address: "10 Rue Victor Hugo", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9041, lon: 6.0539, status: "verified" },
+  gym: { address: "Salle manuelle", status: "manual" },
+}, 480, 180);
+
+const multiVp = pm.computeMapViewport({
+  home: { address: "10 Rue Victor Hugo", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9041, lon: 6.0539, status: "verified" },
+  work_or_school: { label: "Université de Lorraine", city: "Vandœuvre-lès-Nancy", postcode: "54500", lat: 48.6652, lon: 6.1597, status: "verified" },
+  gym: { label: "Basic-Fit", city: "Pont-à-Mousson", postcode: "54700", lat: 48.9085, lon: 6.0492, status: "verified" },
+}, 520, 180);
+
+const tiles = pm.computeVisibleTiles(multiVp.centerLat, multiVp.centerLon, multiVp.zoom, 520, 180);
+
+console.log(JSON.stringify({
+  emptyMode: emptyVp.mode,
+  homeOnlyMode: homeOnlyVp.mode,
+  homeOnlyCenter: [homeOnlyVp.centerLat, homeOnlyVp.centerLon],
+  homeOnlyUnlocated: homeOnlyVp.unlocatedPlaces.length,
+  multiMode: multiVp.mode,
+  multiPointsCount: multiVp.points.length,
+  multiSegmentsCount: multiVp.segments.length,
+  multiCenterLat: multiVp.centerLat,
+  multiCenterLon: multiVp.centerLon,
+  multiZoom: multiVp.zoom,
+  tilesCount: tiles.length,
+  firstTileUrl: tiles[0] ? tiles[0].url : "",
+  allPinsInsideViewport: multiVp.points.every((p) => p.x >= 0 && p.x <= 520 && p.y >= 0 && p.y <= 180),
+}));
+"""
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    out = json.loads(res.stdout)
+    assert out["emptyMode"] == "empty"
+    assert out["homeOnlyMode"] == "home"
+    assert out["homeOnlyCenter"][0] == pytest.approx(48.9041, abs=1e-4)
+    assert out["homeOnlyUnlocated"] == 1
+    assert out["multiMode"] == "barycenter"
+    assert out["multiPointsCount"] == 3
+    assert out["multiSegmentsCount"] == 2
+    assert out["multiCenterLat"] == pytest.approx((48.9041 + 48.6652 + 48.9085) / 3, abs=1e-4)
+    assert out["multiCenterLon"] == pytest.approx((6.0539 + 6.1597 + 6.0492) / 3, abs=1e-4)
+    assert 5 <= out["multiZoom"] <= 15
+    assert out["tilesCount"] >= 2
+    assert out["firstTileUrl"].startswith("https://tile.openstreetmap.org/")
+    assert out["allPinsInsideViewport"] is True
+

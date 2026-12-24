@@ -5830,3 +5830,387 @@ select.input {
   font-size: 0.82rem;
   line-height: 1.4;
 }
+
+/* ==================== MINI-CARTE DE VÉRIFICATION DES LIEUX ==================== */
+.places-map-host {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.places-map-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.places-map-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.places-map-empty-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.places-map-card {
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.places-map-viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg-input);
+  user-select: none;
+}
+
+.places-map-grid-bg {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 28px 28px;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.places-map-tiles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  filter: invert(92%) hue-rotate(180deg) brightness(0.84) contrast(0.92) saturate(0.72);
+  transition: opacity 200ms var(--ease-out);
+}
+
+[data-theme="botanical-cream"] .places-map-tiles,
+[data-theme="matcha-bone"] .places-map-tiles {
+  filter: saturate(0.78) brightness(0.99) contrast(0.95);
+}
+
+.places-map-viewport.is-offline .places-map-tiles {
+  opacity: 0;
+}
+
+.places-map-tile {
+  position: absolute;
+  width: 256px;
+  height: 256px;
+  opacity: 0;
+  transition: opacity 180ms ease;
+  pointer-events: none;
+}
+
+.places-map-tile.is-loaded {
+  opacity: 1;
+}
+
+.places-map-tile.is-failed {
+  display: none;
+}
+
+.places-map-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.places-map-route-line {
+  stroke: var(--text-primary);
+  stroke-width: 1.75;
+  stroke-dasharray: 4 4;
+  stroke-opacity: 0.65;
+}
+
+.places-map-dist-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.7rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.places-map-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .places-map-pin:hover {
+    transform: translate(-50%, -56%);
+    z-index: 6;
+  }
+}
+
+.places-map-pin:active {
+  transform: translate(-50%, -50%) scale(0.95);
+}
+
+.places-map-pin.is-focused {
+  border-color: var(--accent-hover);
+  z-index: 6;
+}
+
+.places-map-pin-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.places-map-pin-dot svg {
+  width: 12px;
+  height: 12px;
+}
+
+.places-map-pin.is-home .places-map-pin-dot {
+  background: var(--accent-primary);
+  color: var(--accent-on);
+}
+
+.places-map-pin.is-work .places-map-pin-dot {
+  background: var(--course);
+  color: var(--bg-app);
+}
+
+.places-map-pin.is-gym .places-map-pin-dot {
+  background: var(--routine);
+  color: var(--bg-app);
+}
+
+.places-map-pin-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.places-map-badge-tl {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.places-map-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(12px);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.places-map-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(12px);
+}
+
+.places-map-ctrl-btn {
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 3px 7px;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.places-map-ctrl-btn.is-icon {
+  width: 24px;
+  padding: 3px 0;
+  text-align: center;
+  font-size: 0.88rem;
+  line-height: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .places-map-ctrl-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+}
+
+.places-map-ctrl-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.places-map-ctrl-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.places-map-attrib {
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  z-index: 5;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.places-map-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.places-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.places-map-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+}
+
+.places-map-legend-chip.is-unlocated {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.places-map-legend-chip.is-active {
+  border-color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+
+.places-map-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.places-map-legend-chip.is-home .places-map-legend-dot {
+  background: var(--accent-primary);
+}
+
+.places-map-legend-chip.is-work .places-map-legend-dot {
+  background: var(--course);
+}
+
+.places-map-legend-chip.is-gym .places-map-legend-dot {
+  background: var(--routine);
+}
+
+.places-map-legend-chip.is-unlocated .places-map-legend-dot {
+  background: var(--text-muted);
+}
+
+.places-map-legend-name {
+  font-weight: 600;
+}
+
+.places-map-legend-sub {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.places-map-routes-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .places-map-pin:hover,
+  .places-map-pin:active,
+  .places-map-ctrl-btn:active:not(:disabled) {
+    transform: translate(-50%, -50%);
+  }
+
+  .places-map-ctrl-btn:active:not(:disabled) {
+    transform: none;
+  }
+
+  .places-map-tile,
+  .places-map-tiles {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .places-map-status-chip,
+  .places-map-controls {
+    backdrop-filter: none;
+  }
+}
