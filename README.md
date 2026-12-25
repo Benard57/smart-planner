@@ -21,7 +21,7 @@
 
 ### Première installation (Installeur Windows)
 
-1. Téléchargez **`SmartPlanner-Setup-0.2.0.exe`** depuis la page [GitHub Releases](https://github.com/Benard57/smart-planner/releases/latest).
+1. Téléchargez l'installeur **`SmartPlanner-Setup-<version>.exe`** (ex. `SmartPlanner-Setup-0.6.1-universal.exe`) depuis la page [GitHub Releases](https://github.com/Benard57/smart-planner/releases/latest).
 2. Lancez l'installeur (Inno Setup, installation sans droits administrateur dans `%LOCALAPPDATA%\Programs\SmartPlanner`).
 3. Au premier lancement, ouvrez **Réglages → Transports** pour renseigner votre adresse locale et détecter vos transports à proximité.
 
@@ -87,10 +87,10 @@ smart-planner/
 
 # 2. Générer l'archive OTA (dist\SmartPlanner-win64.zip) et dist\latest.json (SHA-256)
 Compress-Archive -Path "dist\SmartPlanner" -DestinationPath "dist\SmartPlanner-win64.zip" -Force
-.\venv\Scripts\python.exe scripts\generate_update_manifest.py dist\SmartPlanner-win64.zip --version 0.4.0-universal --url "https://github.com/Benard57/smart-planner/releases/download/v0.4.0-universal/SmartPlanner-win64.zip" --notes "Notes de version" --output dist\latest.json
+.\.venv\Scripts\python.exe scripts\generate_update_manifest.py dist\SmartPlanner-win64.zip --version 0.6.1-universal --url "https://github.com/Benard57/smart-planner/releases/download/v0.6.1-universal/SmartPlanner-win64.zip" --notes "Notes de version" --output dist\latest.json
 
 # 3. Compiler l'installeur Windows (Inno Setup 6)
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.4.0-universal installer.iss
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.6.1-universal installer.iss
 ```
 
-La publication d'un tag `v*-universal` (ex. `v0.4.0-universal`) déclenche le workflow GitHub Actions `.github/workflows/build-exe.yml` qui exécute `pytest`, compile l'application et publie une **pre-release** sans modifier `releases/latest` (`v0.3.0`).
+La publication d'un tag `v*-universal` (ex. `v0.6.1-universal`) déclenche le workflow GitHub Actions `.github/workflows/build-exe.yml` qui exécute `pytest` (tests unitaires, E2E et smoke test binaire), compile l'application et l'installeur Inno Setup, puis publie une **release normale marquée `Latest`** (`prerelease: false`, `make_latest: "true"`) avec `SmartPlanner-Setup-<ver>.exe`, `SmartPlanner-win64.zip`, leurs empreintes `.sha256` et `latest.json`.

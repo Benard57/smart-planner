@@ -16,7 +16,7 @@ La source de vérité transverse reste `MonCoffre/ECOSYSTEME.md` (ne jamais y é
 ## 3. Tests, Build & CI
 - Environnement local : privilégier `venv\Scripts\python.exe` (ex. `venv\Scripts\python.exe -m pytest -q` et `-m e2e` sur les zones impactées).
 - Avant release (PowerShell) : `venv\Scripts\python.exe build.py`, puis `$env:SMARTPLANNER_REQUIRE_BINARY="1"; venv\Scripts\python.exe -m pytest -v -m e2e_binary`.
-- Vérifier `.github/workflows/build-exe.yml` pour que les releases `v*-universal` publient `SmartPlanner-Setup-<ver>.exe` (Inno Setup) + `.sha256` / zip portable / `latest.json` en `prerelease: true` (`make_latest: "false"`).
+- Vérifier `.github/workflows/build-exe.yml` pour que les releases `v*-universal` publient `SmartPlanner-Setup-<ver>.exe` (Inno Setup) + `.sha256` / zip portable / `latest.json` en release normale marquée `Latest` (`prerelease: false`, `make_latest: "true"`).
 - Ne jamais commiter `.env`, `credentials.json` ni `src/_embedded_secrets.py` (en canal `-universal`, `build.py` n'embarque aucun secret par défaut).
 
 ## 4. QA Live CDP (Garde-fou strict)
